@@ -8,6 +8,7 @@
 **Better**
 - The last speed on the first screen always belongs to the model that is loaded.
 - Speeds are counted for the right model when LM Studio and Bionic run at the same time.
+- Models whose file has a different name than the model itself are recognized too.
 
 ## 4.1
 

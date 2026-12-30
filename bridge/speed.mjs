@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { MODELS } from './model.mjs';
+import { dataDir, readJson, writeJson } from './paths.mjs';
 
 const DAY = 864e5, KEEP = 7 * DAY, SAMPLES = 5000;
 const files = new Map(); // full path -> { at: bytes read, rest: unfinished line, model }
@@ -11,12 +12,26 @@ let replies = [];        // { t, model: its file, read, readMs, wrote, writeMs, 
 let state = 'idle', since = 0, progress = null, model = null, clock = 0, cur = null; // model: the file of the one that wrote last
 
 const plain = s => s.toLowerCase().replace(/[^a-z0-9]/g, '');
-// LM Studio's log gives the model's file. The longest matching model key gives the name you chose for it.
-const nameOf = file => {
-  if (!file) return 'Unknown model';
-  const at = plain(path.basename(file)), key = Object.keys(MODELS).filter(k => at.startsWith(plain(k.split('/').pop()))).sort((a, b) => b.length - a.length)[0];
-  return key ? MODELS[key].name : path.basename(file).replace(/\.gguf$/i, '');
+// LM Studio's log only gives the model's file. It belongs to the model with exactly that file, to the one it was seen with in memory, or to the longest model key it starts with.
+const seenFile = path.join(dataDir, 'model-files.json'), seenWith = readJson(seenFile, {}); // file -> model key
+const known = new Map(); let knownFor = '', knownAt = 0;
+const keyOf = file => {
+  if (Date.now() - knownAt > 1000) { knownAt = Date.now(); const sign = Object.entries(MODELS).map(([k, m]) => k + m.name + m.file).join(); if (sign !== knownFor) { known.clear(); knownFor = sign; } } // a new download, or a name you changed
+  if (known.has(file)) return known.get(file);
+  const keys = Object.keys(MODELS);
+  const at = plain(file), key = keys.find(k => MODELS[k].file === file) ?? (MODELS[seenWith[file]] ? seenWith[file] : null) ?? keys.filter(k => at.startsWith(plain(k.split('/').pop()))).sort((a, b) => b.length - a.length)[0] ?? null;
+  known.set(file, key);
+  return key;
 };
+const nameOf = file => !file ? 'Unknown model' : MODELS[keyOf(file)] ? MODELS[keyOf(file)].name : file.replace(/\.gguf$/i, '');
+let guess = null, loading = null; // loading: the file that was loaded last
+/** Remembers which file belongs to the model in memory, when their names don't match. Only when it looks the same for 10 seconds. */
+export function learnFile(key) {
+  if (!key || !loading || keyOf(loading) || /embed/i.test(loading) || replies.concat({ model: loading }).some(r => r.model && r.model !== loading && keyOf(r.model) === key)) { guess = null; return; }
+  if (guess?.key !== key || guess.file !== loading) { guess = { key, file: loading, at: Date.now() }; return; }
+  if (Date.now() - guess.at < 10000) return;
+  seenWith[loading] = key; writeJson(seenFile, seenWith); known.clear(); guess = null;
+}
 function line(l, f) {
   let m = /^\[(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\]/.exec(l);
   if (m) clock = new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
@@ -32,7 +47,7 @@ function line(l, f) {
   } else if (l.includes('launch_slot_')) { if (/processing task/.test(l)) { model = f.model; state = 'reading'; since = clock; progress = null; cur = {}; } }
   else if ((m = /release: id .*stop processing: n_tokens = (\d+)/.exec(l))) { const r = replies.at(-1); if (r && r.context == null && cur?.readMs != null) r.context = +m[1]; state = 'idle'; cur = null; }
   else if (/Unloading model|initializing \.\.\./.test(l)) { state = 'idle'; cur = null; }
-  else if ((m = /load_model: loading model '([^']+)'/.exec(l))) f.model = path.basename(m[1]);
+  else if ((m = /load_model: loading model '([^']+)'/.exec(l))) f.model = loading = path.basename(m[1].replaceAll('\\', '/'));
 }
 
 const rate = r => r.wrote / r.writeMs * 1000;
@@ -63,7 +78,7 @@ async function readNew(roots) {
       }
     } finally { await h.close(); }
   }
-  if (samples.length > SAMPLES) samples = samples.slice(-SAMPLES);
+  if (samples.length > SAMPLES * 1.2) { const left = new Map(); samples = samples.toReversed().filter((x, n) => { const had = left.get(x[2]) ?? 0; left.set(x[2], had + 1); return n < SAMPLES || had < 200; }).reverse(); } // a model you rarely use keeps its newest ones
   if (replies.length && replies[0].t < Date.now() - KEEP - DAY) replies = replies.filter(r => r.t >= Date.now() - KEEP - DAY);
 }
 export const catchUp = roots => running ??= readNew(roots).catch(e => console.error('speed log', e.message)).finally(() => { running = null; });
@@ -81,9 +96,10 @@ function stats(list) {
 const nowState = () => state === 'writing' && Date.now() - (samples.at(-1)?.[0] ?? 0) > 12000 ? 'idle' : state;
 
 /** The model that was used last, or null. */
-export const lastModel = () => model ? nameOf(model) : null;
+export const lastModel = () => model ? nameOf(model) : replies.length ? nameOf(replies.at(-1).model) : null;
 /** What one model is doing, and its newest speeds. Without a name: whichever model is in use. */
-export function live(name = nameOf(model)) {
+export function live(name = lastModel()) {
+  if (!name) return { state: 'idle', progress: null, speed: null, tokens: null, recent: [] };
   const same = file => nameOf(file) === name, last = replies.findLast(r => r.wrote >= 20 && same(r.model)), mine = samples.filter(x => same(x[2])), s = same(model) ? nowState() : 'idle';
   return { state: s, progress: s === 'reading' ? progress : null, speed: s === 'writing' ? one(mine.at(-1)?.[1]) : last ? one(rate(last)) : null, tokens: s === 'writing' ? cur?.tokens ?? null : null, recent: mine.slice(-40).map(x => Math.round(x[1])) };
 }
@@ -99,7 +115,7 @@ export function speed(range, who, loaded = null) {
     const to = step ? floor(now) + step : now, from = to - SPAN[range], list = replies.filter(r => r.t > from && r.t <= to);
     return { range, now, who, names, loaded, from, to, state: 'idle', compare: names.map(name => ({ name, ...stats(list.filter(r => nameOf(r.model) === name)) })).filter(m => m.replies) };
   }
-  if (!names.includes(who)) who = names[0] ?? nameOf(model);
+  if (!names.includes(who)) who = names[0] ?? null; // nothing was used yet
   const own = new Map(), mine = file => { let v = own.get(file); if (v == null) own.set(file, v = nameOf(file) === who); return v; }; // only this model's numbers from here on
   const base = { range, now, who, names, loaded, model: who, ...live(who) }; base.seconds = since && base.state !== 'idle' ? Math.round((now - since) / 1000) : null; delete base.recent;
   const points = samples.filter(x => mine(x[2])), all = replies.filter(r => mine(r.model)), busy = base.state !== 'idle', newest = Math.max(points.at(-1)?.[0] ?? 0, all.at(-1)?.t ?? 0);

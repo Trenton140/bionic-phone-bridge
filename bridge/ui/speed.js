@@ -47,7 +47,7 @@ function drawSpeed() {
   if (!box.firstChild) {
     const tabs = el('div', 'tabs'); tabs.setAttribute('role', 'radiogroup'); tabs.setAttribute('aria-label', 'Time shown');
     for (const [k, [name]] of Object.entries(RANGE)) { const b = button(name, () => { if (speedRange === k) return; buzz('tap'); speedRange = k; picked = null; drawSpeed(); loadSpeed(); }, ''); b.dataset.k = k; b.setAttribute('role', 'radio'); tabs.append(b); }
-    const who = el('div', 'who'); who.setAttribute('role', 'radiogroup'); who.setAttribute('aria-label', 'Model');
+    const who = el('div', 'who'); who.setAttribute('role', 'radiogroup'); who.setAttribute('aria-label', 'Model'); who.hidden = true;
     box.append(tabs, who, el('div'));
   }
   for (const b of box.firstChild.children) b.setAttribute('aria-checked', String(b.dataset.k === speedRange));
@@ -64,7 +64,7 @@ function drawSpeed() {
   lead.append(el('span', 'num', d.state === 'reading' ? doingNow(d) + (d.speed == null ? '' : '. Last reply:') : doingNow(d)));
   panel.append(lead, hero);
   const s = d.stats, parts = [panel];
-  if (!s.replies && !d.points?.length) { panel.append(el('p', 'about', speedRange === 'live' ? 'Send the model a message and its speed shows up here.' : `${d.model ?? 'The model'} has not been used in this time.`)); body.replaceChildren(...parts); return; }
+  if (!s.replies && !d.points?.length) { panel.append(el('p', 'about', speedRange === 'live' ? 'Send the model a message and its speed shows up here.' : d.names && !d.model ? 'Once you use a model, its speed shows up here.' : `${d.model ?? 'The model'} has not been used in this time.`)); body.replaceChildren(...parts); return; }
   panel.append(chart(d));
   const tile = (name, value, unit, note) => { const t = el('div'), b = el('b', '', value); if (value !== '–') b.append(el('small', '', ' ' + unit)); t.append(el('i', '', name), b, el('span', '', note)); return t; };
   const tiles = el('div', 'tiles'), n = v => v == null ? '–' : String(Math.round(v));

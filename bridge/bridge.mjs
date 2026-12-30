@@ -20,7 +20,7 @@ import { transcribe, hasKey, speech, VOICES } from './voice.mjs';
 import { talk, warm } from './talk.mjs';
 import { liveChat, questions, answer } from './live.mjs';
 import { remote } from './sender.mjs';
-import { catchUp, speed, live as liveSpeed, lastModel, RANGES } from './speed.mjs';
+import { catchUp, speed, live as liveSpeed, lastModel, learnFile, RANGES } from './speed.mjs';
 import { findFile, listFolder, onePage, zip, typeOf } from './files.mjs';
 import * as outbox from './outbox.mjs';
 import * as uploads from './uploads.mjs';
@@ -890,7 +890,7 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
       if (out.working || c?.ask || now?.working || now?.ask) return send(res, 409, { error: 'working' });
       return send(res, 200, moved.pack({ name: machine.name, project: p, id: s, title: c?.title ?? 'Chat', items: out.items, files: madeFiles(p, s) ?? [], to: goingTo.get(s), summary: summary.jobOf(s, out.version)?.summary }));
     }
-    if (url.pathname === '/api/status') { await catchUp(logDirs); return send(res, 200, status()); }
+    if (url.pathname === '/api/status') { await catchUp(logDirs); if (loadedName()) learnFile(modelState().key); return send(res, 200, status()); }
     if (url.pathname === '/api/speed') {
       const range = url.searchParams.get('range');
       if (!RANGES.includes(range)) return send(res, 400, { error: 'bad' });

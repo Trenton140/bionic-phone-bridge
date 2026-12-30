@@ -27,7 +27,7 @@ export function findModels(most = 60000) {
   return listing ??= run(lms, ['ls', '--json'], 45000).then(({ err, out }) => {
     listed = Date.now();
     if (err || !Array.isArray(parse(out))) return;
-    const found = localOnly(out).map(m => { const size = Math.round((m.sizeBytes ?? 0) / 2 ** 30 * 10) / 10; return { key: m.modelKey, label: m.displayName ?? m.modelKey, quant: m.quantization?.name ?? null, about: [m.paramsString, m.quantization?.name, size && `${size} GB`].filter(Boolean).join(', '), sizeGB: size, photos: !!m.vision }; });
+    const found = localOnly(out).map(m => { const size = Math.round((m.sizeBytes ?? 0) / 2 ** 30 * 10) / 10; return { key: m.modelKey, label: m.displayName ?? m.modelKey, quant: m.quantization?.name ?? null, about: [m.paramsString, m.quantization?.name, size && `${size} GB`].filter(Boolean).join(', '), sizeGB: size, photos: !!m.vision, ...(/\.gguf$/i.test(m.path ?? '') ? { file: path.basename(m.path) } : {}) }; });
     use(found); writeJson(listFile, found);
   }).finally(() => { listing = null; });
 }
