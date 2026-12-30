@@ -13,7 +13,7 @@ function lineOn() { if (waits++) return; clearTimeout(lineTimer); if (!lineSince
 function lineOff() { if (--waits) return; clearTimeout(lineTimer); if (lineSince) lineTimer = setTimeout(() => { lineSince = 0; document.getElementById('line').hidden = true; }, Math.max(0, STAY - (Date.now() - lineSince))); }
 async function shown(promise) { lineOn(); try { return await promise; } finally { lineOff(); } }
 /** Shows a spinner in one place, but only if the work is still going after a moment. */
-function later(node, words = 'Loading') { const t = setTimeout(() => { if (node.isConnected) node.replaceChildren(spinner(words)); }, WAIT); return () => clearTimeout(t); }
+function slowly(node, words = 'Loading') { const t = setTimeout(() => { if (node.isConnected) node.replaceChildren(spinner(words)); }, WAIT); return () => clearTimeout(t); }
 const spinner = words => { const p = el('p', 'loading'); p.setAttribute('role', 'status'); p.append(el('i', 'spin'), el('span', 'num', words)); return p; };
 /** Keeps a button from being pressed twice. The spinner in it only comes when it takes a while. */
 async function pressing(b, work) { b.disabled = true; const t = setTimeout(() => b.classList.add('busy'), WAIT); try { return await work(); } finally { clearTimeout(t); b.classList.remove('busy'); b.disabled = false; } }

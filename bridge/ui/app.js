@@ -1,7 +1,9 @@
 'use strict';
 const $ = id => document.getElementById(id), phone = window.Phone; // Phone: the Android side, absent in a plain browser
 const NEW = { id: 'new', project: 'new', title: 'New chat' };
-const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* full */ } } };
+// What the app remembers. "store" is for one computer, "own" for the phone itself. The Android app keeps both, because a computer can have several addresses.
+const keeps = (read, write, at) => ({ get: (k, d) => { try { return JSON.parse(phone?.[read] ? phone[read](k) : localStorage.getItem(at + k)) ?? d; } catch { return d; } }, set: (k, v) => { try { const j = JSON.stringify(v); phone?.[write] ? phone[write](k, j) : localStorage.setItem(at + k, j); } catch { /* full */ } } });
+const store = keeps('load', 'save', ''), own = keeps('ownLoad', 'ownSave', 'own.');
 const buzz = kind => phone?.haptic?.(kind);
 let open = null, status = null, chats = store.get('chats', []), online = false, unpaired = false;
 
@@ -249,6 +251,7 @@ function drawPcSheet() {
     b.onclick = () => { phone.setNotifications(!on); buzz('tap'); setTimeout(drawPcSheet, 80); };
     parts.push(b);
   }
+  parts.push(...moreSettings());
   if (status?.pc?.backup != null) {
     const b = el('button', 'do tap'); b.append(el('span', '', 'Backup pairing code'), el('span', 'val', status.pc.backup ? 'Made ' + shortTime(status.pc.backup) : 'None'), icon('next'));
     b.onclick = () => { closeThen(() => openSheet(drawBackup)); };
@@ -273,7 +276,7 @@ function drawBackup() {
     ...(has ? [action('x', 'Remove the backup code', async () => { const r = await post('/api/backup-code', { action: 'remove' }); toast(r.ok ? 'Backup code removed' : `${name} didn't answer. Try again.`); tick(); })] : []));
 }
 function showBackup(r) {
-  const code = r.code.slice(0, 5) + '-' + r.code.slice(5), d = el('div', 'acts'), at = r.addresses?.[0] ?? '';
+  const code = r.code.match(/.{1,5}/g).join('-'), d = el('div', 'acts'), at = r.addresses?.[0] ?? '';
   d.style.padding = '0 22px 10px';
   d.append(button('Copy', () => copy(`Bionic Phone backup code for ${thisPc()}: ${code}${at ? `\nAddress: ${at}` : ''}`)), button('I saved it', closeOver, 'btn main'));
   sheetDraw = null; // nothing may redraw over the code
@@ -302,6 +305,7 @@ function drawShell() {
     if (sheet.open && sheetDraw === drawShell) r.error ? drawShell() : closeOver();
   };
   for (const [name, about] of Object.entries(SHELLS)) {
+    if (name === 'Allow all' && status?.pc?.answers === false && now !== name) continue; // turned off on the PC
     const b = el('button', 'do choice tap'), s = el('span'); s.append(el('b', '', name), el('small', '', changing === name ? 'Changing' : about)); b.append(s);
     if (now === name) { const t = icon('check'); t.classList.add('tick'); b.append(t); }
     b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(now === name)); b.disabled = !!changing;
@@ -309,16 +313,16 @@ function drawShell() {
   }
   const extra = [];
   if (shellAsk) { const d = el('div', 'acts'), t = el('p', 'about', 'In this chat, the model could then run any command on your PC without asking, including deleting files.'); t.classList.add('warn'); d.style.padding = '0 22px 10px'; d.append(button('Cancel', () => { shellAsk = false; drawShell(); }), button('Allow all', () => set('Allow all'), 'btn main')); extra.push(t, d); }
-  fillSheet('Commands in this chat', ...(open?.id !== 'new' && !status?.canSend ? [el('p', 'about', why.off)] : [g, ...extra]));
+  fillSheet('Commands in this chat', ...(open?.id !== 'new' && !status?.canSend ? [bionicNote()] : [g, ...extra]));
 }
 const lastPick = {}; // shown while the connection is down
-const byLabel = l => models.find(m => m.label === l);
+const byLabel = (l, title = '') => { const same = models.filter(m => m.label === l); return same.find(m => m.quant && title.includes(m.quant)) ?? same[0]; };
 async function loadModels() { try { models = await get('/api/models'); store.set('models', models); } catch { /* keep the last list */ } }
-const isNew = c => c?.id === 'new' || c?.project === 'moved'; // not in Bionic yet
-const chosen = () => !open ? {} : isNew(open) ? { model: models.find(m => m.key === fresh.model) ?? models.find(m => m.key === status?.model?.key), level: fresh.level ?? '' } : (live?.model && (lastPick[open.id] = { model: byLabel(live.model), label: live.model, level: live.level ?? '' })) || lastPick[open.id] || { level: '' };
+const isNew = c => c?.id === 'new' || c?.project === 'moved' || c?.project === 'phone'; // not in Bionic yet
+const chosen = () => !open ? {} : isNew(open) ? { model: models.find(m => m.key === fresh.model) ?? models.find(m => m.key === status?.model?.key), level: fresh.level ?? '' } : (live?.model && (lastPick[open.id] = { model: byLabel(live.model, live.title), label: live.model, level: live.level ?? '' })) || lastPick[open.id] || { level: '' };
 function drawPick() {
   const b = $('pick'), c = chosen(), name = c.model?.name ?? c.label ?? '', key = name + '|' + c.level;
-  b.hidden = !open || !name && !c.level && !isNew(open) && !status?.canSend;
+  b.hidden = !open || open.project === 'phone' || !name && !c.level && !isNew(open) && !status?.canSend;
   if (b.dataset.k === key) return;
   b.dataset.k = key;
   b.replaceChildren(el('b', '', name || 'Model'), ...(c.level ? [el('span', '', c.level)] : []), icon('drop'));
@@ -332,7 +336,7 @@ async function choose(what, name) {
   const r = await post('/api/chat-settings', { project: c.project, id: c.id, ...what });
   changing = ''; newId(c, r.id);
   if (r.error) pickNote = r.error === 'busy' ? 'The model is working in this chat. Change it when it finishes.' : why[r.error] ?? "Bionic didn't accept the change. Try again.";
-  else if (open === c) { live = { working, ...live, model: r.model, level: r.level }; if (what.level) { fresh = { ...fresh, level: r.level }; store.set('fresh', fresh); } }
+  else if (open === c) { live = { working, ...live, title: '', model: r.model, level: r.level }; if (what.level) { fresh = { ...fresh, level: r.level }; store.set('fresh', fresh); } }
   if (sheet.open && sheetDraw === drawPickSheet) drawPickSheet();
   drawPick();
   return !r.error;
@@ -352,7 +356,7 @@ function drawPickSheet() {
     b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(!!on)); b.disabled = !!changing; b.onclick = go; return b;
   };
   const group = (name, rows) => { const g = el('div'); g.setAttribute('role', 'radiogroup'); g.setAttribute('aria-label', name); g.append(...rows); return g; };
-  if (!isNew(open) && !status?.canSend) return fillSheet('Model', el('p', 'about', why.off));
+  if (!isNew(open) && !status?.canSend) return fillSheet('Model', bionicNote());
   const m = c.model, note = pickNote ? [el('p', 'about', pickNote)] : [], off = !isNew(open) && !c.level && live;
   if (pickPage) {
     const top = el('div', 'sheetTop'); top.append(iconButton('back', 'Back to models', () => { pickPage = ''; drawPickSheet(); }), el('h2', '', 'Thinking'));
@@ -385,7 +389,7 @@ $('pick').onclick = async () => { swapTo = ''; pickNote = ''; pickPage = ''; ope
 // ---- speaking a message ----
 const voiceHelp = () => openSheet(() => fillSheet('Gemini voice typing', el('p', 'about', "Google's Gemini Transcribe 1 understands speech better than ordinary voice typing. It removes filler words and follows corrections as you speak."),
   el('p', 'about', "Your recordings go to Google. With a free key, Google may use them to improve its products. Your PC doesn't keep them."),
-  el('p', 'about', 'To turn it on, open the folder with the bridge on your PC and run Set-Gemini-Key.ps1, then paste your own key from aistudio.google.com/apikey.')));
+  el('p', 'about', 'To turn it on, click the Bionic Phone icon next to the clock on your PC, choose Gemini key, and paste your own key from aistudio.google.com/apikey.')));
 let recording = null, recTimer = 0;
 const voiceWhy = { nokey: 'Gemini voice typing has no key yet.', badkey: 'Google refused the key. Save it again on your PC.', limit: "You've reached Google's limit for now. Try again later.", silent: "Didn't hear any words.", google: "Couldn't reach Gemini. Try again.", unsure: "Your PC didn't answer. Try again.", bad: "The recording couldn't be used." };
 // The voice meter: one bar for each moment, as tall as you were loud, moving left across the message box.
@@ -449,11 +453,11 @@ function renameSheet(c) {
 let listKey = '', hits = null, searchTimer;
 function drawList() {
   const q = $('find').value.trim().toLowerCase();
-  const key = JSON.stringify([q, hits, chats.map(c => [c.id, c.updated, c.title, c.working, c.ask, c.preview, c.from, c.pin, c.hidden, c.queued, c.held]), howMany, showHidden, online]) + Math.floor(Date.now() / 60000);
+  const key = JSON.stringify([q, hits, onPhone().map(c => [c.id, c.updated, c.preview, c.waits]), later.length, chats.map(c => [c.id, c.updated, c.title, c.working, c.ask, c.preview, c.from, c.pin, c.hidden, c.queued, c.held]), howMany, showHidden, online]) + Math.floor(Date.now() / 60000);
   if (key === listKey) return;
   listKey = key;
   const inText = new Map((q && hits?.q === q ? hits.list : []).map(h => [h.id, h.text]));
-  const found = chats.filter(c => !q || (c.title + ' ' + c.projectName).toLowerCase().includes(q) || inText.has(c.id));
+  const listed = [...onPhone(), ...chats], found = listed.filter(c => !q || (c.title + ' ' + c.projectName).toLowerCase().includes(q) || inText.has(c.id));
   const out = [];
   let last = '';
   const pinned = c => c.pin && !q, named = c => pinned(c) ? 'Pinned' : group(c.updated);
@@ -465,15 +469,17 @@ function drawList() {
     l1.append(el('strong', '', c.title), el('time', 'num', shortTime(c.updated)));
     if (c.ask) { l2.className = 'l2 ask'; l2.append(el('i', 'dot ask'), 'Needs your answer'); }
     else if (c.working) { l2.className = 'l2 on'; l2.append(el('i', 'dot on'), 'Working'); }
+    else if (c.waits) { l2.className = 'l2'; l2.textContent = 'Waiting for ' + pcName(); }
+    else if (laterIn(c.id).length) { l2.className = 'l2'; l2.textContent = plural(laterIn(c.id).length, 'message') + ' waiting for ' + pcName(); }
     else if (c.queued) { l2.className = 'l2 ' + (c.held ? 'ask' : ''); l2.textContent = c.held ? 'A message was not sent' : plural(c.queued, 'message') + ' waiting'; }
     else l2.textContent = inText.get(c.id) ?? ((c.from ? `From ${c.from}: ` : c.projectName !== 'No Project' ? c.projectName + ': ' : '') + (c.preview || 'No messages yet'));
     b.append(l1, l2); b.onclick = () => go(c);
-    b.addEventListener('contextmenu', e => { e.preventDefault(); if (c.project !== 'moved') chatSheet(c); });
+    b.addEventListener('contextmenu', e => { e.preventDefault(); if (c.project === 'phone') phoneChatSheet(c); else if (c.project !== 'moved') chatSheet(c); });
     out.push(b);
   }
   if (!q && (hiddenOnes || showHidden)) out.push(button(showHidden ? 'Leave out hidden chats' : `Show ${plural(hiddenOnes, 'hidden chat')}`, () => { showHidden = !showHidden; listKey = ''; drawList(); }, 'link'));
   if (!q && chats.length >= howMany) { const b = button('Show older chats', () => pressing(b, async () => { howMany = Math.min(300, howMany + 60); chatsTag = ''; try { await fetchChats(false); } catch { howMany -= 60; toast("Couldn't load older chats"); } listKey = ''; drawList(); }), 'link'); out.push(b); }
-  if (!found.length) out.push(el('p', 'empty', q ? (hits?.q === q ? 'Nothing matches your search.' : 'Searching') : online ? 'No chats yet. Start one with the button below.' : 'Connecting'));
+  if (!out.length) out.push(el('p', 'empty', q ? (hits?.q === q ? 'Nothing matches your search.' : 'Searching') : online || phone?.offline?.() ? 'No chats yet. Start one with the button below.' : 'Connecting'));
   $('rows').replaceChildren(...out);
 }
 $('find').oninput = () => {
@@ -508,7 +514,7 @@ function stepView(c, key, s) {
   const head = [label(s.title + (s.done || s.stopped ? '' : running ? ', running' : ', no result'), s.detail), icon('next')];
   if (running) head.unshift(el('i', 'dot on'));
   return fold(key, head, async d => {
-    const b = el('div', 'in'); d.append(b); const calmDown = later(b);
+    const b = el('div', 'in'); d.append(b); const calmDown = slowly(b);
     try {
       const r = await get(`/api/step?${where(c, '&call=' + encodeURIComponent(s.id))}`), out = [];
       for (const p of r.input) out.push(el('h3', '', p.name), el('pre', '', p.value));
@@ -520,7 +526,7 @@ function stepView(c, key, s) {
 // Long thinking is only fetched when you open it.
 async function fillThought(c, s, box) {
   if (!s.entry) return box.append(render(s.text));
-  const calmDown = later(box);
+  const calmDown = slowly(box);
   try { const r = await get(`/api/step?${where(c, `&entry=${s.entry}&part=${s.part}`)}`); calmDown(); box.replaceChildren(render(r.text)); }
   catch { calmDown(); box.replaceChildren(render(s.text + '…'), button('Load the rest', () => { box.replaceChildren(); fillThought(c, s, box); }, 'link')); }
 }
@@ -536,7 +542,7 @@ const saveAll = (c, entry) => save(`/api/files-zip?${where(c, entry ? '&entry=' 
 // ---- everything in the chat's work folder ----
 async function folderSheet(path, pick) {
   const c = open, title = pick ? 'Choose a file' : path ? path.split('/').pop() : "The model's folder", draw = (...n) => fillSheet(title, ...n), token = folderSheet.t = {};
-  const wait = el('div', 'about'), calmDown = later(wait); openSheet(() => draw(wait));
+  const wait = el('div', 'about'), calmDown = slowly(wait); openSheet(() => draw(wait));
   let d;
   try { d = await get('/api/folder?' + where(c, '&path=' + encodeURIComponent(path))); } catch (e) { calmDown(); if (folderSheet.t === token && sheet.open) draw(el('p', 'about', e.message === 'http 404' ? "This folder isn't on your PC any more." : "Couldn't reach your PC."), ...(e.message === 'http 404' ? [] : [button('Try again', () => folderSheet(path, pick), 'link')])); return; }
   calmDown(); if (folderSheet.t !== token || !sheet.open) return;
@@ -553,7 +559,7 @@ async function readFile(f, at) {
   const box = el('div', 'free code'), more = el('div', 'about'), PART = 60000; let from = 0; const dec = new TextDecoder();
   openSheet(() => fillSheet(f.name, box, more));
   const next = async () => {
-    const calmDown = later(more);
+    const calmDown = slowly(more);
     try {
       const b = await shown((async () => { const r = await fetch(at, { headers: f.size > PART ? { range: `bytes=${from}-${from + PART - 1}` } : {}, signal: AbortSignal.timeout(45000) }); if (!r.ok) throw new Error(); return new Uint8Array(await r.arrayBuffer()); })());
       calmDown(); if (!from && b.subarray(0, 4000).includes(0)) { box.textContent = "This isn't a text file."; return more.replaceChildren(); }
@@ -566,7 +572,7 @@ async function readFile(f, at) {
 async function fileSheet(path) {
   if (/[\\/]$/.test(path)) return folderSheet(path.replace(/[\\/]+$/, '').replaceAll('\\', '/'));
   const c = open, at = '/api/file?' + where(c, '&path=' + encodeURIComponent(path));
-  const wait = el('div', 'about'), calmDown = later(wait); openSheet(() => fillSheet('File', wait));
+  const wait = el('div', 'about'), calmDown = slowly(wait); openSheet(() => fillSheet('File', wait));
   let f;
   try { f = await get(at.replace('/api/file?', '/api/file-info?')); } catch (e) {
     calmDown(); if (!sheet.open) return;
@@ -584,7 +590,7 @@ async function fileSheet(path) {
 }
 async function filesSheet() {
   const c = open;
-  const wait = el('div', 'about'), calmDown = later(wait), whole = action('folder', "Everything in the model's folder", () => folderSheet('')); openSheet(() => fillSheet('Files in this chat', wait, whole));
+  const wait = el('div', 'about'), calmDown = slowly(wait), whole = action('folder', "Everything in the model's folder", () => folderSheet('')); openSheet(() => fillSheet('Files in this chat', wait, whole));
   let all = [];
   try { all = await get('/api/files?' + where(c)); } catch (e) { if (e.message !== 'http 404') { calmDown(); return fillSheet('Files in this chat', el('p', 'about', "Couldn't reach your PC."), button('Try again', filesSheet, 'link')); } }
   calmDown(); if (!sheet.open || open !== c) return;
@@ -601,7 +607,7 @@ function filesView(c, m) {
   return fold(c.id + m.key, [icon('next'), el('b', '', 'Changed ' + plural(m.files.length, 'file')), count(add, del)], box => { if (m.files.length > 1) box.append(button('Save all', () => saveAll(c, m.entry), 'link')); m.files.forEach((f, n) => {
     const name = f.path.split(/[\\/]/).pop();
     box.append(fold(c.id + m.key + '.' + n, [icon('next'), el('span', 'd', name), ...(f.added != null ? [count(f.added, f.removed)] : [])], async d => {
-      const b = el('div', 'in'); d.append(b); const calmDown = later(b);
+      const b = el('div', 'in'); d.append(b); const calmDown = slowly(b);
       try {
         const r = await get(`/api/diff?${where(c, `&entry=${m.entry}&n=${n}`)}`), out = [el('h3', '', r.path), button('Save or view', () => fileSheet(f.path), 'link')];
         for (const p of r.parts) {
@@ -625,7 +631,7 @@ function filesView(c, m) {
 const iconButton = (name, label, go) => { const b = el('button', 'icon'); b.setAttribute('aria-label', label); b.append(icon(name)); b.onclick = go; return b; };
 let speaking = false;
 const plain = t => t.replace(/```[\s\S]*?(```|$)/g, ' Code block. ').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[#*`|>_]/g, '');
-function speak(t) { if (speaking) { phone.stopSpeaking(); speaking = false; } else { phone.speak(plain(t)); speaking = true; } views.clear(); draw(); }
+function speak(t) { if (speaking) { hush(); speaking = false; } else { sayAll(plain(t)); speaking = true; } views.clear(); draw(); }
 function messageSheet(m) {
   buzz('long');
   const list = [action('copy', 'Copy', () => copy(m.text)), action('select', 'Select text', () => openSheet(() => fillSheet('Select text', el('div', 'free', m.text))))];
@@ -716,7 +722,7 @@ function draw() {
   if (askNode) nodes.push(askNode);
   else if (working && !(pending && !pending.queue)) nodes.push(nowNode);
   else if ((live?.stopped || !live && status?.canSend && shown.at(-1)?.who === 'note' && shown.at(-1).text === 'Stopped' && shown.at(-2)?.who === 'work') && !pending) nodes.push(stoppedNode);
-  nodes.push(...queueViews());
+  nodes.push(...queueViews(), ...laterViews());
   if (pending?.queue && pendingNode) nodes.push(pendingNode);
   if (!nodes.length) nodes.push(version ? el('p', 'empty', 'No messages yet.') : loadFailed ? lostNode : waitingNode);
   const at = scroll.scrollTop, same = nodes.length === log.childNodes.length && nodes.every((n, i) => log.childNodes[i] === n);
@@ -789,6 +795,7 @@ let loading = false, again = false;
 async function loadChat() {
   const c = open;
   if (!c || c.id === 'new') return;
+  if (c.project === 'phone') return loadPhoneChat(c);
   if (loading) { again = true; return; }
   loading = true;
   const had = version, hadStart = start;
@@ -843,7 +850,7 @@ function drawDraft() {
 }
 function listen() {
   source?.close(); source = null; live = null; clearTimeout(relisten.t);
-  if (isNew(open) || !open || document.hidden) return;
+  if (isNew(open) || !open || document.hidden || !online && !status) return;
   const c = open, es = source = new EventSource('/api/live?' + where(c));
   heardAt = Date.now();
   es.onmessage = e => {
@@ -856,7 +863,7 @@ function listen() {
       if (live) {
         if (live.doing !== doing) { if (!doing || live.doing === 'Thinking') since = Date.now(); doing = live.doing; }
         setWorking(live.working); drawAsk(live.ask);
-        if (was && !live.working) { buzz('done'); loadChat().catch(() => {}); }
+        if (was && !live.working) { buzz('done'); loadChat().then(() => readNew(c), () => {}); }
       } else drawAsk(null);
       draw();
     }
@@ -882,7 +889,7 @@ function drawAsk(a) {
   askKey = a?.key ?? '';
   if (!a) { askNode = null; return draw(); }
   buzz('ask');
-  const c = open, box = askNode = el('div', 'question'), cmd = /^Do you want to run ([\s\S]*)\?$/.exec(a.text), acts = el('div', 'acts'), say = el('p');
+  const c = open, box = askNode = el('div', 'question'), cmd = a.command ? [0, a.command] : null, acts = el('div', 'acts'), say = el('p');
   box.append(el('h2', '', cmd ? 'Allow this command?' : a.title), el('pre', '', cmd ? cmd[1] : a.text));
   if (a.folder) box.append(el('p', '', 'Folder: ' + a.folder));
   const send = async (n, detail) => {
@@ -893,7 +900,7 @@ function drawAsk(a) {
     if (!r.error) say.textContent = 'Answer sent';
     if (r.error) { say.textContent = r.error === 'changed' ? 'This question has changed or was already answered.' : "Your PC didn't confirm the answer. Check the chat before trying again."; acts.querySelectorAll('button').forEach(b => { b.disabled = false; }); }
   };
-  const no = a.choices.findIndex(x => /^No\b/.test(x)), yes = a.choices.indexOf('Yes');
+  const no = a.no ?? -1, yes = a.yes ?? -1;
   if (status?.pc?.answers === false) say.textContent = `Answer this in Bionic on ${thisPc()}. Answering from the phone is turned off there.`;
   else if (!a.choices.length) say.textContent = 'Answer this one in Bionic on your PC.';
   else if (yes >= 0 && no >= 0 && a.choices.length === 2) {
@@ -913,8 +920,8 @@ const drafts = store.get('drafts', {});
 let pics = [], clips = [], editing = null, stopping = false;
 const anything = () => !!(text.value.trim() || pics.length || clips.length);
 const why = {
-  nochoice: "Bionic didn't offer that model. Try again.", nolevel: "This model doesn't have that thinking level.", othermodel: 'This chat uses a different model.', elsewhere: 'This chat uses a model on another computer. Tap the model name below and choose one.',
-  off: 'Open Bionic with "Bionic for phone" on your PC first.', busy: 'The model is still working. Try again when it finishes.', unloaded: 'The model is unloaded.',
+  nochoice: "Bionic didn't offer that model. Try again.", nolevel: "This model doesn't have that thinking level.", othermodel: 'This chat uses a different model.', elsewhere: 'This chat uses a model on another computer. Tap the model name below and choose one.', bionicdata: "The bridge can't read this version of Bionic. Look for a newer bridge.", nobionic: "Bionic wasn't found on your PC.", slowbionic: "Bionic is taking long to start. Wait a moment, then try again.", nosetting: "Bionic didn't accept the change. Look in its settings on your PC.", answersoff: 'That is turned off on your PC.', empty: 'The model gave no answer. Try again.', noserver: "LM Studio's server didn't start on your PC.", gone: "It isn't there any more.", working: 'The model is working, or waiting for your answer.',
+  off: "Bionic isn't ready on your PC.", busy: 'The model is still working. Try again when it finishes.', unloaded: 'The model is unloaded.',
   draft: "There's unsent text in this chat on your PC. Send or clear it there first.", notlisted: "This chat isn't in Bionic's list on your PC.", photo: "Bionic didn't accept the photo.",
   notopen: "Bionic couldn't open this chat. Try again.", mismatch: "Bionic didn't take the text correctly. Check the message box on your PC.",
   nomessage: "Bionic doesn't offer that for this message.", nofile: "A file didn't arrive completely. Add it again.", full: 'Ten messages are waiting already.', noshell: "Bionic didn't accept the change. Try again.", nolink: "There's no connection to your PC. It was not confirmed, so check the chat before sending it again.", big: 'That file is larger than 30 MB.', unpaired: 'This phone is no longer paired.', failed: "Something went wrong on your PC. Try again.",
@@ -930,17 +937,18 @@ text.oninput = () => {
 function drawSend() {
   if (!open) return;
   const ready = !!status?.canSend, stop = working && !anything();
-  text.placeholder = !ready && status ? 'Reading only' : working ? 'Message the model (sent when it finishes)' : canAnswer() ? 'Message the model' : 'Message the model (loads it first)';
+  const away = !online || open.project === 'phone' && !status;
+  text.placeholder = away ? phone?.hasKey?.() ? 'Message' : `Message (goes out when ${pcName()} is back)` : !ready && status ? 'Reading only' : working ? 'Message the model (sent when it finishes)' : canAnswer() ? 'Message the model' : 'Message the model (loads it first)';
   goBtn.classList.toggle('stop', stop);
   if (goBtn.dataset.is !== String(stop)) { goBtn.dataset.is = String(stop); goBtn.replaceChildren(icon(stop ? 'stop' : 'send')); goBtn.setAttribute('aria-label', stop ? 'Stop the model' : 'Send'); }
-  goBtn.disabled = !ready || unpaired || !!pending && pending.state !== 'failed' || (stop ? stopping || !online : !anything());
+  goBtn.disabled = !(ready || away || open.project === 'phone' && online) || unpaired && !isNew(open) || !!pending && pending.state !== 'failed' || (stop ? stopping || !online : !anything());
   goBtn.classList.toggle('busy', stopping);
   $('addPhoto').hidden = !canAttach() && (!phone && /Android/.test(navigator.userAgent) || chosen().model?.photos === false); // a model that can't see pictures
   $('editing').hidden = !editing;
   drawPick();
-  const h = $('hint'), m = status?.model, msg = !online ? '' : !ready ? why.off : m?.state === 'unloaded' && !m.problem && !canAnswer() ? `${m.name} is unloaded.` : m?.problem && !canAnswer() ? modelProblem(m.problem) : m?.state === 'loading' ? `Loading ${m.name}, ${m.seconds} s` : '';
+  const h = $('hint'), m = status?.model, msg = !online ? '' : !ready ? bionicWords() : m?.state === 'unloaded' && !m.problem && !canAnswer() ? `${m.name} is unloaded.` : m?.problem && !canAnswer() ? modelProblem(m.problem) : m?.state === 'loading' ? `Loading ${m.name}, ${m.seconds} s` : '';
   h.hidden = !msg || !!pending; h.classList.toggle('bad', !!m?.problem);
-  if (h.dataset.m !== msg) { h.dataset.m = msg; h.replaceChildren(el('span', 'num', msg)); if (m?.state === 'unloaded' && ready) h.append(button('Load', () => setModel('load', false, chosen().model?.key))); }
+  if (h.dataset.m !== msg) { h.dataset.m = msg; h.replaceChildren(el('span', 'num', msg)); if (!ready && msg && bionicFix()) h.append(button(bionicFix(), () => fixBionic(), 'link')); if (m?.state === 'unloaded' && ready) h.append(button('Load', () => setModel('load', false, chosen().model?.key))); }
 }
 // ---- files that go with a message ----
 const canAttach = () => !phone || !!phone.files; // version 3.0 of the Android app can only pick photos
@@ -948,7 +956,7 @@ const seesPhotos = () => chosen().model?.photos !== false;
 function attachSheet() {
   if (!canAttach()) return $('file').click();
   openSheet(() => fillSheet('Add to your message', ...(seesPhotos() ? [action('photo', 'Photos', () => $('file').click()), ...(phone ? [action('camera', 'Take a photo', () => $('camera').click())] : [])] : []),
-    action('clip', 'Files from this phone', () => $('anyfile').click()), ...(open && !isNew(open) ? [action('folder', "Point to a file in the model's folder", () => folderSheet('', path => { setText((text.value ? text.value.trimEnd() + ' ' : '') + '`' + path + '` '); text.focus(); }))] : [])));
+    action('clip', 'Files from this phone', () => $('anyfile').click()), ...(online && status?.version ? [action('spark', 'Use a skill', skillPick)] : []), ...(open && !isNew(open) ? [action('folder', "Point to a file in the model's folder", () => folderSheet('', path => { setText((text.value ? text.value.trimEnd() + ' ' : '') + '`' + path + '` '); text.focus(); }))] : [])));
 }
 function addFiles(files) {
   for (const f of files) {
@@ -974,7 +982,7 @@ async function addPhotos(files) {
     c.width = Math.round(b.width * k); c.height = Math.round(b.height * k);
     const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(b, 0, 0, c.width, c.height); b.close();
     pics.push(c.toDataURL('image/jpeg', .85).split(',')[1]);
-  } catch { toast("Couldn't open that photo"); }
+  } catch { addFiles([f]); if (f.size && f.size <= 30e6) toast('This kind of photo is sent as a file'); }
   drawPics(); drawSend();
 }
 $('file').onchange = () => { addPhotos($('file').files); $('file').value = ''; };
@@ -993,6 +1001,7 @@ function drawPending() {
   if (p.state === 'failed') {
     f.append(el('span', '', p.why));
     if (p.error !== 'unsure') f.append(button('Try again', () => deliver(), 'link')); // after "nolink" the same key goes out again, so it can't arrive twice
+    if (p.error === 'draft') f.append(button('See and clear it', () => draftSheet(p.chat), 'link'));
     f.append(button('Edit', () => { setText(p.text); pics = p.photos; clips = p.clips; if (p.edit) editing = p.edit; drawPics(); clearPending(); draw(); text.focus(); }, 'link'));
   } else f.textContent = p.state === 'loading' ? `Loading ${models.find(m => m.key === p.want)?.name ?? status?.model?.name ?? 'The model'} first, ${status?.model?.seconds ?? 0} s`
     : p.waiting ? 'No connection. It goes out when it is back.' : p.state === 'uploading' ? `Sending ${p.share < 1 ? Math.floor(p.share * 100) + '%' : ''}` : Date.now() - p.from < WAIT ? '' : 'Sending';
@@ -1002,9 +1011,11 @@ function drawPending() {
 }
 async function deliver() {
   const p = pending, c = p.chat, fail = (error, words) => { p.state = 'failed'; p.error = error; p.why = words; buzz('error'); if (pending !== p && p.text && !drafts[c.id]) { drafts[c.id] = p.text; store.set('drafts', drafts); toast(`A message in "${c.title}" wasn't sent. It's kept in its message box.`); } if (pending === p) drawPending(); drawSend(); };
+  if (await phoneSends(p, fail)) return;
   p.from = Date.now(); p.waiting = false; if (!p.clean) { p.clean = true; setTimeout(() => { p.clean = false; if (pending === p && p.state === 'sending') drawPending(); }, WAIT + 20); }
   const picked = p.want ? models.find(m => m.key === p.want) : p.chat === open ? chosen().model : null;
-  const right = () => canAnswer() && (!picked || modelState() !== 'loaded' || status.model.key === picked.key);
+  const cloud = p.chat === open && !isNew(open) && live?.model && models.length >= 0 && !byLabel(live.model, live.title); // its model doesn't run on this PC, so nothing has to be loaded
+  const right = () => cloud || status?.model?.none || canAnswer() && (!picked || modelState() !== 'loaded' || status.model.key === picked.key);
   if (!p.queue && !right()) {
     p.state = 'loading'; drawPending(); drawSend();
     if (modelState() !== 'loading') {
@@ -1098,7 +1109,7 @@ function show(c) {
   open = c; pics = []; clips = []; editing = null; if (c?.id === 'new') { place = ''; loadPlaces(); }
   slide(c ? 'fwd' : 'back', () => {
     if (open !== c) return; // moved on again already
-    if (speaking) { phone.stopSpeaking(); speaking = false; }
+    if (speaking) { hush(); speaking = false; }
     if (recording) { phone.stopRecording(false); recording = null; drawRec(); }
     readPcs(); views.clear(); draft = ''; draftDone = false; askNode = null; askKey = ''; pendingNode = null; doing = ''; working = !!c?.working; since = 0; follow = true; pcKey = '';
     if (pending && pending.chat.id !== c?.id) pending = null;
@@ -1113,6 +1124,7 @@ function show(c) {
 }
 function go(c) { document.activeElement?.blur(); history.pushState({ chat: { id: c.id, project: c.project, title: c.title } }, ''); show(c); }
 addEventListener('popstate', e => {
+  if (talking && !e.state?.talk) endTalk();
   if (pickPage && sheet.open && !e.state?.over) { pickPage = ''; history.pushState({ ...history.state, over: true }, ''); return drawPickSheet(); } // back from thinking levels to models
   if (!e.state?.over) for (const d of [sheet, big]) if (d.open) { d.close(); sheetDraw = null; }
   if ((e.state?.chat?.id ?? null) !== (open?.id ?? null)) { showSpeed(!!e.state?.speed, true); show(e.state?.chat ?? null); }
@@ -1125,12 +1137,14 @@ $('new').onclick = () => { buzz('tap'); go(NEW); };
 loadModels();
 $('info').onclick = pcSheet; $('strip').onclick = pcSheet;
 $('menu').onclick = () => openSheet(() => {
-  const c = open, list = [action('tune', 'PC details and settings', pcSheet), action('gauge', 'Speed', openSpeed)];
+  const c = open, list = [action('tune', 'PC details and settings', pcSheet), action('gauge', 'Speed', openSpeed), action('mic', 'Talk instead of typing', () => startTalk())];
+  if (online && status?.version) list.push(action('spark', 'Skills and connections', () => addonsSheet()));
   if (items.length) {
     const all = () => items.filter(m => m.who === 'you' || m.who === 'qwen').map(m => (m.who === 'you' ? 'You:\n' : 'The model:\n') + m.text).join('\n\n');
     list.push(action('copy', 'Copy the whole chat', () => copy(all())));
     if (phone?.share) list.push(action('share', 'Share the whole chat', () => phone.share(all())));
   }
+  if (c.project === 'phone') list.push(action('x', 'Delete this chat', () => { dropPhoneChat(c.id); history.back(); }));
   if (!isNew(c)) list.push(action('file', 'Files', filesSheet), action('shield', 'Commands' + (shellNow() ? ': ' + shellNow() : ''), () => { shellAsk = false; openSheet(drawShell); }), action('pen', 'Rename', () => renameSheet(c)));
   if (!isNew(c) && phone?.moveChat) for (const p of pcs) if (!p.current) list.push(action('move', `Continue on ${p.name}`, () => moveSheet(p)));
   if (c.project === 'moved') list.push(action('x', 'Remove this copy', async () => { await post('/api/moved-remove', { id: c.id }); history.back(); }));
@@ -1142,8 +1156,9 @@ $('menu').onclick = () => openSheet(() => {
 window.fromPhone = (kind, data) => {
   if (speedOpen && ['open', 'new', 'text', 'photo'].includes(kind)) { showSpeed(false, true); history.replaceState(open ? { chat: open } : null, ''); }
   if (kind === 'said' && open) { setText((text.value ? text.value.trimEnd() + ' ' : '') + data); text.focus(); }
-  if (kind === 'spoken' && speaking) { speaking = false; draw(); }
+  if (kind === 'spoken' && speaking) { speaking = false; views.clear(); draw(); }
   if (kind === 'toast') toast(data);
+  if (fromPhone2(kind, data)) return;
   if (kind === 'watch') heardFrom(data);
   if (kind === 'pc') { others[data.id] = { ...others[data.id], unpaired: false, online: true, ...data }; if (sheet.open && sheetDraw === drawPcs) drawPcs(); }
   if (kind === 'pcs') { readPcs(); drawPcPick(); drawState(); }
@@ -1177,40 +1192,41 @@ function drawSaving() {
 // ---- keep everything current ----
 function drawState() {
   const set = (id, kind, words) => { const s = $(id), key = kind + words; if (s.dataset.k === key) return; s.dataset.k = key; s.className = 'sub' + (kind === 'bad' ? ' bad' : ''); s.replaceChildren(...(kind && kind !== 'bad' ? [el('i', 'dot ' + kind)] : []), el('span', 'num', words)); };
-  if (!online) { const m = unpaired ? 'This phone is no longer paired' : navigator.onLine === false ? 'Your phone is offline' : status || net.misses > 2 ? `Can't reach ${pcName()}, trying again` : 'Connecting'; set('listState', status || unpaired ? 'bad' : '', m); return set('chatState', status || unpaired ? 'bad' : '', m); }
+  if (!online) { const m = odd ? "This bridge can't read your version of Bionic" : unpaired ? 'This phone is no longer paired' : navigator.onLine === false ? 'Your phone is offline' : status || net.misses > 2 ? `Can't reach ${pcName()}` : 'Connecting'; set('listState', unpaired || odd ? 'bad' : '', m); return set('chatState', unpaired || odd ? 'bad' : '', open?.project === 'phone' ? 'On this phone' : m); }
   const m = modelState(), idle = m === 'loading' ? 'Loading the model' : canAnswer() ? 'Ready' : 'The model is unloaded', n = chats.filter(c => c.working).length, asks = chats.filter(c => c.ask).length;
   set('listState', asks ? 'ask' : n ? 'on' : '', asks ? `${plural(asks, 'chat')} waiting for your answer` : n ? 'The model is working' : idle);
   const full = used != null && status.context ? Math.round(used / status.context * 100) : null;
   if (open) set('chatState', askNode ? 'ask' : working ? 'on' : '', (askNode ? 'Waiting for your answer' : working ? 'Working' : status.busy && chats.some(c => c.working && c.id !== open.id) ? 'The model is busy in another chat' : idle + (pcs.length > 1 ? ` on ${thisPc()}` : '')) + (net.slow ? ', slow connection' : full != null && open.id !== 'new' ? `, ${full}% of context used` : ''));
 }
-let ticking = false, turns = 0;
+let ticking = false, turns = 0, odd = '';
 async function tick() {
   if (ticking || document.hidden) return;
   ticking = true;
   try {
     const before = status?.ui, s = await get('/api/status', { quiet: true, most: net.slow ? 20000 : 10000 });
     if (before && before !== s.ui && !text.value && !pending && !sheet.open && !clips.length && !pics.length && !editing && !saving.size && !recording) return location.reload(); // the bridge was updated
-    if (!online) { status = s; online = true; resume(); }
-    status = s; unpaired = false;
+    const back = !online; status = s; online = true; unpaired = false; odd = '';
+    if (back) { resume(); listen(); backOnline(); }
     if (!open || turns++ % 3 === 0) { await fetchChats(); if (!open) drawList(); }
-    if (open && open.id !== 'new') { const c = chats.find(x => x.id === open.id); if (c && c.title !== open.title) { open.title = c.title; $('title').textContent = c.title; } if (!live || !version) await loadChat(); }
-  } catch (e) { unpaired = e.message === 'unpaired'; if (unpaired || ++net.misses > 1) { if (online) listKey = ''; online = false; if (!open) drawList(); if (net.misses === 6) phone?.findPc?.(JSON.stringify(open && !isNew(open) ? { id: open.id, project: open.project, title: open.title } : null)); } } // one lost answer is normal on a phone network
+    if (open && open.id !== 'new' && open.project !== 'phone') { const c = chats.find(x => x.id === open.id); if (c && c.title !== open.title) { open.title = c.title; $('title').textContent = c.title; } if (!live || !version) await loadChat(); }
+  } catch (e) { odd = e.message === 'http 503' ? 'bionicdata' : ''; unpaired = e.message === 'unpaired'; if (unpaired || ++net.misses > 1) { if (online) listKey = ''; online = false; if (!open) drawList(); if (net.misses === 6) phone?.findPc?.(JSON.stringify(open && !isNew(open) ? { id: open.id, project: open.project, title: open.title } : null)); } } // one lost answer is normal on a phone network
   finally { ticking = false; }
   drawPc(); drawState(); drawSend(); drawPcPick(); if (open && working) drawNow();
   if (sheet.open && sheetDraw === drawPcs) drawPcs();
   if (sheet.open && sheetDraw === drawPickSheet && pickReady !== !!status?.canSend && !changing) drawPickSheet();
-  if (online) phone?.busy?.(JSON.stringify(chats.map(c => c.id === open?.id ? { ...c, working } : c).filter(c => c.working || c.ask).map(c => ({ id: c.id, project: c.project, title: c.title }))));
+  if (online && !talking) phone?.busy?.(JSON.stringify(chats.map(c => c.id === open?.id ? { ...c, working } : c).filter(c => c.working || c.ask).map(c => ({ id: c.id, project: c.project, title: c.title }))));
 }
 (async function keepGoing() { for (;;) { await rest(net.slow || !online ? 4000 : 2000); await tick(); } })();
 function openSpeed() { history.pushState({ ...history.state, over: undefined, speed: true }, ''); showSpeed(true); roots(); }
 $('speedBack').onclick = () => history.back();
 document.addEventListener('visibilitychange', () => { listen(); tick(); });
 
-for (const [id, name] of Object.entries({ info: 'tune', back: 'back', menu: 'more', speedBack: 'back', jump: 'down', addPhoto: canAttach() ? 'plus' : 'photo', mic: 'mic', stopEdit: 'x' })) $(id).append(icon(name));
+for (const [id, name] of Object.entries({ info: 'tune', back: 'back', menu: 'more', speedBack: 'back', jump: 'down', addPhoto: canAttach() ? 'plus' : 'photo', mic: 'mic', stopEdit: 'x', talk: 'wave', talkEnd: 'x', talkVoice: 'sound' })) $(id).append(icon(name));
 $('new').append(icon('plus'), 'New chat');
 if (canAttach()) $('addPhoto').setAttribute('aria-label', 'Add photos or files');
 $('addPhoto').hidden = !phone && /Android/.test(navigator.userAgent); // the first version of the Android app can't pick photos
-$('mic').hidden = !phone?.dictate;
+$('mic').hidden = !phone?.dictate; $('talk').hidden = !phone?.listen;
+$('talk').onclick = startTalk; $('talkEnd').onclick = () => history.back(); $('orb').onclick = tapTalk; $('talkVoice').onclick = () => { if (talking && talking.state !== 'paused') { talking.turn = null; talking.stop?.(); phone.stopListening(); hush(); talking.state = 'paused'; drawTalk(); } voiceSheet(); };
 drawList(); drawPc(); drawState(); drawPcPick();
 if (history.state?.speed) showSpeed(true, true); // after a reload
 if (history.state?.chat) show(history.state.chat);

@@ -503,7 +503,8 @@ function pollGpu() {
     if (!err) { const [watts, limit, used, total, use, temp] = out.trim().split('\n')[0].split(',').map(Number); /* with several cards, the first one */ gpu = { watts: watts >= 0 ? Math.round(watts) : null, limit: Math.round(limit), usedGB: +(used / 1024).toFixed(1), totalGB: Math.round(total / 1024), use, temp: Math.round(temp) }; if (!(limit > 0)) gpu.limit = machine.gpuWatts ?? null; }
   });
 }
-const uiVersion = () => ['page.html', 'app.js', 'text.js', 'speed.js', 'net.js'].map(f => fs.statSync(path.join(here, 'ui', f)).mtimeMs).join();
+const SCRIPTS = ['text.js', 'net.js', 'speed.js', 'more.js', 'talk.js', 'extras.js', 'app.js'];
+const uiVersion = () => ['page.html', ...SCRIPTS].map(f => fs.statSync(path.join(here, 'ui', f)).mtimeMs).join();
 let sendReady = false;
 let bionic = { state: null, at: 0 }; // 'ready', 'closed', or 'plain' when it is open but not in phone mode
 const checkSend = async () => {
@@ -856,7 +857,7 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
       return send(res, r.code, r.body);
     }
     if (req.method !== 'GET' && !(req.method === 'HEAD' && url.pathname.startsWith('/api/file'))) return send(res, 405, { error: 'read only' });
-    if (['/', '/app.js', '/text.js', '/speed.js', '/net.js'].includes(url.pathname)) { // kept by the phone, and only sent again after an update
+    if ((url.pathname === '/' || SCRIPTS.includes(url.pathname.slice(1)))) { // kept by the phone, and only sent again after an update
       const body = fs.readFileSync(url.pathname === '/' ? page : path.join(here, 'ui', url.pathname.slice(1))), tag = '"' + crypto.createHash('sha1').update(body).digest('hex').slice(0, 20) + '"';
       res.setHeader('etag', tag); res.setHeader('vary', 'accept-encoding');
       if (req.headers['if-none-match'] === tag) { res.writeHead(304, { ...headers, 'cache-control': 'private, no-cache' }); return res.end(); }
