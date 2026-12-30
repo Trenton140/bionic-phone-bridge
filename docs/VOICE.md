@@ -34,7 +34,7 @@ Models with "A3B", "A4B" or similar in their name answer quickly for their size.
 Tap the speaker under an answer. Under **Settings > Voice** you can have new answers read by themselves, and choose a voice:
 
 - **This phone's voice** works everywhere, also without internet, and stays on your phone.
-- **Gemini voices** sound more natural, and are used by default once you added a key. They need your own key from [Google AI Studio](https://aistudio.google.com/apikey), and the text goes to Google. When Google doesn't answer, the phone's voice reads instead.
+- **Gemini voices** sound more natural, and are used by default once you added a key. They need your own key from [Google AI Studio](https://aistudio.google.com/apikey), and the text goes to Google. When Google doesn't answer, the phone's voice reads instead. A free key allowed only 3 voice requests a minute in December 2026, and one answer can use two, so in a quick conversation you will hear both voices. A key with billing turned on allows more.
 
 ## Your own Gemini key
 

@@ -12,6 +12,7 @@
 - More natural: a Gemini voice by default when you added a key, the best voice on your phone otherwise, longer stretches in one go, and a more relaxed way of talking.
 - It waits longer when your sentence isn't finished, and what you add before it answers counts too.
 - After an interruption, the model remembers only what you really heard.
+- Updating no longer fails halfway when the program's folder is open somewhere.
 
 ## 4.0
 

@@ -23,7 +23,7 @@ export async function* talk(items, { spoken = true, signal, most } = {}) {
   const think = await leastThinking(key), messages = [{ role: 'system', content: (spoken ? SPOKEN : WRITTEN) + '\n' + now() }];
   let room = 24000;
   const last = [];
-  for (const i of items.toReversed()) { room -= i.text.length; if (room < 0 && last.length) break; last.unshift({ role: i.who === 'you' ? 'user' : 'assistant', content: i.text.slice(0, 24000) }); }
+  for (const i of items.toReversed()) { room -= i.text.length; if (room < 0 && last.length) break; const role = i.who === 'you' ? 'user' : 'assistant'; if (role === 'user' && last[0]?.role === 'user') last.unshift({ role: 'assistant', content: '…' }); last.unshift({ role, content: i.text.slice(0, 24000) }); } // an answer you cut off before it was heard: most models expect turns
   while (last[0]?.role === 'assistant') last.shift();
   if (!last.length) throw fail('bad');
   last.at(-1).content += `\n(${new Date().toLocaleTimeString('en', { hour: 'numeric', minute: '2-digit' })})`;

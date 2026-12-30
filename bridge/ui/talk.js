@@ -80,10 +80,11 @@ function cutOff(t) {
 const talkWhy = { unloaded: "The model couldn't be loaded.", nolink: "Your PC can't be reached.", oldpc: 'The program on your PC is too old for conversations. Update Bionic Phone Bridge there.', nokey: "Your PC can't be reached. With a Gemini key on this phone, you can talk without it." };
 async function reply(words) {
   const t = talking; if (!t) return;
+  const wentOn = t.turn && !t.told && t.state !== 'speaking' && t.began - t.asked < 2000; // you only took a breath: nothing of an answer was there yet. Anything else is a new message
   if (t.turn) { cutOff(t); hush(); }
-  clearTimeout(t.idle);
+  clearTimeout(t.idle); t.asked = performance.now();
   const last = t.chat.items.at(-1);
-  if (last?.who === 'you' && !last.before) { last.text += ' ' + words; words = last.text; } else t.chat.items.push({ who: 'you', text: words, at: Date.now() }); // you went on with what you were saying
+  if (wentOn && last?.who === 'you' && !last.before) { last.text += ' ' + words; words = last.text; } else t.chat.items.push({ who: 'you', text: words, at: Date.now() }); // you went on with what you were saying
   t.changed = true; t.state = 'thinking'; t.told = ''; t.words = words; t.queue = 0; t.parts = []; t.at = -1; t.sources = []; t.doing = ''; t.done = false; const turn = t.turn = {}; drawTalk();
   let all = '', spoken = 0;
   const live = () => talking === t && t.turn === turn;
@@ -158,7 +159,7 @@ function fromPhone2(kind, data) {
   if (kind === 'key') { if (sheet.open && sheetDraw === drawVoice) drawVoice(); drawSend(); return true; }
   if (kind === 'loud') { if (t) { $('orb').style.setProperty('--loud', data); glow.you = Number(data); } return true; }
   if (kind === 'voice') { glow.it = Number(data); glow.told = performance.now(); return true; }
-  if (kind === 'speech') { if (t && data) clearTimeout(t.idle); else if (t?.state === 'listening') earsOpen(t); return true; }
+  if (kind === 'speech') { if (t && data) { clearTimeout(t.idle); t.began = performance.now(); } else if (t?.state === 'listening') earsOpen(t); return true; }
   if (kind === 'hearing') { if (t && !t.muted && (t.state === 'listening' || t.state === 'problem')) { t.state = 'listening'; t.words = data; drawTalk(); } return true; }
   if (kind === 'interrupted') { if (t?.turn) { cutOff(t); hear(); } return true; }
   if (kind === 'heardYou') {
@@ -176,7 +177,7 @@ function fromPhone2(kind, data) {
     if (/^t\d/.test(data) && t.turn) { t.queue--; if (t.done) { if (t.queue <= 0) finished(t); } else { t.pump(false); if (t.queue <= 0) { t.state = 'thinking'; drawTalk(); } } }
     return true;
   }
-  if (kind === 'voiceProblem') { googleRests = Date.now() + (data === 'google' ? 60e3 : 10 * 60e3); toast({ limit: "You've reached Google's limit for now, so the phone's voice reads.", badkey: 'Google refused the Gemini key.' }[data] ?? "Gemini's voice didn't answer, so the phone's voice reads."); return true; }
+  if (kind === 'voiceProblem') { googleRests = Date.now() + ({ limit: 30e3, google: 60e3 }[data] ?? 10 * 60e3); toast({ limit: "You've reached Google's limit for now, so the phone's voice reads.", badkey: 'Google refused the Gemini key.' }[data] ?? "Gemini's voice didn't answer, so the phone's voice reads."); return true; }
   return false;
 }
 /** This phone's own recognition can't work from the open microphone. The PC's voice typing can, or else the phone listens sentence by sentence. */

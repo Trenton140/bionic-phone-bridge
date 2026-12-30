@@ -26,7 +26,7 @@ That's all. The [setup guide](docs/SETUP.md) has more help.
 ## What it does
 
 - **Chats:** read, search, start, continue, stop, edit and go back in your Bionic chats, and watch answers arrive
-- **Talk instead of typing:** a hands-free conversation with your own model, and answers read aloud
+- **Talk instead of typing:** a hands-free conversation with your own model. Interrupt it by speaking, and let it search the web. Answers can also be read aloud
 - **Works when your PC doesn't:** chats start on the phone and move into Bionic when your PC is back. With your own Gemini key, you also get answers in the meantime
 - **Questions:** allow or refuse commands from the phone, if you turn that on
 - **Skills and MCP connections:** switch them on and off, and add connections
