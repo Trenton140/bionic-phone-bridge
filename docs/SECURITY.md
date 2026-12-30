@@ -1,41 +1,40 @@
 # Security and privacy
 
-A paired phone can read your Bionic chats and send messages to a model that may run commands on your PC. Treat a paired phone like a key to your computer, and keep a screen lock on it.
+A paired phone can read your Bionic chats and send messages to a model that may run commands on your PC. Treat it like a key to your computer, and keep a screen lock on it.
 
 ## How it is protected
 
-- **Encrypted connection:** the bridge makes its own certificate on your PC. The app remembers it when you pair and refuses any other.
-- **Pairing codes** work once and end after 10 minutes, or after 5 wrong tries.
-- **Phone keys:** each phone gets its own key. The PC keeps only a hash of it.
-- **Firewall:** `Allow-Phone.ps1` lets in devices on your own network only.
+- **Encrypted:** the bridge makes its own certificate. The app remembers it when you pair and refuses any other.
+- **Pairing** needs a code that works once, for 10 minutes and 5 tries. Both sides prove that they know it, so nobody in between can pose as your PC.
+- **Each phone has its own key.** The PC keeps only a hash of it. You can remove a phone in the menu next to the clock, or in the app under Paired phones.
+- **Firewall:** the installer's rule lets in only this program, and only your own network. The VPN setting widens that to private addresses.
+- **Websites can't use it:** the bridge refuses commands that don't come from the app.
 
 ## What to think about
 
-- **Answering questions from the phone** (`answers`) is off unless you turn it on. With it on, anyone holding your unlocked phone can allow commands on your PC.
-- **Command approvals:** the app can change Bionic's command approval setting for a chat. With "Allow all", every command in that chat runs without asking. This works even when `answers` is off.
-- **Backup pairing code:** it works once and has no end date. Keep it in a password manager.
-- **Bionic's control port:** the "Bionic for phone" shortcut opens a port that only programs on the same PC can use. Any program running there could control Bionic through it. If you share the PC or don't trust what runs on it, don't use the shortcut.
-- **Don't forward port 8788** on your router. Use a VPN.
+- **Answering questions from the phone** is off unless you turn it on. With it on, anyone who holds your unlocked phone can allow commands on your PC. The same switch controls whether the app can set a chat to "Allow all".
+- **Backup pairing code:** it stays valid until it is used. Keep it in a password manager.
+- **Phone mode:** the bridge opens Bionic with a control port that only programs on your own PC can use. Any program running there could control Bionic through it. If you share the PC or don't trust what runs on it, don't use this.
+- **MCP connections** see what the model sends them. Only add ones you trust. The app can add web addresses only, never programs.
+- **Finding PCs:** the bridge tells devices on your network its name and a number that identifies it, when the app asks. Nothing else.
+- **Don't open the port** (8788) on your router. Use a VPN.
 
-## What leaves your PC
+## What leaves your PC and phone
 
-- Your chats go only to your paired phones, and to another of your computers when you move a chat there.
-- Voice recordings go to Google only if you add a Gemini key. The key is encrypted for your Windows account.
-- Android's own voice input follows the settings of your phone's keyboard or voice app.
-- The bridge has no analytics and doesn't check for updates.
+| What | Where it goes | When |
+|---|---|---|
+| Chats and files | Your paired phones, and another of your PCs when you move a chat | Always over your own network or VPN |
+| Your voice | Your phone's speech recognition, usually Google's | When you talk or dictate |
+| Voice recordings | Google Gemini | Only with a Gemini key on your PC |
+| Text that is read aloud | Google Gemini | Only when you chose a Gemini voice |
+| Messages while your PC is away | Google Gemini | Only with a Gemini key on your phone |
 
-Bionic itself can use cloud models. This project doesn't change what Bionic sends.
+There are no analytics, and nothing checks for updates. Gemini keys are encrypted on the device where you enter them. Bionic itself can use cloud models; this project doesn't change what Bionic sends.
 
 ## Lost your phone?
 
-Close the bridge's window. In PowerShell, open the `bridge` folder and run:
+On your PC, open the menu next to the clock and choose **Paired phones > Remove**.
 
-```powershell
-node bridge.mjs --unpair
-```
+## Report a security problem
 
-This removes every paired phone and the backup code. Then start the bridge and pair again.
-
-## Report a problem
-
-For a security problem, please use **Security > Report a vulnerability** on GitHub instead of a public issue.
+Please use **Security > Report a vulnerability** on GitHub instead of a public issue.

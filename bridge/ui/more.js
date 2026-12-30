@@ -140,7 +140,7 @@ const laterIn = id => (onPhone(), later.filter(m => m.chat.id === id));
 function laterViews() {
   if (!open) return [];
   const p = open.project === 'phone' ? phoneChat(open.id) : null;
-  if (p?.waits && !working) return [el('p', 'item foot', `This goes to ${pcName()} as soon as it can be reached.`)];
+  if (p?.waits && !working) return [el('p', 'item foot', phone?.offline?.() ? 'To get answers, connect your computer, or add your own Gemini key under Settings, Voice.' : `This goes to ${pcName()} as soon as it can be reached.`)];
   return laterIn(open.id).map(m => { const e = el('div', 'item you wait'), b = el('div', 'say md'), f = el('div', 'foot num'); b.append(render(m.text)); f.append(el('span', '', `Waiting for ${pcName()}`), button('Remove', () => { later = later.filter(x => x !== m); store.set('later', later); setText(text.value || m.text); draw(); }, 'link')); e.append(b, f); return e; });
 }
 

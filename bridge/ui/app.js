@@ -44,7 +44,7 @@ const thisPc = () => pcs.find(p => p.current)?.name ?? status?.pc?.name ?? 'your
 const pcName = () => pcs.length > 1 ? thisPc() : 'your PC';
 function drawPcPick() {
   const b = $('pcPick'), name = thisPc();
-  b.hidden = !phone?.pcs;
+  b.hidden = !phone?.pcs || !!phone.offline?.();
   drawOthers();
   if (b.dataset.k === name) return;
   b.dataset.k = name; b.replaceChildren(el('span', '', name), icon('drop')); b.setAttribute('aria-label', `Using ${name}. Change computer`);
@@ -941,7 +941,7 @@ function drawSend() {
   if (!open) return;
   const ready = !!status?.canSend, stop = working && !anything();
   const away = !online || open.project === 'phone' && !status;
-  text.placeholder = away ? phone?.hasKey?.() ? 'Message' : `Message (goes out when ${pcName()} is back)` : !ready && status ? 'Reading only' : working ? 'Message the model (sent when it finishes)' : canAnswer() ? 'Message the model' : 'Message the model (loads it first)';
+  text.placeholder = away ? phone?.hasKey?.() ? 'Message' : phone?.offline?.() ? 'Message' : `Message (goes out when ${pcName()} is back)` : !ready && status ? 'Reading only' : working ? 'Message the model (sent when it finishes)' : canAnswer() ? 'Message the model' : 'Message the model (loads it first)';
   goBtn.classList.toggle('stop', stop);
   if (goBtn.dataset.is !== String(stop)) { goBtn.dataset.is = String(stop); goBtn.replaceChildren(icon(stop ? 'stop' : 'send')); goBtn.setAttribute('aria-label', stop ? 'Stop the model' : 'Send'); }
   goBtn.disabled = !(ready || away || open.project === 'phone' && online) || unpaired && !isNew(open) || !!pending && pending.state !== 'failed' || (stop ? stopping || !online : !anything());
@@ -1195,7 +1195,7 @@ function drawSaving() {
 // ---- keep everything current ----
 function drawState() {
   const set = (id, kind, words) => { const s = $(id), key = kind + words; if (s.dataset.k === key) return; s.dataset.k = key; s.className = 'sub' + (kind === 'bad' ? ' bad' : ''); s.replaceChildren(...(kind && kind !== 'bad' ? [el('i', 'dot ' + kind)] : []), el('span', 'num', words)); };
-  if (!online) { const m = odd ? "This bridge can't read your version of Bionic" : unpaired ? 'This phone is no longer paired' : navigator.onLine === false ? 'Your phone is offline' : status || net.misses > 2 ? `Can't reach ${pcName()}` : 'Connecting'; set('listState', unpaired || odd ? 'bad' : '', m); return set('chatState', unpaired || odd ? 'bad' : '', open?.project === 'phone' ? 'On this phone' : m); }
+  if (!online) { const m = phone?.offline?.() ? 'On this phone' : odd ? "This bridge can't read your version of Bionic" : unpaired ? 'This phone is no longer paired' : navigator.onLine === false ? 'Your phone is offline' : status || net.misses > 2 ? `Can't reach ${pcName()}` : 'Connecting'; set('listState', unpaired || odd ? 'bad' : '', m); return set('chatState', unpaired || odd ? 'bad' : '', open?.project === 'phone' ? 'On this phone' : m); }
   const m = modelState(), idle = m === 'loading' ? 'Loading the model' : canAnswer() ? 'Ready' : 'The model is unloaded', n = chats.filter(c => c.working).length, asks = chats.filter(c => c.ask).length;
   set('listState', asks ? 'ask' : n ? 'on' : '', asks ? `${plural(asks, 'chat')} waiting for your answer` : n ? 'The model is working' : idle);
   const full = used != null && status.context ? Math.round(used / status.context * 100) : null;

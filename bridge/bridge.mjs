@@ -17,7 +17,7 @@ import { look, modelState, modelList, change, idleCheck, isLoaded, byLabel, cont
 import * as summary from './summary.mjs';
 import { setChat } from './choose.mjs';
 import { transcribe, hasKey, speech, VOICES } from './voice.mjs';
-import { talk } from './talk.mjs';
+import { talk, warm } from './talk.mjs';
 import { liveChat, questions, answer } from './live.mjs';
 import { remote } from './sender.mjs';
 import { catchUp, speed, live as liveSpeed, RANGES } from './speed.mjs';
@@ -697,6 +697,7 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
       }
       const { room, scope, project, id, text, action, force, on, value, phone, photos = [], files = [], items, spoken, voice, queue, entry, shell, name, pin, hide, inProject, key, choice, model, level, audio, type, detail = '' } = await readBody(req, ['/api/send', '/api/voice', '/api/edit'].includes(url.pathname) ? 12e6 : url.pathname === '/api/talk' ? 2e6 : 40000);
       if (url.pathname === '/api/talk') { // a quick exchange with the loaded model, outside Bionic
+        if (action === 'warm') { warm(); return send(res, 200, { ok: true }); }
         if (!Array.isArray(items) || !items.length || items.length > 400 || !items.every(i => i && ['you', 'qwen'].includes(i.who) && typeof i.text === 'string' && i.text.length <= 100000)) return send(res, 400, { error: 'bad' });
         const stop = new AbortController(), say = d => res.write(`data: ${JSON.stringify(d)}\n\n`);
         res.on('close', () => stop.abort());

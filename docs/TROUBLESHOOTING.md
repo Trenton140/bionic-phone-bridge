@@ -1,42 +1,43 @@
 # Troubleshooting
 
-## The app can't connect
+**Start with Check my setup.** It is in the menu of the icon next to the clock, and in the app's settings. It checks Bionic, your models, the firewall, sleep and more, and fixes some things with one click.
 
-1. Is the bridge's window open, and does it say "Bionic Phone bridge is running"? If not, start `Start-Bridge.cmd`.
-2. Does the window's title start with **Select**? Windows pauses a program while text is selected in its window. Press **Esc** there.
-3. Is the phone on the same network as the PC? Guest Wi-Fi often blocks this.
-4. Did the PC's address change? Compare it with the one in the bridge's window, and repair the computer in the app. A fixed address in your router's settings prevents this.
-5. Did you run `Allow-Phone.ps1`? Run it again if Node.js was installed again in another folder.
-6. Is a VPN running on the PC or the phone? Try without it.
+## The app can't reach my PC
+
+1. Is your PC on and awake? Tap **Wake it** in the app, or see [When your PC sleeps](SETUP.md#when-your-pc-sleeps).
+2. Did someone sign in to Windows since it started? The bridge starts after that.
+3. Is the icon next to the clock there? If not, open **Bionic Phone Bridge** from the Start menu.
+4. Is the phone on the same network? Guest Wi-Fi often keeps devices apart. A VPN on the phone or PC can get in the way.
+5. Run **Check my setup** on the PC and look at Windows Firewall.
 
 ## I can read chats but not send
 
-Bionic wasn't opened with the **Bionic for phone** shortcut. Close it completely, also in the tray next to the clock, and open it with the shortcut.
-
-## Notifications stop after a long time
-
-Android 15 and newer let an app check in the background for about 6 hours a day. Open the app once to start checking again.
+Bionic is closed, or it was opened the normal way. The app shows a button that opens or restarts it. A restart stops a chat that is still working, so the app asks first.
 
 ## Messages in the app
 
 | Message | What to do |
 |---|---|
-| "There's unsent text in this chat on your PC" | Send or clear the text in Bionic's message box. The bridge never overwrites it |
-| "This chat uses a model on another computer" | Tap the model's name in the app and choose one |
-| "Bionic didn't offer that model" | The `label` in `machine.json` must match the name in Bionic's model menu. See [Models and settings](MODELS.md) |
-| "This model doesn't have that thinking level" | Choose another level. Levels differ per model |
-| "Free RAM is ... and the model needs ..." | Close other apps, or use a smaller model |
-| "The model didn't load" | Load it once in LM Studio to see the reason |
+| "There's unsent text in this chat on your PC" | Tap **See and clear it**. The bridge never overwrites text that is in Bionic's box |
+| "This chat uses a model on another computer" | Tap the model's name and choose one of this PC |
+| "Free memory is ... and the model needs ..." | Close other programs on your PC, or use a smaller model |
+| "This bridge can't read your version of Bionic" | A Bionic update changed something. Look for a newer bridge |
+| "Bionic didn't accept the change" | Close dialogs in Bionic on your PC, then try again |
+| "Speech recognition stopped" | Check that Google's Speech Services are installed and up to date |
 
-## The bridge doesn't start
+## The app can't find my PC when pairing
 
-- **"No models are set up yet":** run `Setup.ps1`.
-- **"Port 8788 is in use":** the bridge is already running. `Restart-Bridge.ps1` closes it and opens it again.
-- **An error about `node:sqlite`:** Node.js is older than 22.13.
-- **An error about `openssl`:** install Git for Windows.
+Some networks block the search. Scan the QR code, or type the address that the pairing window shows.
 
-## It stopped working after a Bionic update
+## Notifications come late
 
-The bridge depends on how Bionic looks and stores its chats, and an update can change that. Check for a newer version here, or open an issue with your Bionic version and the message you see.
+While you're away from the app, it follows a chat that is working. Otherwise it looks about every 15 minutes, and Android may stretch that to save battery. In Android's settings, set the app's battery use to **Unrestricted**. Android 15 and newer let an app follow a chat for about 6 hours a day.
 
-Before you post, remove anything private. **Never share the `bridge\data` folder or a pairing code.**
+## The setup program didn't work
+
+- **"Some files are in use":** quit the bridge in its menu, then try again.
+- **"Another copy of the bridge is already running":** an older version is still open. Close its window, or restart your PC.
+
+## Reporting a problem
+
+Choose **Copy for a bug report** in Check my setup and paste it into a new issue. It has no names, addresses or chats in it. **Never share the bridge's data folder, a pairing code or a key.**

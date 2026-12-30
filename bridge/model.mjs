@@ -120,11 +120,11 @@ export async function modelList() {
 async function freeGpu() { const { err, out } = await run('nvidia-smi', ['--query-gpu=memory.free', '--format=csv,noheader,nounits'], 6000); return err ? null : out.trim().split('\n').reduce((n, l) => n + (+l || 0), 0) / 1024; }
 const gb = n => Math.round(n * 10) / 10;
 /** Whether a model fits. Loading one that doesn't can freeze a computer. */
-export async function fits(key) {
+export async function fits(key, freed = 0) { // freed: what unloading the current model gives back, in GB
   const m = MODELS[key], low = [], ram = os.freemem() / 2 ** 30, [needRam, needAll, needGpu] = m.need ?? [];
   const [{ out }, gpu] = await Promise.all([run(lms, ['load', key, '--estimate-only', '-y'], 45000), freeGpu()]);
   const total = +(/Total Memory:\s*([\d.]+)\s*GiB/i.exec(out)?.[1] ?? m.sizeGB ?? 0);
-  if (gpu != null) { const rest = Math.max(0, total + 1.5 - gpu); if (rest > ram) low.push({ what: 'memory', free: gb(ram + gpu), need: gb(total + 1.5) }); } // what doesn't fit on the graphics card goes to RAM
+  if (gpu != null) { const rest = Math.max(0, total + 1.5 - gpu); if (rest > ram + freed) low.push({ what: 'memory', free: gb(ram + gpu + freed), need: gb(total + 1.5) }); } // what doesn't fit on the graphics card goes to RAM
   else if (/\b(may not|will not|cannot|can't|unlikely|exceed|not enough|insufficient)/i.test(/Estimate:([^\n]*)/i.exec(out)?.[1] ?? '')) low.push({ what: 'memory', free: gb(ram), need: gb(total + 1.5) }); // AMD and Intel: LM Studio knows those cards
   if (needRam > ram) low.push({ what: 'RAM', free: gb(ram), need: needRam });
   if (needGpu > (gpu ?? Infinity)) low.push({ what: 'GPU memory', free: gb(gpu), need: needGpu });
@@ -134,7 +134,8 @@ export async function fits(key) {
 export const startServer = async () => !(await run(lms, ['server', 'start', '--port', String(lmPort()), '--bind', '127.0.0.1'], 30000)).err;
 async function load(key) {
   const m = MODELS[key], others = seen?.loaded.filter(k => k !== key) ?? [];
-  if (others.length) { const p = await unload(); if (p) return p; }
+  // Checked before anything is unloaded, so you never end up without a model for nothing.
+  if (others.length) { if (!m.launcher && !machine.launcher && !m.need) { const low = await fits(key, others.reduce((n, k) => n + (MODELS[k]?.sizeGB ?? 0), 0)); if (low.length) return { code: 'memory', low }; } const p = await unload(); if (p) return p; }
   const launcher = m.launcher ?? machine.launcher;
   if (launcher) { // a PowerShell script of your own
     const { err, out } = await run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', launcher, ...(m.launcher ? [] : ['-Model', key])], 300000);

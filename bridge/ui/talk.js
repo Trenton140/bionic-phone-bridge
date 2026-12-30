@@ -45,6 +45,7 @@ function startTalk() {
   const chat = from ?? { id: 'p-' + newKey(), title: '', items: open && open.id !== 'new' ? items.filter(m => m.who === 'you' || m.who === 'qwen').slice(-12).map(m => ({ who: m.who, text: m.text.slice(0, 4000), at: m.at, before: true })) : [], updated: Date.now(), waits: false };
   talking = { chat, saved: !!from, state: 'starting', words: '', told: '', parts: 0, fails: 0 };
   history.pushState({ ...history.state, over: undefined, talk: true }, ''); $('talkbox').hidden = false; roots(); phone.awake?.(true); drawTalk(); hear();
+  if (online && canAnswer()) post('/api/talk', { action: 'warm' }, { quiet: true });
 }
 function endTalk() {
   const t = talking; if (!t) return;

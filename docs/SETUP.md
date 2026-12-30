@@ -1,96 +1,67 @@
 # Setup guide
 
-## 1. Install what it needs
+## What you need
 
-1. [LM Studio](https://lmstudio.ai) and Bionic. Open both once.
-2. At least one model, downloaded in LM Studio. Load it there once and choose settings that run well, such as the context length. The bridge uses the settings you save in LM Studio.
-3. [Node.js](https://nodejs.org) 22.13 or newer.
-4. [Git for Windows](https://git-scm.com/download/win).
+- A PC with 64-bit Windows 10 or 11, and [Bionic](https://lmstudio.ai). Open Bionic once.
+- A model. Either one on your PC (download it in Bionic or LM Studio), or a cloud model in Bionic.
+- A phone with Android 10 or newer.
 
-## 2. Run Setup
+## Install the bridge on your PC
 
-Put the bridge's folder somewhere permanent, open PowerShell in it, and run:
+Open **BionicPhoneSetup.exe** from the [latest release](https://github.com/Trenton140/bionic-phone-bridge/releases/latest). It needs no other programs. The choices:
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\Setup.ps1
-```
+- **Start with Windows:** the bridge and Bionic open after you sign in.
+- **Let phones on my network connect:** adds one rule to Windows Firewall, for this program and your own network only. Windows asks for permission.
+- **Let my phone answer Bionic's questions:** see [Security](SECURITY.md) first.
 
-Setup:
+The bridge lives next to the clock. Click its icon for the menu. Windows may hide it behind the small arrow.
 
-- checks that everything is installed
-- finds your models and writes them to `bridge\data\machine.json`
-- asks whether a paired phone may answer Bionic's questions, such as allowing a command ([what that means](SECURITY.md))
-- builds a small program that reads temperatures, fans and battery
-- adds the desktop shortcut **Bionic for phone**
+### Windows says it protected your PC
 
-Run it again after you add or remove a model. Your own changes are kept.
-
-## 3. Let your phone through the Windows firewall
+Windows warns about programs that few people have downloaded and that have no paid certificate. This is one of them. The source code is all here, and you can [build the installer yourself](DEVELOPMENT.md). Each release lists the file's SHA-256, so you can check that your download is the same:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\Allow-Phone.ps1
+Get-FileHash .\BionicPhoneSetup.exe
 ```
 
-This opens port 8788 for devices on your own network only. To undo it, add `-Undo`.
+## Pair your phone
 
-## 4. Open Bionic with the shortcut
+1. Install the **.apk** from the same page. Android asks you to allow installs from your browser, and Play Protect may ask once more, because the app isn't from the Play Store.
+2. On your PC, click the icon next to the clock and choose **Pair a phone**.
+3. In the app, choose **Scan the QR code**.
 
-Close Bionic completely, then open it with **Bionic for phone**. The shortcut starts Bionic with a control port that only programs on this PC can reach. The bridge needs it to send messages.
+Without a camera: the app lists the computers it finds on your network. Tap yours and type the code. A code works once, for 10 minutes.
 
-If you open Bionic the normal way, the app can still show your chats, but it can't send anything.
+To add another PC, install the bridge there too. In the app, tap the computer's name at the top, then **Add a computer**.
 
-## 5. Start the bridge
+## Use it away from home
 
-Double-click `Start-Bridge.cmd` and leave its window open. You can minimize it. It shows this PC's address and a pairing code that works once, for 10 minutes. For a new code, click the window and press **Enter**.
+Use a VPN into your home network, such as WireGuard, Tailscale, or your router's own. **Don't forward the port on your router.**
 
-## 6. Install and pair the app
+1. On your PC, open the menu next to the clock and turn on **Settings > Allow phones that come in through a VPN**.
+2. Connect the VPN on your phone. The app finds your PC at any address it has.
 
-1. On your phone, open the [latest release](https://github.com/Trenton140/bionic-phone-bridge/releases/latest) and download the `.apk` file.
-2. Open it and allow the install.
-3. Connect the phone to the same network as the PC.
-4. Enter the address and the pairing code.
+While you're home, make a **backup pairing code** in the app's settings. It lets you pair again when nobody is at your PC.
 
-To add another PC, set up the bridge there too, then add that computer in the app.
+## When your PC sleeps
 
-## Start with Windows (optional)
+A sleeping PC can't be reached. By default the bridge keeps it awake while the model works or a phone is connected. Under **Settings > Keep this PC awake** you can choose **Always**.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\Set-Startup.ps1
-```
+The app can also wake it: when your PC can't be reached, tap **Wake it**. For that:
 
-Bionic and the bridge then open after you sign in to Windows. It can take a few minutes if you have many startup apps. To undo it, add `-Undo`. No model is loaded at startup; load it from the app when you need it.
+1. The PC must be connected with a **network cable**.
+2. In the BIOS, turn on **Wake on LAN**. It can also be called "Power On By PCI-E". Turn off "ErP" if there is such a setting.
+3. In Windows' Device Manager, open your network card, then **Power Management**, and allow it to wake the computer.
+4. To wake it after a shutdown as well, turn off **Fast Startup** in Windows' power options.
 
-## Use it away from home (optional)
-
-Use a VPN into your home network, such as WireGuard, Tailscale or your router's own VPN. **Don't forward port 8788 on your router.**
-
-Some VPNs give your phone an address outside your home network. If the app connects at home but not through the VPN, allow the VPN's address range as well:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\Allow-Phone.ps1 -From LocalSubnet,100.64.0.0/10
-```
-
-That example is Tailscale's range. Replace it with your VPN's.
-
-While you're still at home, open the app's settings and make a **backup pairing code**. It lets you pair a phone again when you can't see the bridge's window.
-
-## Gemini voice typing (optional)
-
-The microphone uses Android's voice input. To use Google's Gemini instead, get a key at <https://aistudio.google.com/apikey> and run:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\Set-Gemini-Key.ps1
-```
-
-Your recordings then go to Google. To go back, add `-Remove`.
+Away from home this often doesn't work, because most VPNs don't pass the signal on. After a shutdown, someone also has to sign in to Windows before Bionic opens. Sleep is the better choice.
 
 ## Update
 
-1. Close the bridge's window.
-2. Replace the files with the new version, but **keep the `bridge\data` folder**. It holds your pairings and settings.
-3. Run `Setup.ps1`, then `Start-Bridge.cmd`.
-4. If the release has a new APK, install it over the old one.
+Open the new BionicPhoneSetup.exe and choose **Update**, and install the new .apk over the old one. Your pairings and settings stay.
+
+**From version 3:** version 4 is a new app with its own icon, so install it next to the old one and pair again. Then remove the old app. On the PC, close the old bridge window, and run `Set-Startup.ps1 -Undo` in its folder if you used that.
 
 ## Remove it
 
-Run `Set-Startup.ps1 -Undo` and `Allow-Phone.ps1 -Undo`, then delete the folder, the desktop shortcut and the app.
+Windows Settings > Apps > **Bionic Phone Bridge** > Uninstall. Your Bionic chats are never touched.
