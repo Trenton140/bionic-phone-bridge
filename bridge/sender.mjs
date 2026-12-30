@@ -17,7 +17,9 @@ async function findPage() {
   try { port = Number(fs.readFileSync(portFile, 'utf8').split('\n')[0]); } catch { throw new SendError('off'); }
   try {
     const list = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) })).json();
-    const page = list.find(t => t.type === 'page' && t.title === 'Bionic' && /\/\.webpack-bionic\/renderer\/index\.html/.test(t.url));
+    // With a project open, the title is "Bionic - project name".
+    const all = list.filter(t => t.type === 'page' && /^Bionic( - |$)/.test(t.title) && /\/\.webpack-bionic\/renderer\/index\.html/.test(t.url));
+    const page = all.find(t => /#\/agent/.test(t.url)) ?? all.find(t => t.title === 'Bionic') ?? all[0];
     if (page) return page.webSocketDebuggerUrl;
   } catch { /* port file is left over from an earlier run */ }
   throw new SendError('off');

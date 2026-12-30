@@ -13,6 +13,10 @@
 
 Bionic wasn't opened with the **Bionic for phone** shortcut. Close it completely, also in the tray next to the clock, and open it with the shortcut.
 
+## Notifications stop after a long time
+
+Android 15 and newer let an app check in the background for about 6 hours a day. Open the app once to start checking again.
+
 ## Messages in the app
 
 | Message | What to do |

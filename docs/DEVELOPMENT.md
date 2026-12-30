@@ -31,6 +31,8 @@ $env:BIONIC_PHONE_PORT = '8789'
 node bridge.mjs
 ```
 
+The Android app always uses port 8788, so a bridge on another port is for testing on the PC only.
+
 ## Build the app
 
 You need JDK 17 or newer and the Android SDK with `build-tools;36.1.0` and `platforms;android-36`. In Git Bash:

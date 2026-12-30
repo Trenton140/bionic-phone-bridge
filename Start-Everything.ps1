@@ -3,8 +3,8 @@
 $log = Join-Path $PSScriptRoot 'startup.log'
 function Note($t) { "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $t" | Add-Content -LiteralPath $log -Encoding utf8; $t }
 if ((Test-Path $log) -and (Get-Item $log).Length -gt 200KB) { Get-Content $log -Tail 200 | Set-Content "$log.new" -Encoding utf8; Move-Item "$log.new" $log -Force }
-$bionicExe = Join-Path $env:LOCALAPPDATA 'Programs\Bionic\Bionic.exe'
-if (-not (Test-Path $bionicExe)) { Note "Bionic isn't installed at $bionicExe."; exit 1 }
+$bionicExe = & (Join-Path $PSScriptRoot 'Find-Bionic.ps1')
+if (-not $bionicExe) { Note "Bionic wasn't found on this PC."; exit 1 }
 $main = @(Get-CimInstance Win32_Process -Filter "Name='Bionic.exe'" | Where-Object { $_.CommandLine -notmatch '--type=' })
 if (-not $main) {
     Start-Process $bionicExe -ArgumentList '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1' -WindowStyle Minimized

@@ -37,10 +37,13 @@ fs.mkdirSync(dataDir, { recursive: true });
 // ---- identity: a certificate made on this PC, checked by the phone ----
 const keyFile = path.join(dataDir, 'key.pem');
 const certFile = path.join(dataDir, 'cert.pem');
-if (!fs.existsSync(certFile)) {
-  const openssl = ['C:/Program Files/Git/mingw64/bin/openssl.exe', 'C:/Program Files/Git/usr/bin/openssl.exe'].find(f => fs.existsSync(f)) ?? 'openssl';
-  execFileSync(openssl, ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '3650',
-    '-subj', '/CN=bionic-phone', '-keyout', keyFile, '-out', certFile], { stdio: 'ignore', env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
+if (!fs.existsSync(certFile) || !fs.existsSync(keyFile)) {
+  const openssl = ['C:/Program Files/Git/mingw64/bin/openssl.exe', 'C:/Program Files/Git/usr/bin/openssl.exe', path.join(process.env.LOCALAPPDATA ?? '', 'Programs/Git/mingw64/bin/openssl.exe')].find(f => fs.existsSync(f)) ?? 'openssl';
+  try { execFileSync(openssl, ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '3650',
+    '-subj', '/CN=bionic-phone', '-keyout', keyFile, '-out', certFile], { stdio: 'ignore', env: { ...process.env, MSYS_NO_PATHCONV: '1' } }); } catch (e) {
+    console.log(e.code === 'ENOENT' ? 'OpenSSL is missing. Install Git for Windows from https://git-scm.com/download/win, then start the bridge again.' : `The bridge couldn't make its certificate: ${e.message}`);
+    process.exit(0);
+  }
 }
 const cert = fs.readFileSync(certFile);
 const fingerprint = crypto.createHash('sha256').update(new crypto.X509Certificate(cert).raw).digest('hex');
@@ -50,7 +53,16 @@ const phonesFile = path.join(dataDir, 'phones.json');
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
 const backupFile = path.join(dataDir, 'backup-code.json');
 if (process.argv.includes('--unpair')) { fs.rmSync(phonesFile, { force: true }); fs.rmSync(backupFile, { force: true }); console.log('All phones unpaired.'); process.exit(0); }
-let phones = fs.existsSync(phonesFile) ? JSON.parse(fs.readFileSync(phonesFile, 'utf8')) : [];
+let phones = [];
+if (fs.existsSync(phonesFile)) try {
+  phones = JSON.parse(fs.readFileSync(phonesFile, 'utf8').replace(/^\ufeff/, ''));
+  if (!Array.isArray(phones)) throw new Error('not a list');
+} catch {
+  phones = [];
+  const kept = path.join(dataDir, `phones-damaged-${Date.now()}.json`);
+  fs.renameSync(phonesFile, kept);
+  console.log(`The list of paired phones was damaged, so your phones have to be paired again. The old file is kept as ${path.basename(kept)}.`);
+}
 
 // ---- pairing: a one-time 10-character code, valid for 10 minutes ----
 const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -627,7 +639,7 @@ const server = https.createServer({ key: fs.readFileSync(keyFile), cert, minVers
       if (!same(given, proof(p, 'phone', String(nonce)))) return send(res, 403, { error: 'code' });
       const token = crypto.randomBytes(32).toString('hex');
       phones.push({ hash: sha(token), added: new Date().toISOString() });
-      fs.writeFileSync(phonesFile, JSON.stringify(phones, null, 2));
+      fs.writeFileSync(phonesFile + '.new', JSON.stringify(phones, null, 2)); fs.renameSync(phonesFile + '.new', phonesFile); // never half written
       if (p === backup) dropBackup(); else pairing = null;
       console.log(p.made ? `${new Date().toLocaleTimeString()}  Phone paired with the backup code. That code no longer works.` : 'Phone paired.');
       return send(res, 200, { token });

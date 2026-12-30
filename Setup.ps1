@@ -12,10 +12,10 @@ $node = Join-Path $PSScriptRoot 'node\node.exe'
 if (-not (Test-Path $node)) { $node = (Get-Command node -ErrorAction SilentlyContinue).Source }
 if (-not $node) { $problems += 'Node.js is missing. Install version 22.13 or newer from https://nodejs.org' }
 elseif ([version]((& $node --version) -replace '^v' -replace '-.*') -lt [version]'22.13') { $problems += "Node.js $(& $node --version) is too old. Install version 22.13 or newer from https://nodejs.org" }
-$openssl = @("$env:ProgramFiles\Git\mingw64\bin\openssl.exe", "$env:ProgramFiles\Git\usr\bin\openssl.exe") | Where-Object { Test-Path $_ }
+$openssl = @("$env:ProgramFiles\Git\mingw64\bin\openssl.exe", "$env:ProgramFiles\Git\usr\bin\openssl.exe", "$env:LOCALAPPDATA\Programs\Git\mingw64\bin\openssl.exe") | Where-Object { Test-Path $_ }
 if (-not $openssl -and -not (Get-Command openssl -ErrorAction SilentlyContinue)) { $problems += 'OpenSSL is missing. Installing Git for Windows adds it: https://git-scm.com/download/win' }
-$bionic = Join-Path $env:LOCALAPPDATA 'Programs\Bionic\Bionic.exe'
-if (-not (Test-Path $bionic)) { $problems += 'Bionic is missing. Get it from https://lmstudio.ai' }
+$bionic = & (Join-Path $PSScriptRoot 'Find-Bionic.ps1')
+if (-not $bionic) { $problems += 'Bionic is missing. Get it from https://lmstudio.ai' }
 $lms = Join-Path $env:USERPROFILE '.lmstudio\bin\lms.exe'
 if (-not (Test-Path $lms)) { $problems += 'LM Studio is missing, or was never opened. Get it from https://lmstudio.ai and open it once' }
 if ($problems) { 'Fix this first, then run Setup.ps1 again:'; $problems | ForEach-Object { "  - $_" }; exit 1 }
