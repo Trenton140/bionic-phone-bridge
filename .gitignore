@@ -1,0 +1,13 @@
+# Private: keys, pairings, settings
+bridge/data/
+*.pem
+*.jks
+app/signing/
+
+# Made on your PC
+bridge/GpuTemps.exe
+node/
+app/build/
+*.apk
+startup.log*
+*.idsig

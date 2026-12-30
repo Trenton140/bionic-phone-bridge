@@ -1,0 +1,183 @@
+// Chats that move between your computers. The phone carries them: it asks one bridge for a chat and hands it to the other.
+// Bionic's own database is never written to. The conversation goes in front of your next message, through Bionic's normal message box.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const dir = path.join(import.meta.dirname, 'data', 'moved');
+const threadsFile = path.join(dir, 'threads.json');
+fs.mkdirSync(dir, { recursive: true });
+const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
+const writeJson = (f, v) => { fs.writeFileSync(f + '.new', JSON.stringify(v)); fs.renameSync(f + '.new', f); };
+
+// A thread is one conversation, whichever computer it is on: { title, project, id: this computer's chat, sent: { file: hash when both computers last had the same copy } }
+const threads = readJson(threadsFile, {});
+const save = () => writeJson(threadsFile, threads);
+export const threadOf = id => Object.keys(threads).find(t => threads[t].id === id);
+export const localThreads = () => Object.entries(threads).filter(([, t]) => t.id).map(([thread, t]) => ({ thread, project: t.project, id: t.id })).slice(-60);
+export const titleOf = id => threads[threadOf(id)]?.title ?? null;
+export const movedPaths = id => Object.keys(threads[threadOf(id)]?.sent ?? {});
+
+export const FILE_MOST = 10e6, ALL_MOST = 25e6, COUNT_MOST = 300;
+const sha = b => crypto.createHash('sha256').update(b).digest('hex');
+export const uid = i => sha(`${i.who}|${i.at ?? ''}|${i.text}`).slice(0, 16);
+const isId = s => typeof s === 'string' && /^[\w-]{1,64}$/.test(s);
+
+// ---- the block in front of a message ----
+export const BLOCK = /<moved-chat id="([\w-]+)"[^>]*>[\s\S]*?<\/moved-chat>\s*/g;
+const plain = s => s.replace(/<(\/?)moved-chat/gi, '<$1moved chat');
+// A careful guess at the number of tokens. Measured on this user's chats: about 3 characters each for English and code, about one each for Chinese and emoji.
+export const tokens = s => { let other = 0; for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) > 0x2ff) other++; return Math.ceil((s.length - other) / 2.8 + other * 1.1); };
+export const sizeOf = items => items.reduce((n, i) => n + tokens(written(i, Infinity)) + 4, 0);
+const INLINE = 24000; // characters. Bionic's message box takes 5 s for 30,000 and freezes for 20 s at 100,000, so longer chats go in a file
+const LATEST = 16000;
+// The newest messages that are kept word for word when a chat has to be shortened. Gives how many older ones come before them.
+export function keepLatest(items, room) {
+  let left = Math.min(LATEST, room * 0.4 * 2.8), n = items.length;
+  while (n > 0) { const s = written(items[n - 1], LATEST / 2).length; if (s > left && n < items.length) break; left -= s; n--; }
+  return n;
+}
+// How a chat will be handed to the model: all of it, all of it with the older part in a file, a summary, or only the latest part.
+export function plan(h, room) {
+  const chars = h.items.reduce((n, i) => n + written(i, Infinity).length + 2, 0);
+  if (sizeOf(h.items) <= room) return chars <= INLINE ? 'all' : 'file';
+  return h.summary && h.items.some(i => uid(i) === h.summary.upto) ? 'summary' : 'latest';
+}
+const shorter = (s, most) => s.length <= most ? s : s.slice(0, most * .7 | 0) + `\n(${s.length - most} characters left out)\n` + s.slice(-(most * .3 | 0));
+export const written = (i, most) => i.who === 'you' ? `[User]\n${shorter(i.text, most)}` : i.who === 'qwen' ? `[Assistant]\n${shorter(i.text, most)}` : `[Assistant's steps]\n${shorter(i.text, 1200)}`;
+
+// ---- handoffs: chats that arrived here ----
+const known = new Map();
+const fileOf = id => path.join(dir, id + '.json');
+export function handoff(id) {
+  if (!isId(id)) return null;
+  if (!known.has(id)) known.set(id, readJson(fileOf(id), null));
+  return known.get(id);
+}
+let waitingIds = null; // arrived, but not continued yet
+export function waiting() {
+  waitingIds ??= fs.readdirSync(dir).filter(f => /^m-[\w-]+\.json$/.test(f)).map(f => f.slice(0, -5)).filter(id => handoff(id)?.waiting);
+  return waitingIds.map(handoff);
+}
+export const waitingFor = id => waiting().find(h => h.local?.id === id) ?? null;
+function keep(h) { known.set(h.id, h); writeJson(fileOf(h.id), h); waitingIds = null; }
+export function drop(id) { const h = handoff(id); if (!h?.waiting) return false; fs.rmSync(fileOf(id), { force: true }); fs.rmSync(path.join(dir, id), { recursive: true, force: true }); known.delete(id); waitingIds = null; return true; }
+
+// ---- leaving this computer ----
+// Which messages the other computer already has: those it sent, and those it was sent before.
+const from = (id, name) => new Set([...threads[threadOf(id)]?.gave?.[name] ?? [], ...fs.readdirSync(dir).filter(f => /^m-[\w-]+\.json$/.test(f)).map(f => handoff(f.slice(0, -5))).filter(h => h && h.from === name && threads[h.thread]?.id === id).flatMap(h => h.items.map(uid))]);
+export const newsFor = (id, name, items) => { const had = from(id, name); return items.filter(i => !had.has(uid(i))); };
+export function pack({ name, project, id, title, items, files, to, summary }) {
+  let t = threadOf(id);
+  if (!t) threads[t = crypto.randomUUID()] = { title, project, id, sent: {} };
+  const out = [], skipped = [];
+  let total = 0;
+  for (const f of files) {
+    if (f.size > FILE_MOST || total + f.size > ALL_MOST || out.length >= COUNT_MOST) { skipped.push(f.rel); continue; }
+    const b = fs.readFileSync(f.full);
+    total += b.length;
+    out.push({ path: f.rel, sha: sha(b), data: b.toString('base64') });
+    threads[t].sent[f.rel] = sha(b);
+  }
+  save();
+  let size = 0;
+  const last = [];
+  for (const i of items.toReversed()) { size += i.text.length; if (size > 3e6 || last.length >= 3000) break; last.push(i); }
+  last.reverse();
+  if (to) { threads[t].gave = { ...threads[t].gave, [to]: last.map(uid) }; save(); }
+  return { v: 1, thread: t, title: threads[t].title ?? title, from: name, items: last, files: out, skipped, ...(summary ? { summary } : {}) };
+}
+
+// ---- arriving here ----
+const goodPath = p => typeof p === 'string' && p.length > 0 && p.length < 400 && !/[\0-\x1f<>:"|?*\\]/.test(p) && p.split('/').every(s => s && s !== '..' && s !== '.' && !/[. ]$/.test(s) && !/^(\.git|\.internal|con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(s));
+export function check(b) {
+  const text = (s, most) => typeof s === 'string' && s.length <= most;
+  return !!b && b.v === 1 && isId(b.thread) && text(b.title, 300) && text(b.from, 30) && /^[\p{L}\p{N} ._'-]+$/u.test(b.from) && Array.isArray(b.items) && b.items.length <= 3000 && Array.isArray(b.files) && b.files.length <= COUNT_MOST && Array.isArray(b.skipped) && b.skipped.length <= 5000 && b.skipped.every(s => text(s, 1000))
+    && b.items.every(i => i && ['you', 'qwen', 'steps'].includes(i.who) && text(i.text, 1e6) && (i.at == null || Number.isFinite(i.at)))
+    && (b.summary == null || text(b.summary.text, 60000) && /^[a-f0-9]{16}$/.test(b.summary.upto))
+    && b.files.every(f => f && goodPath(f.path) && typeof f.data === 'string' && /^[A-Za-z0-9+/]*=*$/.test(f.data));
+}
+// exists(project, id) says whether that chat is still here; itemsOf gives everything said in it; roomIn says how many tokens still fit in it.
+export function arrive(b, exists, itemsOf, roomIn = () => Infinity) {
+  let t = threads[b.thread];
+  let local = t?.id && exists(t.project, t.id) ? { project: t.project, id: t.id } : null;
+  for (const h of waiting()) if (h.thread === b.thread) drop(h.id); // the newer copy replaces one that was never continued
+  const newer = () => { const have = new Set(local ? itemsOf(local.project, local.id).map(uid) : []); return b.items.filter(i => !have.has(uid(i))).map(({ who, text, at }) => ({ who, text, at: at ?? null })); };
+  let items = newer();
+  // The chat that is already here has no room left for the news: go on in a new chat instead of overfilling it.
+  if (local && items.length) { const room = roomIn(local.project, local.id); if (room < 4000 && sizeOf(items) > room) { local = null; items = newer(); } }
+  const files = b.files.map(f => ({ path: f.path, body: Buffer.from(f.data, 'base64') })).map(f => ({ ...f, sha: sha(f.body) })).filter(f => !local || t.sent?.[f.path] !== f.sha);
+  t ??= threads[b.thread] = { project: null, id: null, sent: {} };
+  t.title = b.title;
+  save();
+  if (local && !items.some(i => i.who !== 'steps') && !files.length) return { ...local, title: b.title }; // nothing new happened on the other computer
+  const id = 'm-' + crypto.randomUUID();
+  fs.mkdirSync(path.join(dir, id), { recursive: true });
+  files.forEach((f, n) => fs.writeFileSync(path.join(dir, id, String(n)), f.body));
+  keep({ id, thread: b.thread, title: b.title, from: b.from, at: Date.now(), waiting: true, local, items, files: files.map(f => ({ path: f.path, sha: f.sha })), skipped: b.skipped, ...(b.summary ? { summary: { text: b.summary.text, upto: b.summary.upto } } : {}) });
+  return { ...(local ?? { project: 'moved', id }), title: b.title };
+}
+
+// Puts the files into the chat's work folder. A file that was changed here too is never replaced: the other copy goes into its own folder.
+function placeFiles(h, root) {
+  const t = threads[h.thread], placed = [], base = fs.realpathSync.native(root);
+  const put = (rel, body) => {
+    const full = path.resolve(base, rel);
+    let up = path.dirname(full);
+    while (!fs.existsSync(up)) up = path.dirname(up);
+    const real = fs.realpathSync.native(up).toLowerCase(); // a link in the way must not lead out of the folder
+    if (!full.toLowerCase().startsWith(base.toLowerCase() + path.sep) || (real !== base.toLowerCase() && !real.startsWith(base.toLowerCase() + path.sep))) return false;
+    if (fs.existsSync(full) && !(fs.lstatSync(full).isFile())) return false;
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, body);
+    return true;
+  };
+  h.files.forEach((f, n) => {
+    const stored = path.join(dir, h.id, String(n));
+    if (!fs.existsSync(stored)) { if (f.placed) placed.push(f.placed); return; } // already placed by an earlier try
+    const body = fs.readFileSync(stored), here = path.resolve(base, f.path);
+    let rel = f.path;
+    if (fs.existsSync(here)) {
+      const now = fs.lstatSync(here).isFile() ? sha(fs.readFileSync(here)) : null;
+      if (now === f.sha) { f.placed = rel; t.sent[f.path] = f.sha; fs.rmSync(stored); placed.push(rel); return; }
+      if (now && now === t.sent[f.path]) { // unchanged here since both had the same copy; the old one is kept
+        const old = path.join(dir, h.id, 'replaced', f.path);
+        fs.mkdirSync(path.dirname(old), { recursive: true }); fs.copyFileSync(here, old);
+      } else { rel = `from-${h.from.replace(/[^\p{L}\p{N}_-]+/gu, '-')}-${h.id.slice(2, 8)}/${f.path}`; }
+    }
+    if (!put(rel, body)) { h.skipped.push(f.path); return; }
+    f.placed = rel; t.sent[rel] = f.sha;
+    fs.rmSync(stored); placed.push(rel);
+  });
+  save(); keep(h);
+  return placed;
+}
+
+// The text that goes in front of your message. room: how many tokens still fit in the chat, next to space for the model's own work.
+export function compose(h, root, room) {
+  const placed = placeFiles(h, root), how = h.how = plan(h, room), // kept with the chat, so the phone can say how it was moved
+    rel = `moved-chats/${h.id}.md`;
+  const whole = h.items.map(i => written(i, Infinity)).join('\n\n') + '\n';
+  if (how !== 'all') { const full = path.join(root, rel); fs.mkdirSync(path.dirname(full), { recursive: true }); fs.writeFileSync(full, whole); }
+  const cut = how === 'all' ? 0 : how === 'summary' ? h.items.findIndex(i => uid(i) === h.summary.upto) + 1 : keepLatest(h.items, room);
+  const parts = h.items.slice(cut).map(i => plain(written(i, how === 'all' ? Infinity : LATEST / 2)));
+  while (parts.length > 1 && parts.join('').length > INLINE) parts.shift(); // more was said since the summary was made
+  const intro = {
+    all: '',
+    file: `Only the latest messages are below. The whole conversation is in the file ${rel} (${whole.split('\n').length} lines) and fits in your context. Read all of it before you answer.\n`,
+    summary: `It was too long to fit here, so the older part is summarized, followed by the latest messages word for word. The whole conversation is in the file ${rel}. Don't read all of it, because it doesn't fit: search it when you need a detail.\n\n[Summary of the older part]\n${plain(h.summary?.text ?? '')}\n\n[Latest messages]\n`,
+    latest: `It was too long to fit here, so only the latest messages are below. The whole conversation is in the file ${rel}. Don't read all of it, because it doesn't fit: search it when you need a detail.\n`,
+  }[how];
+  const names = (list, most = 40) => list.slice(0, most).join(', ') + (list.length > most ? ` and ${list.length - most} more` : '');
+  return `<moved-chat id="${h.id}" from="${h.from}">\n`
+    + (h.local ? `This same conversation continued on another computer (${h.from}) for a while. What was said there, oldest first:\n` : `This conversation began on another computer (${h.from}) and continues here. What was said so far, oldest first:\n`)
+    + intro + '\n' + parts.join('\n\n') + '\n\n'
+    + (placed.length ? `Files copied into your work folder: ${plain(names(placed))}\n` : '')
+    + (h.skipped.length ? `Files that were too large or could not be copied and are still only on ${h.from}: ${plain(names(h.skipped))}\n` : '')
+    + 'Paths, programs and running processes from the other computer may not exist here. Continue the conversation with the message below.\n</moved-chat>\n\n';
+}
+export function continued(h, project, id) {
+  Object.assign(threads[h.thread], { project, id });
+  save();
+  keep({ ...h, waiting: false, local: { project, id } });
+}

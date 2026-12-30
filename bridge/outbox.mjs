@@ -1,0 +1,53 @@
+// Messages that wait their turn, and a memory of what was already sent.
+// Every message from the phone has its own key. When the phone asks again after losing the connection, it gets the first answer instead of sending twice.
+import fs from 'node:fs';
+import path from 'node:path';
+
+const dir = path.join(import.meta.dirname, 'data'), file = path.join(dir, 'outbox.json'), doneFile = path.join(dir, 'sent.json');
+const read = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
+const write = (f, v) => { fs.writeFileSync(f + '.new', JSON.stringify(v)); fs.renameSync(f + '.new', f); };
+let list = read(file, []).map(m => ({ ...m, sending: false, problem: m.sending ? 'unsure' : m.problem })); // cut off halfway: only the person can tell whether it arrived
+const done = new Map(read(doneFile, [])), going = new Map();
+
+export const isKey = k => typeof k === 'string' && /^[\w-]{8,64}$/.test(k);
+/** Runs something once for each key, and gives the same answer to every later try. Answers that mean "nothing was sent" may be tried again. */
+export async function once(key, run) {
+  if (!isKey(key)) return run();
+  if (done.has(key)) return done.get(key);
+  if (going.has(key)) return going.get(key);
+  const p = run().then(r => { if (!r.body.error || r.body.error === 'unsure') { done.set(key, r); while (done.size > 300) done.delete(done.keys().next().value); write(doneFile, [...done]); } return r; }).finally(() => going.delete(key));
+  going.set(key, p);
+  return p;
+}
+export const known = k => done.has(k) || going.has(k) || list.some(m => m.key === k);
+export const waitingIn = id => list.filter(m => m.id === id);
+export const goesOut = id => waitingIn(id).some(m => !m.problem); // one that failed or is held doesn't count
+export const anyReady = () => list.some(m => !m.problem);
+export const filesInUse = () => new Set(list.flatMap(m => m.files.map(f => f.id)));
+export const view = id => waitingIn(id).map(m => ({ key: m.key, text: m.text, files: m.files.map(f => f.name), at: m.at, problem: m.problem ?? '', sending: !!m.sending }));
+export function add(m) { if (list.some(x => x.key === m.key)) return true; if (waitingIn(m.id).length >= 10) return false; list.push({ ...m, at: Date.now() }); write(file, list); return true; }
+export function remove(key) { const m = list.find(x => x.key === key); if (!m || m.sending) return null; list = list.filter(x => x !== m); write(file, list); return m; }
+export function retry(key) { const m = list.find(x => x.key === key); if (!m) return false; delete m.problem; delete m.tries; write(file, list); return true; }
+export function hold(id, why) { let n = 0; for (const m of waitingIn(id)) if (!m.sending) { m.problem = why; n++; } if (n) write(file, list); return n; }
+
+const LATER = new Set(['busy', 'slow', 'notopen', 'off']); // these pass by themselves
+/** Sends the first waiting message of every chat that is free. */
+let busy = false;
+export async function deliverWaiting(isFree, deliver) {
+  if (busy) return;
+  busy = true;
+  try {
+    for (const id of new Set(list.map(m => m.id))) {
+      const m = waitingIn(id)[0];
+      if (!m || m.problem || Date.now() < (m.after ?? 0) || !await isFree(m)) continue;
+      m.sending = true; write(file, list);
+      let r;
+      try { r = await deliver(m); } catch { r = { error: 'failed' }; }
+      m.sending = false;
+      if (!r.error) list = list.filter(x => x !== m);
+      else if (LATER.has(r.error) && (m.tries = (m.tries ?? 0) + 1) < 20) m.after = Date.now() + 5000;
+      else m.problem = r.error;
+      write(file, list);
+    }
+  } finally { busy = false; }
+}

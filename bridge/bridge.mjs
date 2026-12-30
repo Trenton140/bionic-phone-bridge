@@ -1,0 +1,903 @@
+// Bionic Phone bridge: shows your Bionic chats to your paired phone, and sends messages when Bionic was opened with "Bionic for phone".
+//   node bridge.mjs            listen on this PC only (testing)
+//   node bridge.mjs --lan      listen on the network too
+//   node bridge.mjs --unpair   forget every paired phone
+import https from 'node:https';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { execFile, execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+import { sendMessage, stopChat, canSend, newChat } from './sender.mjs';
+import { look, modelState, modelList, change, idleCheck, isLoaded, byLabel, contextOf, settings, setSetting, MODELS } from './model.mjs';
+import * as summary from './summary.mjs';
+import { setChat } from './choose.mjs';
+import { transcribe, hasKey } from './voice.mjs';
+import { liveChat, questions, answer } from './live.mjs';
+import { catchUp, speed, live as liveSpeed, RANGES } from './speed.mjs';
+import { findFile, listFolder, onePage, zip, typeOf } from './files.mjs';
+import * as outbox from './outbox.mjs';
+import * as uploads from './uploads.mjs';
+import * as labels from './labels.mjs';
+import { rollBack, fork, carryOn, setShell, SHELL } from './controls.mjs';
+import { machine } from './machine.mjs';
+import * as moved from './moved.mjs';
+// Only on a computer that has this file: carries on by itself when a chat was cut off because it was full.
+const carry = fs.existsSync(path.join(import.meta.dirname, 'carryon.mjs')) ? await import('./carryon.mjs') : null;
+
+const PORT = Number(process.env.BIONIC_PHONE_PORT) || 8788;
+const here = import.meta.dirname;
+const dataDir = path.join(here, 'data');
+const lmHome = path.join(os.homedir(), '.lmstudio');
+const LAN = process.argv.includes('--lan');
+fs.mkdirSync(dataDir, { recursive: true });
+
+// ---- identity: a certificate made on this PC, checked by the phone ----
+const keyFile = path.join(dataDir, 'key.pem');
+const certFile = path.join(dataDir, 'cert.pem');
+if (!fs.existsSync(certFile)) {
+  const openssl = ['C:/Program Files/Git/mingw64/bin/openssl.exe', 'C:/Program Files/Git/usr/bin/openssl.exe'].find(f => fs.existsSync(f)) ?? 'openssl';
+  execFileSync(openssl, ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '3650',
+    '-subj', '/CN=bionic-phone', '-keyout', keyFile, '-out', certFile], { stdio: 'ignore', env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
+}
+const cert = fs.readFileSync(certFile);
+const fingerprint = crypto.createHash('sha256').update(new crypto.X509Certificate(cert).raw).digest('hex');
+
+// ---- paired phones: only a hash of each phone's token is stored ----
+const phonesFile = path.join(dataDir, 'phones.json');
+const sha = s => crypto.createHash('sha256').update(s).digest('hex');
+const backupFile = path.join(dataDir, 'backup-code.json');
+if (process.argv.includes('--unpair')) { fs.rmSync(phonesFile, { force: true }); fs.rmSync(backupFile, { force: true }); console.log('All phones unpaired.'); process.exit(0); }
+let phones = fs.existsSync(phonesFile) ? JSON.parse(fs.readFileSync(phonesFile, 'utf8')) : [];
+
+// ---- pairing: a one-time 10-character code, valid for 10 minutes ----
+const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+let pairing = null;
+function makeCode() {
+  const code = Array.from({ length: 10 }, () => alphabet[crypto.randomInt(alphabet.length)]).join(''), salt = crypto.randomBytes(16);
+  return { code, salt, key: crypto.pbkdf2Sync(code, salt, 200000, 32, 'sha256') };
+}
+function newCode() { pairing = { ...makeCode(), expires: Date.now() + 600000, tries: 0 }; }
+// ---- a backup code for when nobody can read this window: made in the app, works once, has no end date. Only what is needed to check it is kept. ----
+let backup = null; // { salt, key, made, tries, wait }
+try { const b = JSON.parse(fs.readFileSync(backupFile, 'utf8')); backup = { salt: Buffer.from(b.salt, 'hex'), key: Buffer.from(b.key, 'hex'), made: b.made, tries: 0, wait: 0 }; } catch { /* none made */ }
+function makeBackup() {
+  const { code, salt, key } = makeCode(), made = Date.now();
+  fs.writeFileSync(backupFile, JSON.stringify({ salt: salt.toString('hex'), key: key.toString('hex'), made }));
+  backup = { salt, key, made, tries: 0, wait: 0 };
+  return code;
+}
+function dropBackup() { fs.rmSync(backupFile, { force: true }); backup = null; }
+// The code in the window counts first. After 5 wrong tries the backup code rests for 10 minutes.
+const usable = () => pairingOpen() ? pairing : backup && Date.now() >= backup.wait ? backup : null;
+const proof = (p, label, nonce) => crypto.createHmac('sha256', p.key).update(`${label}|${fingerprint}|${nonce}`).digest('hex');
+const same = (a, b) => typeof a === 'string' && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const pairingOpen = () => pairing && Date.now() < pairing.expires && pairing.tries < 5;
+function showCode() { newCode(); console.log(`  Pairing code: ${pairing.code.slice(0, 5)}-${pairing.code.slice(5)}   (works once, until ${new Date(pairing.expires).toLocaleTimeString()})`); }
+const addresses = () => Object.values(os.networkInterfaces()).flat().filter(a => a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.')).map(a => a.address);
+
+// ---- reading Bionic's chats ----
+const isId = s => typeof s === 'string' && /^[\w-]{1,64}$/.test(s);
+function projects() {
+  const file = path.join(lmHome, 'apps/bionic/.internal/projects-registry.json');
+  if (!fs.existsSync(file)) return []; // Bionic has no projects yet
+  const reg = JSON.parse(fs.readFileSync(file, 'utf8')).json.projects;
+  return reg.map(([id, p]) => {
+    let name = id === 'default-project-identifier' ? 'Workspace' : null;
+    try { const j = JSON.parse(fs.readFileSync(path.join(p.path, 'project.json'), 'utf8')); name ??= j.name ?? j.json?.name; } catch {}
+    return { id, name: name ?? 'Project', folder: p.projectWorkingDirectoryPath, db: path.join(p.path, '.internal', 'ng-sessions.sqlite') };
+  }).filter(p => fs.existsSync(p.db));
+}
+function withDb(file, fn) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try { db.exec('PRAGMA busy_timeout=2000'); return fn(db); } finally { db.close(); }
+}
+const clean = s => s.replace(/\s+/g, ' ').trim();
+const partText = parts => (parts ?? []).filter(p => p.type === 'text').map(p => p.text ?? '').join('\n').trim();
+
+const CHAIN = `WITH RECURSIVE c(id, previous_id, entry_json, n) AS (
+  SELECT id, previous_id, entry_json, 0 FROM chat_entries WHERE id = ?
+  UNION ALL SELECT e.id, e.previous_id, e.entry_json, n + 1 FROM chat_entries e JOIN c ON e.id = c.previous_id WHERE n < ?)
+  SELECT entry_json FROM c ORDER BY n DESC`;
+
+function firstUserText(db, head) {
+  for (const r of db.prepare(CHAIN).all(head, 5000)) {
+    const e = JSON.parse(r.entry_json);
+    if (e.type === 'message' && !e.hidden && e.message.role === 'user') { const t = clean(withoutFiles(partText(e.message.parts))); if (t) return t.slice(0, 80); }
+  }
+  return 'New chat';
+}
+// A chat is working until its last saved entry marks the end of a turn. Old unfinished ones (after a crash) don't count.
+function isWorking(db, head, updated) {
+  if (Date.now() - updated > 20 * 60000) return false;
+  const r = db.prepare('SELECT entry_json j FROM chat_entries WHERE id = ?').get(head);
+  if (!r) return false;
+  const e = JSON.parse(r.j);
+  return !(e.type === 'interrupted' || (e.type === 'forkPoint' && e.forkPoint === 'assistantTurnEnd'));
+}
+// While Bionic compacts a chat, it keeps a child session named "Compaction". One left over from an earlier, stopped turn doesn't count.
+function isCompacting(db, id, turnStart) {
+  const r = db.prepare("SELECT committed_head_entry_id h, updated_timestamp t FROM sessions WHERE parent_session_id = ? AND session_name = 'Compaction' ORDER BY updated_timestamp DESC LIMIT 1").get(id);
+  return !!r?.h && r.t > turnStart - 2000 && isWorking(db, r.h, r.t);
+}
+function compactingWords() {
+  const s = liveSpeed(); // idle when the model runs on another computer: then only the plain words show
+  if (s.state === 'reading') return 'Compacting chat: reading' + (s.progress == null ? '' : ` ${Math.floor(s.progress * 100)}%`);
+  if (s.state === 'writing') return 'Compacting chat: writing the summary' + (s.tokens ? `, ${s.tokens.toLocaleString('en-US')} tokens` : '');
+  return 'Compacting chat';
+}
+const previews = new Map(); // last words of each chat, by its newest entry
+function preview(db, head) {
+  if (previews.has(head)) return previews.get(head);
+  let id = head, out = '';
+  for (let i = 0; i < 12 && id && !out; i++) {
+    const r = db.prepare('SELECT previous_id p, entry_json j FROM chat_entries WHERE id = ?').get(id);
+    if (!r) break;
+    const e = JSON.parse(r.j);
+    if (e.type === 'message' && !e.hidden && ['user', 'assistant'].includes(e.message.role)) out = clean(withoutFiles(partText(e.message.parts)).replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/```[\s\S]*?(```|$)/g, ' ').replace(/[#*`|>]|^\s*-+\s/gm, '')).slice(0, 140);
+    id = r.p;
+  }
+  if (previews.size > 500) previews.clear();
+  previews.set(head, out);
+  return out;
+}
+const titles = new Map();
+let asked = [];
+function chats(most = 30) {
+  const out = [];
+  for (const p of projects()) withDb(p.db, db => {
+    const rows = db.prepare(`SELECT session_id id, session_name name, suggested_session_name suggested, committed_head_entry_id head, updated_timestamp t
+      FROM sessions WHERE is_transient = 0 AND committed_head_entry_id IS NOT NULL ORDER BY updated_timestamp DESC LIMIT ?`).all(most);
+    for (const r of rows) {
+      const l = labels.of(r.id);
+      let title = l.name || r.name || moved.titleOf(r.id) || r.suggested || titles.get(r.id);
+      if (!title) { title = firstUserText(db, r.head); if (title !== 'New chat') titles.set(r.id, title); }
+      out.push({ project: p.id, projectName: p.name, id: r.id, title, updated: r.t, working: isWorking(db, r.head, r.t), ask: asked.some(q => q.id === r.id), preview: preview(db, r.head), ...(l.pin ? { pin: true } : {}), ...(l.hide >= r.t ? { hidden: true } : {}), ...(outbox.waitingIn(r.id).length ? { queued: outbox.waitingIn(r.id).length, held: outbox.waitingIn(r.id).some(m => m.problem) } : {}) });
+    }
+  });
+  for (const h of moved.waiting()) { // came from another computer and not continued yet
+    const c = h.local && out.find(c => c.id === h.local.id), last = clean(h.items.findLast(i => i.who !== 'steps')?.text ?? '').slice(0, 140);
+    if (c) Object.assign(c, { from: h.from, updated: Math.max(c.updated, h.at), preview: last || c.preview });
+    else if (!h.local) out.push({ project: 'moved', projectName: 'No Project', id: h.id, title: h.title, updated: h.at, working: false, ask: false, preview: last, from: h.from });
+  }
+  return out.sort((a, b) => b.updated - a.updated);
+}
+// Plain names for Bionic's tools, and which setting says what each one worked on.
+const TOOLS = {
+  shell_command: ['Ran a command', 'command'], run_python: ['Ran Python', 'code'], read_file_lines: ['Read a file', 'path'], read_file_chars: ['Read a file', 'path'],
+  edit_file_tool: ['Edited a file', 'path'], replace_file: ['Wrote a file', 'path'], list_dir: ['Looked in a folder', 'path'], find_files: ['Looked for files', 'pattern'],
+  search_file_line: ['Searched in files', 'pattern'], create_folder: ['Made a folder', 'path'], copy: ['Copied a file', 'path'], view_images: ['Looked at images', 'paths'],
+  attach_file: ['Attached a file', 'path'], deliver_file_to_user: ['Gave you a file', 'target_path'], delete: ['Deleted a file', 'path'], agentic_find: ['Looked for files', 'query'], web_search: ['Searched the web', 'query'], web_extract: ['Read a web page', 'url'], open_url_in_app_browser: ['Opened a web page', 'url'],
+};
+const asText = v => typeof v === 'string' ? v : Array.isArray(v) ? v.map(asText).join(', ') : v == null ? '' : JSON.stringify(v);
+function describe(call) {
+  const p = call.parameters ?? {}, [title, key] = TOOLS[call.name] ?? [call.name.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())];
+  return { title, detail: clean(asText(p[key] ?? p.path ?? p.query ?? p.url ?? p.command ?? Object.values(p).find(v => typeof v === 'string'))).slice(0, 160) };
+}
+// A command only counts as run when it really was. Bionic says so in the result: you refused it, its reviewer held it back, or it was cut off.
+// Without a result it was stopped, maybe before anyone approved it; Bionic doesn't save which.
+const RUNS = { shell_command: 'Command', run_python: 'Python' };
+// Changes to files: what to say when it failed (Bionic marks those as an error and leaves the file as it was), and when it was cut off.
+const CHANGES = {
+  edit_file_tool: ['File not edited', 'File edit not finished'], replace_file: ['File not written', 'File not finished'], create_folder: ['Folder not made', 'Folder not finished'],
+  copy: ['File not copied', 'Copy not finished'], delete: ['File not deleted', 'Delete not finished'],
+};
+function titleAfter(name, r) {
+  const what = RUNS[name], change = CHANGES[name], result = r ? resultText(r) : null, cut = /^Tool execution interrupted or canceled/.test(result ?? '');
+  if (change) return !r || cut ? change[1] : r.details?.isError ? change[0] : null;
+  if (!what) return null;
+  if (result == null) return what + ' not finished';
+  return /^(?:[\w ]{1,30} was not run because|Command auto reviewer has found a potential problem)/.test(result) ? what + ' not run' : cut ? what + ' stopped' : null;
+}
+const resultText = r => (r.result ?? []).map(x => x.type === 'text' ? x.text : `[${x.type}]`).join('\n');
+
+function openSession(projectId, sessionId, fn) {
+  const p = projects().find(x => x.id === projectId);
+  if (!p) return null;
+  return withDb(p.db, db => {
+    const s = db.prepare('SELECT committed_head_entry_id head, session_json j, updated_timestamp t FROM sessions WHERE session_id = ?').get(sessionId);
+    return s ? fn(db, s) : null;
+  });
+}
+// ---- what was said on another computer ----
+function movedView(h) {
+  const how = !h.waiting ? h.how : moved.plan(h, h.local ? roomIn(h.local.project, h.local.id) : roomLeft());
+  const short = how === 'summary' ? ". Too long to fit here, so the model gets a summary of the older part and the latest messages. It can look up the rest." : how === 'latest' ? ". Too long to fit here, so the model gets the latest messages. It can look up the rest." : '';
+  const out = [{ key: h.id + '.' + how, who: 'note', text: (h.items.length ? `From ${h.from}` : `Files came from ${h.from}`) + short }];
+  h.items.forEach((i, n) => {
+    const key = h.id + '.' + n;
+    if (i.who !== 'steps') return out.push({ key, who: i.who, text: i.text.slice(0, 20000), at: i.at });
+    out.push({ key, who: 'work', at: i.at, label: `Steps on ${h.from}`, steps: [{ kind: 'think', text: i.text.slice(0, 12000) }] });
+  });
+  return out;
+}
+// Everything said in a chat, on every computer it has been on, for taking it to another one.
+function everything(db, s) {
+  const out = [];
+  let steps = null;
+  const chain = (s.head ? db.prepare(CHAIN).all(s.head, 5000) : []).map(r => JSON.parse(r.entry_json));
+  const results = new Map(chain.flatMap(e => e.type === 'message' ? e.message.parts : []).filter(x => x.type === 'toolCallResult').map(x => [x.uniqueToolCallId, x]));
+  const done = () => { if (steps) out.push({ who: 'steps', text: steps.list.join('\n').slice(0, 20000), at: steps.at }); steps = null; };
+  for (const e of chain) {
+    if (e.type !== 'message' || e.hidden) continue;
+    const { role, parts } = e.message, at = e.createdTimestamp ?? null;
+    if (role === 'user') {
+      done();
+      const raw = partText(parts), text = withoutFiles(raw), photos = parts.filter(x => x.type === 'image').length;
+      for (const m of raw.matchAll(moved.BLOCK)) out.push(...moved.handoff(m[1])?.items ?? []);
+      if (text || photos) out.push({ who: 'you', text: [photos ? `(${photos} photo${photos > 1 ? 's' : ''}, not copied)` : '', text].filter(Boolean).join('\n').slice(0, 200000), at });
+      continue;
+    }
+    for (const x of parts) {
+      if (x.type === 'toolCallRequest') { const d = describe(x); d.title = titleAfter(x.name, results.get(x.uniqueToolCallId)) ?? d.title; (steps ??= { at, list: [] }).list.push(d.title + (d.detail ? ': ' + d.detail : '')); }
+      else if (x.type === 'text' && role === 'assistant' && x.text?.trim()) { done(); out.push({ who: 'qwen', text: x.text.trim().slice(0, 200000), at }); }
+    }
+  }
+  done();
+  return out;
+}
+const itemsOf = (project, id) => openSession(project, id, everything) ?? [];
+// ---- does a moved chat fit? Counted in tokens, from what LM Studio and Bionic report themselves ----
+const usedIn = (project, id) => openSession(project, id, (db, s) => JSON.parse(s.j).contextEstimation?.total ?? null);
+let start = { at: 0, used: 8000 }; // what an empty chat already takes: Bionic's own instructions and tools
+function emptyUse() {
+  if (Date.now() - start.at < 10 * 60000) return start.used;
+  const all = projects().flatMap(p => withDb(p.db, db => db.prepare("SELECT json_extract(session_json, '$.contextEstimation.total') n FROM sessions WHERE is_transient = 0 AND committed_head_entry_id IS NOT NULL ORDER BY updated_timestamp DESC LIMIT 60").all().map(r => r.n))).filter(n => n > 1000);
+  return (start = { at: Date.now(), used: all.length ? Math.min(...all) : 8000 }).used;
+}
+// A quarter of the context stays free for answers and work.
+const roomLeft = used => { const c = contextOf(modelState().key); return Math.max(0, Math.round(c - (used ?? emptyUse()) - Math.max(6000, c * 0.25))); };
+const roomIn = (project, id) => roomLeft(usedIn(project, id));
+let rooms = { at: 0, list: {} }; // for each conversation that is also on this computer
+function threadRooms() {
+  if (Date.now() - rooms.at > 20000) rooms = { at: Date.now(), list: Object.fromEntries(moved.localThreads().filter(t => openSession(t.project, t.id, () => true)).map(t => [t.thread, roomIn(t.project, t.id)])) };
+  return rooms.list;
+}
+const goingTo = new Map(); // chat id -> name of the computer the phone is about to take it to
+const leaving = (project, id) => openSession(project, id, (db, x) => ({ version: `${x.head}.${x.t}`, working: !!x.head && isWorking(db, x.head, x.t), items: everything(db, x) }));
+
+const folderOf = project => projects().find(p => p.id === project)?.folder;
+// A chat Bionic just made isn't always saved yet. New chats belong to "No Project".
+const homeOf = id => projects().find(p => withDb(p.db, db => db.prepare('SELECT 1 FROM sessions WHERE session_id = ?').get(id)));
+const newHome = id => homeOf(id) ?? projects().find(p => p.name === 'No Project');
+
+// What the phone already has of a chat, so that only the changed end is sent again.
+const sentBefore = new Map();
+const mark = i => crypto.createHash('sha1').update(JSON.stringify(i)).digest('base64').slice(0, 12);
+const PART = 60;
+function onlyNew(id, since, askedStart, d) {
+  let start = Number.isInteger(askedStart) && askedStart >= 0 && askedStart < d.items.length ? askedStart : Math.max(0, d.items.length - PART);
+  if (start > 0 && d.items.length - start > 600) start = d.items.length - 600;
+  const items = d.items.slice(start), marks = items.map(mark), before = sentBefore.get(`${id}|${since}|${start}`);
+  let from = 0;
+  if (before && start === askedStart) while (from < before.length && from < marks.length && before[from] === marks[from]) from++;
+  sentBefore.set(`${id}|${d.version}|${start}`, marks);
+  if (sentBefore.size > 80) sentBefore.delete(sentBefore.keys().next().value);
+  return { ...d, start, from, items: items.slice(from) };
+}
+const queueMark = id => { const q = outbox.view(id); return q.length ? '.' + mark(q) : ''; };
+function chat(projectId, sessionId, since) {
+  if (projectId === 'moved') {
+    const h = moved.handoff(sessionId);
+    if (!h?.waiting) return h?.local ? { goneTo: h.local } : null;
+    return since === h.id ? { same: true, working: false } : { version: h.id, working: false, items: movedView(h), used: null };
+  }
+  const arrived = moved.waitingFor(sessionId);
+  return openSession(projectId, sessionId, (db, s) => {
+    const version = `${s.head}.${s.t}.${arrived?.id ?? ''}${queueMark(sessionId)}`;
+    const working = !!s.head && isWorking(db, s.head, s.t);
+    if (since === version) return { same: true, working };
+    const items = [], names = new Map(), calls = new Map(), shown = new Map(); // shown: pictures the model put in its answer, by Bionic's name for them
+    const withPictures = t => t.replace(/!\[([^\]]*)\]\(bionic-attached:\/\/([\w.-]+)[^)]*\)/g, (all, alt, name) => shown.has(name) ? `![${alt}](${shown.get(name).replace(/[()]/g, c => '%' + c.charCodeAt(0).toString(16))})` : alt);
+    let n = 0;
+    const made = new Map(); // one entry can hold several groups of steps, and each needs its own key
+    const work = at => { let w = items.at(-1); if (w?.who !== 'work') { const again = made.get(n) ?? 0; made.set(n, again + 1); items.push(w = { key: 'w' + n + (again ? '.' + again : ''), who: 'work', at, steps: [] }); } return w; };
+    for (const r of s.head ? db.prepare(CHAIN).all(s.head, 3000) : []) {
+      const e = JSON.parse(r.entry_json);
+      n++;
+      if (e.hidden) continue;
+      if (e.type === 'interrupted') { for (const c of calls.values()) if (!c.done) { c.stopped = true; c.title = titleAfter(names.get(c), null) ?? c.title; } }
+      if (e.type === 'interrupted') items.push({ key: 'n' + n, who: 'note', text: 'Stopped' });
+      if (e.type === 'redirect') { // Bionic saves a finished copy of a message with photos
+        const m = items.findLast(i => i.entry === e.from && (i.photos || i.sent)); // "entry" stays the first one: Bionic knows the message by it
+        if (m) { m.copy = e.id; if (m.sent) { const t = JSON.parse(db.prepare('SELECT entry_json j FROM chat_entries WHERE id = ?').get(e.to)?.j ?? 'null'), f = sentFiles(partText(t?.message?.parts)); if (f.length) m.sent = f; } }
+      }
+      if (e.type === 'error') items.push({ key: 'n' + n, who: 'note', text: 'The model stopped: ' + clean(String(e.message ?? 'unknown problem')).slice(0, 300) });
+      if (e.type === 'subSessionReference' && e.source?.ngModule === 'lmstudio/context-compaction-v1') items.push({ key: 'n' + n, who: 'note', text: 'Chat compacted to free up context' });
+      if (e.type === 'turnSummary') {
+        const files = (e.files ?? []).map(f => ({ path: f.filePath, added: f.details?.added ?? null, removed: f.details?.removed ?? null }));
+        items.push({ key: 's' + n, who: 'end', ms: Math.round(e.durationMs ?? 0), entry: e.id, files });
+      }
+      if (e.type !== 'message') continue;
+      const { role, parts } = e.message, at = e.createdTimestamp ?? null;
+      if (role === 'user') {
+        const raw = partText(parts), text = withoutFiles(raw), photos = parts.filter(x => x.type === 'image').length, given = [...sentFiles(raw), ...parts.filter(x => x.type === 'fileAttachment').map(x => ({ name: String(x.fileName ?? 'file') }))];
+        for (const m of raw.matchAll(moved.BLOCK)) { const h = moved.handoff(m[1]); items.push(...h ? movedView(h) : [{ key: 'v' + n, who: 'note', text: 'Continued from another computer' }], { key: 'h' + n, who: 'note', text: `Continued on ${machine.name}` }); }
+        if (text || photos || given.length) items.push({ key: 'm' + n, who: 'you', text: text.slice(0, 20000), at, entry: e.id, ...(photos ? { photos } : {}), ...(given.length ? { sent: given } : {}), ...(/<moved-chat /.test(raw) || text.length > 20000 ? { fixed: true } : {}) });
+        continue;
+      }
+      for (const [part, x] of parts.entries()) {
+        if (x.type === 'reasoning' && x.text?.trim()) { const t = x.text.trim(); work(at).steps.push({ kind: 'think', text: t.slice(0, 200), ...(t.length > 200 ? { entry: e.id, part } : {}) }); }
+        else if (x.type === 'toolCallRequest') { const step = { kind: 'tool', id: x.uniqueToolCallId, ...describe(x), done: false, ...(x.name === 'attach_file' && typeof x.parameters?.path === 'string' ? { file: x.parameters.path } : {}) }; calls.set(x.uniqueToolCallId, step); names.set(step, x.name); work(at).steps.push(step); }
+        else if (x.type === 'toolCallResult') { const step = calls.get(x.uniqueToolCallId); if (step) { step.done = true; step.title = titleAfter(names.get(step), x) ?? step.title; } const a = /bionic-attached:\/\/([\w.-]+)/.exec(resultText(x)); if (a && step?.file) shown.set(a[1], step.file); }
+        else if (x.type === 'text' && role === 'assistant' && x.text?.trim()) {
+          const last = items.at(-1);
+          if (last?.who === 'qwen' && last.n === n) last.text += '\n' + x.text.trim();
+          else items.push({ key: 'm' + n, n, who: 'qwen', text: withPictures(x.text.trim()).slice(0, 60000), at, entry: e.id });
+        }
+      }
+    }
+    if (arrived) items.push(...movedView(arrived));
+    return { version, working, items, queue: outbox.view(sessionId), shell: { off: 'Off', manualReview: 'Ask every time', autoReview: 'Auto Review', allowAll: 'Allow all' }[JSON.parse(s.j).sessionConfig?.shellMode] ?? '', used: JSON.parse(s.j).contextEstimation?.total ?? null };
+  });
+}
+// Photos: Bionic keeps a copy in its scratchpad folder and notes the path next to the picture.
+const FILES = /<user-attachment>[\s\S]*?<\/user-attachment>/g;
+const sentFiles = t => (t.match(FILES) ?? []).map(b => { const p = /<path>([^<]+)<\/path>/.exec(b)?.[1] ?? ''; return { path: p, name: /<(?:name|filename)>([^<]+)</.exec(b)?.[1] ?? path.basename(p) }; }).filter(f => f.path && !PICTURES[path.extname(f.path).toLowerCase()]);
+const withoutFiles = t => t.replace(moved.BLOCK, '').replace(FILES, '').trim();
+const scratch = path.join(lmHome, 'scratchpads') + path.sep, PICTURES = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' };
+function photoPaths(e) {
+  if (e.type !== 'message' || e.message.role !== 'user' || !e.message.parts.some(p => p.type === 'image')) return [];
+  return (partText(e.message.parts).match(FILES) ?? []).map(b => path.resolve(/<path>([^<]+)<\/path>/.exec(b)?.[1] ?? '')).filter(f => f.startsWith(scratch) && PICTURES[path.extname(f).toLowerCase()]);
+}
+const oneEntry = (projectId, sessionId, entry) => openSession(projectId, sessionId, (db, s) => {
+  if (!s.head) return null;
+  const all = db.prepare(CHAIN).all(s.head, 3000).map(r => r.entry_json).find(j => j.startsWith(`{"id":"${entry}"`));
+  const e = all ? JSON.parse(all) : null;
+  return e?.type === 'redirect' ? JSON.parse(db.prepare('SELECT entry_json j FROM chat_entries WHERE id = ?').get(e.to)?.j ?? 'null') : e;
+});
+function changes(projectId, sessionId, entry, n) {
+  const f = oneEntry(projectId, sessionId, entry)?.files?.[n];
+  if (!f) return null;
+  const lines = side => (side?.text ?? '').split('\n').slice(0, 400);
+  return { path: f.filePath, parts: (f.details?.changes ?? []).slice(0, 60).map(c => ({ line: (c.to?.lineOffset ?? c.from?.lineOffset ?? 0) + 1, from: lines(c.from), to: lines(c.to) })) };
+}
+// Files the model changed in this chat (or in one turn of it) that are still on the PC.
+function madeFiles(projectId, sessionId, entry) {
+  const root = projects().find(p => p.id === projectId)?.folder;
+  return root ? openSession(projectId, sessionId, (db, s) => {
+    const found = new Map();
+    if (!entry) for (const rel of moved.movedPaths(sessionId)) { const x = findFile(root, rel); if (x) found.set(x.rel, x); }
+    for (const r of s.head ? db.prepare(CHAIN).all(s.head, 3000) : []) {
+      if (!r.entry_json.includes('"turnSummary"')) continue;
+      const e = JSON.parse(r.entry_json);
+      if (e.type !== 'turnSummary' || (entry && e.id !== entry)) continue;
+      for (const f of e.files ?? []) { const x = findFile(root, f.filePath); if (x) found.set(x.rel, x); }
+    }
+    return [...found.values()];
+  }) : null;
+}
+const chatFile = (projectId, sessionId, asked) => {
+  let root = projects().find(p => p.id === projectId)?.folder;
+  if (!root || !openSession(projectId, sessionId, () => true)) return null;
+  let f = findFile(root, asked);
+  if (!f && path.isAbsolute(asked ?? '')) { // files you sent, and files the model attached to its answer, may be elsewhere. Only those exact files.
+    const want = path.resolve(asked).toLowerCase(), ok = openSession(projectId, sessionId, (db, s) => db.prepare(CHAIN).all(s.head, 3000).some(r => /user-attachment|attach_file|"type":"redirect"/.test(r.entry_json) && (e => e?.type === 'message' && e.message.parts.some(x =>
+      x.type === 'toolCallRequest' && x.name === 'attach_file' && typeof x.parameters?.path === 'string' && path.isAbsolute(x.parameters.path) && path.resolve(x.parameters.path).toLowerCase() === want
+      || e.message.role === 'user' && x.type === 'text' && sentFiles(x.text ?? '').some(a => path.resolve(a.path).startsWith(scratch) && path.resolve(a.path).toLowerCase() === want)))((e => e.type === 'redirect' ? JSON.parse(db.prepare('SELECT entry_json j FROM chat_entries WHERE id = ?').get(e.to)?.j ?? 'null') : e)(JSON.parse(r.entry_json)))));
+    if (ok) { root = path.dirname(path.resolve(asked)); f = findFile(root, path.basename(asked)); }
+  }
+  return f && { root, ...f };
+};
+// Always sent as a download, so a page the model wrote can never run as part of this app.
+function sendFile(res, name, type, body, size, extra = {}, code = 200) {
+  res.writeHead(code, { ...headers, ...extra, ...headers, 'content-security-policy': "default-src 'none'; sandbox", 'content-type': type, 'content-length': size, 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16))}` });
+  if (res.req.method === 'HEAD') return res.end();
+  if (Buffer.isBuffer(body)) return res.end(body);
+  body.on('error', () => res.destroy()); res.on('close', () => body.destroy()); body.pipe(res);
+}
+// Finds chats that mention something, using the lowercase copy Bionic keeps for its own search.
+function search(words) {
+  const found = [], like = '%' + words.toLowerCase().replace(/[\\%_]/g, '\\$&') + '%';
+  for (const p of projects()) withDb(p.db, db => {
+    const q = db.prepare(`WITH RECURSIVE c(id, previous_id, rid, n) AS (
+      SELECT id, previous_id, rowid, 0 FROM chat_entries WHERE id = ? UNION ALL SELECT e.id, e.previous_id, e.rowid, n + 1 FROM chat_entries e JOIN c ON e.id = c.previous_id WHERE n < 3000)
+      SELECT t.text FROM c JOIN chat_entry_search_text t ON t.entry_rowid = c.rid WHERE t.text LIKE ? ESCAPE '\\' ORDER BY n LIMIT 1`);
+    for (const r of db.prepare('SELECT session_id id, committed_head_entry_id head FROM sessions WHERE is_transient = 0 AND committed_head_entry_id IS NOT NULL ORDER BY updated_timestamp DESC LIMIT 60').all()) {
+      const hit = q.get(r.head, like)?.text;
+      if (hit) { const at = Math.max(0, hit.indexOf(words.toLowerCase()) - 40); found.push({ id: r.id, text: (at ? '…' : '') + clean(hit.slice(at, at + 150)) }); }
+    }
+  });
+  return found;
+}
+const thought = (projectId, sessionId, entry, part) => { const x = oneEntry(projectId, sessionId, entry)?.message?.parts?.[part]; return x?.type === 'reasoning' ? { text: x.text.trim().slice(0, 60000) } : null; };
+// One tool step in full, only fetched when it is opened.
+function step(projectId, sessionId, callId) {
+  return openSession(projectId, sessionId, (db, s) => {
+    let input = null, output = null;
+    const cut = v => v.length > 30000 ? v.slice(0, 30000) + `\n\n(${v.length - 30000} more characters are on your PC)` : v;
+    for (const r of s.head ? db.prepare(CHAIN).all(s.head, 3000) : []) {
+      if (!r.entry_json.includes(callId)) continue;
+      const e = JSON.parse(r.entry_json);
+      for (const x of e.type === 'message' ? e.message.parts : []) {
+        if (x.uniqueToolCallId !== callId) continue;
+        if (x.type === 'toolCallRequest') input = Object.entries(x.parameters ?? {}).map(([k, v]) => ({ name: k.replace(/_/g, ' '), value: cut(typeof v === 'string' ? v : JSON.stringify(v, null, 2)) }));
+        if (x.type === 'toolCallResult') output = cut(resultText(x));
+      }
+    }
+    return input ? { input, output } : null;
+  });
+}
+
+// ---- what the model is doing, from LM Studio's log and nvidia-smi ----
+const logDirs = ['server-logs', 'apps/bionic/server-logs'].map(d => path.join(lmHome, d));
+function newestLog() {
+  const files = [];
+  for (const dir of logDirs) {
+    for (const f of fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }) : [])
+      if (f.endsWith('.log')) { const full = path.join(dir, f); files.push([fs.statSync(full).mtimeMs, full]); }
+  }
+  return files.sort((a, b) => b[0] - a[0])[0]?.[1];
+}
+// The fastest GPU fan, with the share of its highest speed. null when the driver lists no fans, as on many laptops.
+function fanSpeed(v) {
+  const all = [];
+  for (let i = 0; i + 2 < v.length; i += 3) {
+    const [rpm, max, driver] = v.slice(i, i + 3);
+    if (!(rpm >= 0 && rpm < 20000)) continue;
+    const top = max > 0 && max < 20000 ? max : null, share = top ? rpm / top * 100 : driver > 0 ? driver : null; // no share when no maximum is known
+    all.push({ rpm, max: top, percent: share == null ? null : Math.min(100, Math.round(share)) });
+  }
+  return all.length ? { ...all.reduce((a, b) => b.rpm > a.rpm ? b : a), all: all.map(f => f.rpm) } : null;
+}
+// A Dell laptop's fans can only be read with administrator rights, so a small helper there writes them to a file: "unix seconds,CPU RPM,GPU RPM".
+const fanFile = process.env.BIONIC_PHONE_FANS || path.join(process.env.ProgramData || 'C:\\ProgramData', 'BionicPhoneFan', 'fan.txt');
+function fanFromFile() {
+  try {
+    if (fs.statSync(fanFile).size > 100) return null;
+    const m = /^(\d{1,12}),(\d{1,5}),(\d{1,5})\s*$/.exec(fs.readFileSync(fanFile, 'utf8').replace(/^\ufeff/, ''));
+    if (!m || Math.abs(Date.now() / 1000 - m[1]) > 30 || +m[2] >= 20000 || +m[3] >= 20000) return null;
+    return { cpu: +m[2], gpu: +m[3] };
+  } catch { return null; } // no helper on this computer
+}
+let gpu = null, temps = null, cpuFan = null, battery = null; // battery stays null on a computer without one
+function pollGpu() {
+  // nvidia-smi has no memory temperature on these cards, so GpuTemps.exe asks NVIDIA's driver for it.
+  execFile(path.join(here, 'GpuTemps.exe'), [], { windowsHide: true, timeout: 5000 }, (err, out) => {
+    const [hot, memory, percent, plugged, charging, ...fans] = err ? [] : out.trim().split('\n').pop().split(',').map(Number);
+    battery = percent >= 0 && percent <= 100 ? { percent, plugged: !!plugged, charging: !!charging } : null;
+    const real = v => v > 0 && v < 150 ? Math.round(v) : null; // a card without that sensor gives 0 or 255
+    let fan = fanSpeed(fans);
+    const own = fan ? null : fanFromFile();
+    if (own) fan = fanSpeed([own.gpu, 0, 0]);
+    cpuFan = own?.cpu ?? null;
+    temps = { hotSpot: real(hot), memTemp: real(memory), fan };
+  });
+  execFile('nvidia-smi', ['--query-gpu=power.draw,power.limit,memory.used,memory.total,utilization.gpu,temperature.gpu', '--format=csv,noheader,nounits'], { windowsHide: true, timeout: 5000 }, (err, out) => {
+    if (!err) { const [watts, limit, used, total, use, temp] = out.trim().split('\n')[0].split(',').map(Number); /* with several cards, the first one */ gpu = { watts: watts >= 0 ? Math.round(watts) : null, limit: Math.round(limit), usedGB: +(used / 1024).toFixed(1), totalGB: Math.round(total / 1024), use, temp: Math.round(temp) }; if (!(limit > 0)) gpu.limit = machine.gpuWatts ?? null; }
+  });
+}
+const uiVersion = () => ['page.html', 'app.js', 'text.js', 'speed.js', 'net.js'].map(f => fs.statSync(path.join(here, 'ui', f)).mtimeMs).join();
+let sendReady = false;
+const checkSend = async () => { sendReady = await canSend(); };
+let lastAsk = 0;
+setInterval(() => { if (Date.now() - lastAsk < 15000) pollGpu(); }, 2000).unref();
+setInterval(() => { if (Date.now() - lastAsk < 15000) { checkSend(); look(); } }, 5000).unref();
+// Runs whether or not the phone is connected. Anything still going on in a chat counts as use.
+const watchIdle = async () => { try { await idleCheck(status(false).busy || chats().some(c => c.working) || (await questions()).length > 0); } catch (e) { console.error('idle check', e.message); } };
+setInterval(watchIdle, Math.min(60000, (Number(process.env.BIONIC_PHONE_IDLE_MIN) || 30) * 10000)).unref();
+setInterval(async () => { if (Date.now() - lastAsk < 15000) asked = await questions(); }, 2000).unref();
+// Also without the phone: a chat that was cut off because it was full gets one message to carry on. Switched off with "carryOn": false in the settings file.
+const watchFull = async () => {
+  if (settings.carryOn === false) return;
+  try {
+    const lately = projects().flatMap(p => withDb(p.db, db => db.prepare('SELECT session_id id, committed_head_entry_id head FROM sessions WHERE is_transient = 0 AND parent_session_id IS NULL AND committed_head_entry_id IS NOT NULL AND updated_timestamp > ?').all(Date.now() - 600000)).map(r => ({ ...r, project: p.id, db: p.db })));
+    if (lately.length) await carry.check({ chats: lately, open: withDb, limits: Object.keys(MODELS).map(contextOf), asking: async id => (await questions()).some(q => q.id === id), waiting: outbox.goesOut,
+      send: (project, id, text, still) => sendMessage(project, id, text, [], shown => { const m = byLabel(shown.split('\n')[0].trim()); return still() && (!m || isLoaded(m)); }) });
+  } catch (e) { console.error('carry on', e.message); }
+};
+if (carry) setInterval(watchFull, 30000).unref();
+function status(asking = true) {
+  if (asking && Date.now() - lastAsk > 15000) { pollGpu(); checkSend(); look(); }
+  if (asking) lastAsk = Date.now();
+  const model = modelState();
+  let busy = false, context = contextOf(model.key);
+  const file = newestLog();
+  if (file) {
+    const size = fs.statSync(file).size, len = Math.min(size, 200000), buf = Buffer.alloc(len);
+    const fd = fs.openSync(file, 'r');
+    try { fs.readSync(fd, buf, 0, len, size - len); } finally { fs.closeSync(fd); }
+    for (const l of buf.toString('utf8').split('\n')) {
+      let m;
+      if (/launch_slot_: .*processing task/.test(l)) busy = true;
+      else if (/release: id .*stop processing/.test(l) || /Unloading model/.test(l)) busy = false;
+      else if ((m = /n_ctx_slot = (\d+)/.exec(l))) context = +m[1];
+    }
+  }
+  return { pc: { name: machine.name, backup: backup?.made ?? 0, answers: machine.answers !== false, moves: true, context: contextOf(model.key), room: roomLeft(), threads: threadRooms() }, busy, context, ram: { usedGB: +((os.totalmem() - os.freemem()) / 2 ** 30).toFixed(1), totalGB: Math.round(os.totalmem() / 2 ** 30) }, gpu: gpu && { ...gpu, ...temps }, cpuFan, battery, model, voice: { key: hasKey(), on: settings.geminiVoice }, speed: liveSpeed(), canSend: sendReady, ui: uiVersion() };
+}
+
+// ---- live view of one chat: the answer as it is written, sent only when something changes ----
+function follow(req, res, project, id) {
+  res.writeHead(200, { ...headers, 'content-type': 'text/event-stream; charset=utf-8' });
+  const tell = d => res.write(`data: ${JSON.stringify(d)}\n\n`);
+  let open = true, compacting = false, last = '', text = '', version = '', beat = Date.now(), n = 0, queued = '';
+  req.on('close', () => { open = false; });
+  (async () => {
+    while (open) {
+      const s = await liveChat(id), out = {};
+      if (n++ % 3 === 0) { const v = openSession(project, id, (db, x) => { compacting = isCompacting(db, id, x.t); return `${x.head}.${x.t}.${moved.waitingFor(id)?.id ?? ''}${queueMark(id)}`; }) ?? ''; if (v !== version) out.version = version = v; }
+      if (s?.working && compacting && !s.ask) { if (n % 8 === 0) catchUp(logDirs); s.doing = compactingWords(); }
+      const rest = JSON.stringify(s && { working: s.working, doing: s.doing, ask: s.ask, model: s.model, level: s.level, shell: s.shell, stopped: s.stopped, draft: s.draft });
+      if (rest !== last) { last = rest; out.live = s ? JSON.parse(rest) : null; }
+      const now = s?.text ?? '';
+      if (now !== text) { if (text && now.startsWith(text)) out.add = now.slice(text.length); else out.text = now; text = now; }
+      if (Object.keys(out).length) { tell(out); beat = Date.now(); } else if (Date.now() - beat > 8000) { tell({ beat: 1 }); beat = Date.now(); } // so the phone notices a dead connection
+      while (open && res.writableNeedDrain) await new Promise(r => setTimeout(r, 100)); // a slow phone gets fewer, bigger updates
+      lastAsk = Date.now();
+      await new Promise(r => setTimeout(r, s?.working ? 120 : 400));
+    }
+  })().catch(e => { console.error('live view', e.message); res.end(); });
+}
+
+// ---- web server ----
+const page = path.join(here, 'ui', 'page.html');
+const headers = {
+  'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
+  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; base-uri 'none'; form-action 'none'",
+};
+const send = (res, code, body, type = 'application/json; charset=utf-8') => {
+  let b = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
+  const small = res.gzip && b.length > 700 && /^(text|application\/json)/.test(type);
+  if (small) b = zlib.gzipSync(b, { level: 5 });
+  res.writeHead(code, { ...headers, 'content-type': type, 'content-length': b.length, ...(res.keep ? { 'cache-control': res.keep } : {}), ...(small ? { 'content-encoding': 'gzip' } : {}) });
+  res.end(b);
+};
+const readBody = (req, most = 40000) => new Promise((ok, no) => {
+  let b = ''; req.setEncoding('utf8'); req.on('data', d => { b += d; if (b.length > most) { no(new Error('too big')); req.destroy(); } });
+  req.on('end', () => { try { ok(JSON.parse(b)); } catch (e) { no(e); } }); req.on('error', no);
+});
+const isPaired = req => {
+  const token = /(?:^|;\s*)bp=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie ?? '')?.[1];
+  if (!token) return false;
+  const h = sha(token);
+  return phones.some(p => same(p.hash, h));
+};
+
+let lastSend = 0;
+// Sends one message, from the phone's message box or from the waiting list.
+async function sendNow({ project, id, text, photos = [], files = [], model, level, shell, inProject }) {
+  const no = (error, more = {}) => ({ code: 409, body: { error, ...more } });
+  await look();
+  if (!modelState().canAnswer) return no('unloaded'); // otherwise LM Studio would load it without the memory checks
+  if (Date.now() - lastSend < 1500) await new Promise(r => setTimeout(r, 1500));
+  if (!files.every(uploads.complete)) return no('nofile');
+  lastSend = Date.now();
+  const things = [...photos.map((data, i) => ({ name: `phone-photo-${i + 1}.jpg`, type: 'image/jpeg', data })), ...files.map(uploads.take)];
+  const h = project === 'moved' ? moved.handoff(id) : moved.waitingFor(id);
+  if (project === 'moved' && !h?.waiting) return no('notlisted');
+  const isNew = id === 'new' || project === 'moved';
+  let sent = id, needs = null, home = null;
+  const allowed = shown => { needs = byLabel(shown.split('\n')[0].trim()) ?? null; return !needs || isLoaded(needs); };
+  try {
+    if (isNew) { sent = h?.made ?? await newChat(inProject && projects().find(p => p.id === inProject)?.name); sent = (await setChat(project, sent, { model: MODELS[MODELS[model] ? model : modelState().key].label, level })).id; /* always this computer's own model: Bionic can start a new chat with another computer's */ if (shell) sent = (await setShell(project, sent, shell)).id; /* never send under another approval setting than the one chosen */ if (h) h.made = sent; }
+    let words = text.trim();
+    if (h) { // the earlier conversation goes first, as much of it as fits
+      const root = isNew ? newHome(sent)?.folder : folderOf(project);
+      if (!root) throw Object.assign(new Error('no folder'), { code: 'notopen' });
+      words = moved.compose(h, root, isNew ? roomLeft() : roomIn(project, id)) + words;
+    }
+    try { sent = await sendMessage(project, sent, words, things, allowed); } catch (e) {
+      if (e.code === 'notlisted' && h) delete h.made;
+      if (e.code !== 'unsure' || !h) throw e;
+      await new Promise(r => setTimeout(r, 1500)); // a long message can take a moment to show up
+      const at = homeOf(sent);
+      if (!at || !withDb(at.db, db => db.prepare('SELECT 1 FROM chat_entries WHERE entry_json LIKE ?').get(`%${h.id}%`))) throw e;
+    }
+  } catch (e) {
+    if (e.code === 'othermodel') { lastSend = 0; return no('othermodel', { model: needs, id: sent }); }
+    console.log(`${new Date().toLocaleTimeString()}  Message not sent (${e.code ?? e.message})`);
+    return no(e.code ?? 'failed');
+  }
+  console.log(`${new Date().toLocaleTimeString()}  Message sent from your phone`);
+  uploads.drop(files);
+  if (isNew) for (let i = 0; i < 20 && !(home = homeOf(sent)); i++) await new Promise(r => setTimeout(r, 150));
+  if (h) moved.continued(h, home?.id ?? (isNew ? newHome(sent)?.id : project), sent);
+  return { code: 200, body: { ok: true, id: sent, project: home?.id ?? inProject ?? project } };
+}
+const workingNow = (project, id) => openSession(project, id, (db, s) => !!s.head && isWorking(db, s.head, s.t)) ?? false;
+// Messages written while the model was working go out when that chat is free again.
+setInterval(() => { if (outbox.anyReady()) outbox.deliverWaiting(async m => {
+  if (workingNow(m.project, m.id)) return false;
+  if (openSession(m.project, m.id, (db, x) => /"type":"interrupted"/.test(db.prepare('SELECT entry_json j FROM chat_entries WHERE id = ?').get(x.head)?.j ?? ''))) { outbox.hold(m.id, 'stopped'); return false; }
+  const s = await liveChat(m.id); // Bionic's window knows first
+  return !s?.working && !s?.ask;
+}, async m => (await sendNow(m)).body).catch(e => console.error('waiting messages', e.message)); }, 2500).unref();
+const POSTS = ['/api/send', '/api/stop', '/api/model', '/api/answer', '/api/chat-settings', '/api/voice', '/api/import', '/api/moved-remove', '/api/move-prepare', '/api/move-cancel', '/api/backup-code', '/api/queue', '/api/edit', '/api/fork', '/api/continue', '/api/label', '/api/upload'];
+const readRaw = (req, most) => new Promise((ok, no) => { const all = []; let n = 0; req.on('data', d => { all.push(d); if ((n += d.length) > most) { no(new Error('too big')); req.destroy(); } }); req.on('end', () => ok(Buffer.concat(all))); req.on('error', no); req.on('aborted', () => no(new Error('cut off'))); });
+const seenFrom = new Set(); // addresses paired phones connected from, shown once each: useful for the firewall rule
+const server = https.createServer({ key: fs.readFileSync(keyFile), cert, minVersion: 'TLSv1.2' }, async (req, res) => {
+  try {
+    const url = new URL(req.url, 'https://bridge');
+    res.gzip = /\bgzip\b/.test(req.headers['accept-encoding'] ?? '');
+    if (req.method === 'POST' && url.pathname === '/pair/start') {
+      const { nonce } = await readBody(req);
+      const p = usable();
+      if (!p) return send(res, 403, { error: 'closed' });
+      if (!/^[a-f0-9]{32}$/.test(nonce)) return send(res, 400, { error: 'bad' });
+      return send(res, 200, { salt: p.salt.toString('hex'), proof: proof(p, 'pc', nonce) });
+    }
+    if (req.method === 'POST' && url.pathname === '/pair/finish') {
+      const { nonce, proof: given } = await readBody(req);
+      const p = usable();
+      if (!p) return send(res, 403, { error: 'closed' });
+      if (++p.tries >= 5 && p === backup) { p.tries = 0; p.wait = Date.now() + 600000; }
+      if (!same(given, proof(p, 'phone', String(nonce)))) return send(res, 403, { error: 'code' });
+      const token = crypto.randomBytes(32).toString('hex');
+      phones.push({ hash: sha(token), added: new Date().toISOString() });
+      fs.writeFileSync(phonesFile, JSON.stringify(phones, null, 2));
+      if (p === backup) dropBackup(); else pairing = null;
+      console.log(p.made ? `${new Date().toLocaleTimeString()}  Phone paired with the backup code. That code no longer works.` : 'Phone paired.');
+      return send(res, 200, { token });
+    }
+    if (!isPaired(req)) return send(res, 401, { error: 'not paired' });
+    const from = String(req.socket.remoteAddress).replace(/^::ffff:/, '');
+    if (!seenFrom.has(from) && seenFrom.size < 200) { seenFrom.add(from); console.log(`${new Date().toLocaleTimeString()}  Your phone connected from ${from}`); }
+    if (req.method === 'POST' && POSTS.includes(url.pathname)) {
+      // Only the app's own page may send: other sites can't set this origin or content type.
+      // The app itself brings chats, not its page. It marks them with a header that a website can't add.
+      // The same goes for an answer given from a notification.
+      const byApp = !req.headers.origin && (url.pathname === '/api/import' && req.headers['x-bionic-phone'] === 'move' || url.pathname === '/api/answer' && req.headers['x-bionic-phone'] === 'answer');
+      const kind = url.pathname === '/api/upload' ? /^application\/octet-stream/ : /^application\/json/;
+      if (!byApp && req.headers.origin !== `https://${req.headers.host}` || !kind.test(req.headers['content-type'] ?? '')) return send(res, 403, { error: 'origin' });
+      if (url.pathname === '/api/upload') {
+        const u = url.searchParams.get('id'), from = Number(url.searchParams.get('at'));
+        if (!uploads.isUpload(u) || !Number.isInteger(from) || from < 0) return send(res, 400, { error: 'bad' });
+        const got = uploads.add(u, from, await readRaw(req, uploads.PIECE + 1000));
+        return got < 0 ? send(res, 413, { error: 'big' }) : send(res, 200, { got });
+      }
+      if (url.pathname === '/api/import') { // a chat from another of your computers, brought by the phone
+        const b = await readBody(req, 60e6);
+        if (!moved.check(b)) return send(res, 400, { error: 'bad' });
+        const r = moved.arrive(b, (p, s) => !!openSession(p, s, () => true), itemsOf, roomIn);
+        rooms.at = 0;
+        console.log(`${new Date().toLocaleTimeString()}  A chat arrived from ${b.from}`);
+        return send(res, 200, r);
+      }
+      const { room, scope, project, id, text, action, force, on, photos = [], files = [], queue, entry, shell, name, pin, hide, inProject, key, choice, model, level, audio, type, detail = '' } = await readBody(req, ['/api/send', '/api/voice', '/api/edit'].includes(url.pathname) ? 12e6 : 40000);
+      if (url.pathname === '/api/backup-code') {
+        if (action === 'remove') { dropBackup(); return send(res, 200, { ok: true }); }
+        if (action !== 'make') return send(res, 400, { error: 'bad' });
+        const code = makeBackup();
+        console.log(`${new Date().toLocaleTimeString()}  A new backup pairing code was made from your phone`);
+        return send(res, 200, { code, addresses: addresses() });
+      }
+      if (url.pathname === '/api/move-cancel') { if (isId(id)) summary.cancel(id); return send(res, 200, { ok: true }); }
+      if (url.pathname === '/api/move-prepare') { // the chat is too long for the other computer: shorten its older part here first
+        if (!isId(project) || !isId(id) || !Number.isInteger(room) || room < 0 || !['all', 'news'].includes(scope)) return send(res, 400, { error: 'bad' });
+        const c = leaving(project, id);
+        if (!c) return send(res, 404, { error: 'gone' });
+        if (c.working) return send(res, 409, { error: 'working' });
+        const items = scope === 'news' ? moved.newsFor(id, goingTo.get(id), c.items) : c.items, n = moved.keepLatest(items, room);
+        if (!n) return send(res, 409, { error: 'nothing' }); // only one very long message: it is cut instead
+        return send(res, 200, summary.jobView(summary.start(id, c.version, items.slice(0, n), moved.uid(items[n - 1]), room, scope)));
+      }
+      if (url.pathname === '/api/moved-remove') return isId(id) && moved.drop(id) ? send(res, 200, { ok: true }) : send(res, 404, { error: 'not found' });
+      if (url.pathname === '/api/answer') {
+        if (machine.answers === false) return send(res, 403, { error: 'answersoff' });
+        if (!isId(id) || !/^[a-f0-9]{32}$/.test(key) || !Number.isInteger(choice) || choice < 0 || choice > 9 || typeof detail !== 'string' || detail.length > 4000) return send(res, 400, { error: 'bad' });
+        try { await answer(id, key, choice, detail.trim()); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
+        console.log(`${new Date().toLocaleTimeString()}  Question answered from your phone`);
+        asked = await questions();
+        return send(res, 200, { ok: true });
+      }
+      if (url.pathname === '/api/model') {
+        if (action === 'idle' || action === 'voice') {
+          if (typeof on !== 'boolean') return send(res, 400, { error: 'bad' });
+          setSetting(action === 'idle' ? 'idleUnload' : 'geminiVoice', on);
+          return send(res, 200, { ok: true });
+        }
+        if (model != null && !Object.hasOwn(MODELS, model)) return send(res, 400, { error: 'bad' });
+        if (action !== 'load' && action !== 'unload') return send(res, 400, { error: 'bad' });
+        // Loading a different model unloads the one in use, so that needs the same care as unloading.
+        const swaps = action === 'load' && modelState().state === 'loaded' && !isLoaded(model ?? settings.model);
+        if ((action === 'unload' || swaps) && force !== true && (status().busy || chats().some(c => c.working))) return send(res, 409, { error: 'working' });
+        return change(action, model) ? send(res, 200, { ok: true }) : send(res, 409, { error: 'changing' });
+      }
+      if (url.pathname === '/api/voice') {
+        if (typeof audio !== 'string' || !/^[A-Za-z0-9+/]+=*$/.test(audio) || !['audio/ogg', 'audio/webm', 'audio/wav'].includes(type)) return send(res, 400, { error: 'bad' });
+        if (!settings.geminiVoice) return send(res, 409, { error: 'nokey' });
+        try { return send(res, 200, { text: await transcribe(audio, type) }); } catch (e) { return send(res, 409, { error: e.code ?? 'google' }); }
+      }
+      const goodModel = model == null || Object.hasOwn(MODELS, model), goodLevel = level == null || (typeof level === 'string' && /^[A-Z][a-z ]{1,14}$/.test(level));
+      if (url.pathname === '/api/chat-settings') {
+        if (!isId(project) || !isId(id) || !goodModel || !goodLevel || (!model && !level && !shell) || shell && !SHELL.includes(shell)) return send(res, 400, { error: 'bad' });
+        if (shell) try { const { shell: now, id: at } = await setShell(project, id, shell); console.log(`${new Date().toLocaleTimeString()}  Command approvals set to "${now}" from your phone`); return send(res, 200, { ok: true, shell: now, id: at }); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
+        try { return send(res, 200, { ok: true, ...await setChat(project, id, { model: MODELS[model]?.label, level }) }); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
+      }
+      if (url.pathname === '/api/label') {
+        if (!isId(id) || name != null && typeof name !== 'string' || pin != null && typeof pin !== 'boolean' || hide != null && typeof hide !== 'boolean') return send(res, 400, { error: 'bad' });
+        labels.set(id, { name, pin, hide });
+        return send(res, 200, { ok: true });
+      }
+      if (url.pathname === '/api/queue') {
+        if (!outbox.isKey(key)) return send(res, 400, { error: 'bad' });
+        if (action === 'remove') { const m = outbox.remove(key); if (m) uploads.drop(m.files); return m ? send(res, 200, { ok: true, text: m.text }) : send(res, 409, { error: 'gone' }); }
+        if (action !== 'send') return send(res, 400, { error: 'bad' });
+        if (isId(project) && isId(id) && workingNow(project, id)) { // "Send now" stops the model first
+          try { await stopChat(project, id); } catch (e) { if (e.code !== 'notrunning') return send(res, 409, { error: e.code ?? 'failed' }); }
+          const m = outbox.remove(key);
+          if (!m) return send(res, 409, { error: 'gone' });
+          const r = await sendNow(m);
+          if (r.body.error) { outbox.add(m); outbox.hold(id, r.body.error); }
+          return send(res, r.code, r.body);
+        }
+        const m = outbox.remove(key);
+        if (!m) return send(res, 409, { error: 'gone' });
+        const r = await sendNow(m);
+        if (r.body.error) { outbox.add(m); outbox.hold(m.id, r.body.error); }
+        return send(res, r.code, r.body);
+      }
+      if (url.pathname === '/api/fork' || url.pathname === '/api/continue') {
+        if (!isId(project) || !isId(id) || url.pathname === '/api/fork' && !isId(entry)) return send(res, 400, { error: 'bad' });
+        const r = await outbox.once(key, async () => {
+          try {
+            if (url.pathname === '/api/fork') { const made = await fork(project, id, entry); let home = null; for (let i = 0; i < 20 && !(home = homeOf(made)); i++) await new Promise(r => setTimeout(r, 150)); return { code: 200, body: { ok: true, id: made, project: home?.id ?? project } }; }
+            await look();
+            if (!modelState().canAnswer) return { code: 409, body: { error: 'unloaded' } };
+            await carryOn(project, id);
+            return { code: 200, body: { ok: true } };
+          } catch (e) { return { code: 409, body: { error: e.code ?? 'failed' } }; }
+        });
+        return send(res, r.code, r.body);
+      }
+      if (url.pathname === '/api/stop') {
+        if (!isId(project) || !isId(id)) return send(res, 400, { error: 'bad' });
+        outbox.hold(id, 'stopped'); // you stopped it, so nothing may start by itself
+        try { await stopChat(project, id); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
+        console.log(`${new Date().toLocaleTimeString()}  Stopped from your phone`);
+        return send(res, 200, { ok: true });
+      }
+      if (!isId(project) || !isId(id) || typeof text !== 'string' || text.length > 24000 || !Array.isArray(photos) || photos.length > 4 || photos.some(p => typeof p !== 'string' || !/^\/9j\/[A-Za-z0-9+/]+=*$/.test(p)) || !Array.isArray(files) || files.length > 10 || !files.every(f => f && uploads.isUpload(f.id) && Number.isInteger(f.size) && typeof f.name === 'string' && f.name.length <= 300) || !(text.trim() || photos.length || files.length) || !goodModel || !goodLevel || inProject != null && !isId(inProject) || entry != null && !isId(entry)) return send(res, 400, { error: 'bad' });
+      const message = { key: outbox.isKey(key) ? key : crypto.randomUUID(), project, id, text, photos, files: files.map(({ id, name, size, type }) => ({ id, name, size, type })), model, level, shell: SHELL.includes(shell) ? shell : undefined, inProject };
+      if (url.pathname === '/api/edit') { // takes the chat back to that message first, then sends the new one
+        if (id === 'new' || project === 'moved' || !entry) return send(res, 400, { error: 'bad' });
+        const r = await outbox.once(message.key, async () => {
+          await look();
+          if (!modelState().canAnswer) return { code: 409, body: { error: 'unloaded' } }; // checked first, so nothing is removed for a message that can't be sent
+          if (!files.every(uploads.complete)) return { code: 409, body: { error: 'nofile' } };
+          try { await rollBack(project, id, entry); } catch (e) { return { code: 409, body: { error: e.code ?? 'failed' } }; }
+          outbox.hold(id, 'stopped');
+          const r = await sendNow(message);
+          return r.body.error ? { code: 409, body: { ...r.body, rolled: true } } : r;
+        });
+        return send(res, r.code, r.body);
+      }
+      if (queue === true && id !== 'new' && project !== 'moved' && (workingNow(project, id) || (await liveChat(id))?.working || outbox.waitingIn(id).length)) {
+        const r = await outbox.once(message.key, async () => !files.every(uploads.complete) ? { code: 409, body: { error: 'nofile' } } : outbox.add(message) ? { code: 200, body: { ok: true, queued: true, id, project } } : { code: 409, body: { error: 'full' } });
+        return send(res, r.code, r.body);
+      }
+      const r = await outbox.once(message.key, () => sendNow(message));
+      return send(res, r.code, r.body);
+    }
+    if (req.method !== 'GET' && !(req.method === 'HEAD' && url.pathname.startsWith('/api/file'))) return send(res, 405, { error: 'read only' });
+    if (['/', '/app.js', '/text.js', '/speed.js', '/net.js'].includes(url.pathname)) { // kept by the phone, and only sent again after an update
+      const body = fs.readFileSync(url.pathname === '/' ? page : path.join(here, 'ui', url.pathname.slice(1))), tag = '"' + crypto.createHash('sha1').update(body).digest('hex').slice(0, 20) + '"';
+      res.setHeader('etag', tag); res.setHeader('vary', 'accept-encoding');
+      if (req.headers['if-none-match'] === tag) { res.writeHead(304, { ...headers, 'cache-control': 'private, no-cache' }); return res.end(); }
+      res.keep = 'private, no-cache';
+      return send(res, 200, body, url.pathname === '/' ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8');
+    }
+    if (url.pathname === '/api/ping') return send(res, 200, { name: machine.name, host: os.hostname(), addresses: addresses() });
+    if (url.pathname === '/api/move-check') {
+      const [p, s, to] = ['project', 'id', 'to'].map(k => url.searchParams.get(k));
+      if (!isId(p) || !isId(s) || typeof to !== 'string' || to.length > 30) return send(res, 400, { error: 'bad' });
+      const c = leaving(p, s);
+      if (!c) return send(res, 404, { error: 'gone' });
+      goingTo.set(s, to);
+      const files = madeFiles(p, s) ?? [], news = moved.newsFor(s, to, c.items);
+      return send(res, 200, { thread: moved.threadOf(s) ?? null, all: moved.sizeOf(c.items), news: moved.sizeOf(news), photos: c.items.filter(i => i.who === 'you' && /^\(\d+ photos?, not copied\)/.test(i.text)).length, big: files.filter(f => f.size > moved.FILE_MOST).map(f => f.name), files: files.length, job: summary.jobView(summary.jobOf(s, c.version)) });
+    }
+    if (url.pathname === '/api/export') {
+      const p = url.searchParams.get('project'), s = url.searchParams.get('id');
+      if (!isId(p) || !isId(s)) return send(res, 400, { error: 'bad' });
+      if (moved.waitingFor(s)) return send(res, 409, { error: 'waiting' });
+      const c = chats().find(c => c.id === s), out = leaving(p, s);
+      if (!out) return send(res, 404, { error: 'gone' });
+      const now = await liveChat(s); // a long task can go quiet for a while, but Bionic's window still shows it
+      if (out.working || c?.ask || now?.working || now?.ask) return send(res, 409, { error: 'working' });
+      return send(res, 200, moved.pack({ name: machine.name, project: p, id: s, title: c?.title ?? 'Chat', items: out.items, files: madeFiles(p, s) ?? [], to: goingTo.get(s), summary: summary.jobOf(s, out.version)?.summary }));
+    }
+    if (url.pathname === '/api/status') { await catchUp(logDirs); return send(res, 200, status()); }
+    if (url.pathname === '/api/speed') {
+      const range = url.searchParams.get('range');
+      if (!RANGES.includes(range)) return send(res, 400, { error: 'bad' });
+      await catchUp(logDirs);
+      return send(res, 200, speed(range));
+    }
+    if (url.pathname === '/api/models') return send(res, 200, await modelList());
+    if (url.pathname === '/api/upload') { const u = url.searchParams.get('id'); return uploads.isUpload(u) ? send(res, 200, { got: uploads.has(u) }) : send(res, 400, { error: 'bad' }); }
+    if (url.pathname === '/api/sent') return send(res, 200, { sent: outbox.known(url.searchParams.get('key')) });
+    if (url.pathname === '/api/projects') return send(res, 200, projects().filter(p => p.name !== 'No Project' && p.name !== 'Workspace').map(p => ({ id: p.id, name: p.name })));
+    if (url.pathname === '/api/chats') {
+      const n = Number(url.searchParams.get('n')), list = chats(n >= 30 && n <= 300 ? n : 30), tag = mark(list), since = url.searchParams.get('since');
+      return send(res, 200, since == null ? list : since === tag ? { same: true } : { tag, list });
+    }
+    if (url.pathname === '/api/chat') {
+      const p = url.searchParams.get('project'), s = url.searchParams.get('id');
+      const c = isId(p) && isId(s) ? chat(p, s, url.searchParams.get('since')) : null, part = url.searchParams.get('start');
+      return c ? send(res, 200, c.items ? part == null ? { ...c, items: c.items.slice(-400) } : onlyNew(s, url.searchParams.get('since'), Number(part), c) : c) : send(res, 404, { error: 'not found' });
+    }
+    if (url.pathname === '/api/live') {
+      const p = url.searchParams.get('project'), s = url.searchParams.get('id');
+      return isId(p) && isId(s) ? follow(req, res, p, s) : send(res, 400, { error: 'bad' });
+    }
+    if (url.pathname === '/api/watch') { // for notifications while the app is closed
+      const q = await questions(), all = chats();
+      const name = id => all.find(c => c.id === id)?.title ?? 'a chat', brief = c => ({ project: c.project, id: c.id, title: c.title });
+      return send(res, 200, { working: all.filter(c => c.working && !q.some(x => x.id === c.id)).map(brief), recent: all.slice(0, 12).map(c => ({ ...brief(c), working: c.working, preview: c.preview })),
+        asks: q.map(x => ({ ...brief(all.find(c => c.id === x.id) ?? { id: x.id, title: name(x.id) }), key: x.ask.key, text: x.ask.text.slice(0, 1500), folder: x.ask.folder, cut: x.ask.text.length > 1500, choices: machine.answers === false ? [] : x.ask.choices })) });
+    }
+    if (url.pathname === '/api/search') {
+      const q = (url.searchParams.get('q') ?? '').trim();
+      return q.length < 2 || q.length > 100 ? send(res, 200, []) : send(res, 200, search(q));
+    }
+    if (['/api/file', '/api/file-info', '/api/files', '/api/files-zip', '/api/folder'].includes(url.pathname)) {
+      const [p, s, asked, entry] = ['project', 'id', 'path', 'entry'].map(k => url.searchParams.get(k));
+      if (!isId(p) || !isId(s) || (entry && !isId(entry))) return send(res, 400, { error: 'bad' });
+      if (url.pathname === '/api/folder') {
+        const root = openSession(p, s, () => true) ? folderOf(p) : null, l = root && listFolder(root, asked ?? '');
+        return l ? send(res, 200, l) : send(res, 404, { error: 'not found' });
+      }
+      if (url.pathname.startsWith('/api/files')) {
+        const all = madeFiles(p, s, entry);
+        if (!all?.length) return send(res, 404, { error: 'not found' });
+        if (url.pathname === '/api/files') return send(res, 200, all.map(f => ({ path: f.rel, name: f.name, size: f.size })));
+        if (all.reduce((n, f) => n + f.size, 0) > 200e6) return send(res, 413, { error: 'big' });
+        const z = zip(all);
+        return sendFile(res, 'files.zip', 'application/zip', z, z.length);
+      }
+      const f = chatFile(p, s, asked);
+      if (!f) return send(res, 404, { error: 'not found' });
+      if (url.pathname === '/api/file-info') return send(res, 200, { path: f.rel, name: f.name, size: f.size, type: typeOf(f.full) });
+      if (url.searchParams.get('page') === '1' && typeOf(f.full) === 'text/html') { const b = Buffer.from(onePage(f.root, f)); return sendFile(res, f.name, 'text/html; charset=utf-8', b, b.length); }
+      // A download that was cut off goes on where it stopped, as long as the file is still the same.
+      const tag = '"' + crypto.createHash('sha1').update(`${f.full}|${f.size}|${fs.statSync(f.full).mtimeMs}`).digest('hex').slice(0, 20) + '"', range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
+      const about = { etag: tag, 'accept-ranges': 'bytes' }, from = range ? +range[1] : 0, to = range?.[2] ? Math.min(+range[2], f.size - 1) : f.size - 1;
+      if (range && from <= to && (!req.headers['if-range'] || req.headers['if-range'] === tag)) return sendFile(res, f.name, typeOf(f.full), fs.createReadStream(f.full, { start: from, end: to }), to - from + 1, { ...about, 'content-range': `bytes ${from}-${to}/${f.size}` }, 206);
+      return sendFile(res, f.name, typeOf(f.full), f.size ? fs.createReadStream(f.full) : Buffer.alloc(0), f.size, about);
+    }
+    if (url.pathname === '/api/photo' || url.pathname === '/api/diff') {
+      const [p, s, e] = ['project', 'id', 'entry'].map(k => url.searchParams.get(k)), n = Number(url.searchParams.get('n'));
+      if (![p, s, e].every(isId) || !Number.isInteger(n) || n < 0) return send(res, 400, { error: 'bad' });
+      if (url.pathname === '/api/diff') { const d = changes(p, s, e, n); return d ? send(res, 200, d) : send(res, 404, { error: 'not found' }); }
+      const entry = oneEntry(p, s, e), file = entry && photoPaths(entry)[n];
+      return file && fs.existsSync(file) ? (res.keep = 'private, max-age=31536000, immutable', send(res, 200, fs.readFileSync(file), PICTURES[path.extname(file).toLowerCase()])) : send(res, 404, { error: 'not found' });
+    }
+    if (url.pathname === '/api/step') {
+      const [p, s, c, e] = ['project', 'id', 'call', 'entry'].map(k => url.searchParams.get(k));
+      if (e) { const part = Number(url.searchParams.get('part')), t = [p, s, e].every(isId) && Number.isInteger(part) && part >= 0 ? thought(p, s, e, part) : null; return t ? send(res, 200, t) : send(res, 404, { error: 'not found' }); }
+      const d = [p, s, c].every(isId) ? step(p, s, c) : null;
+      return d ? send(res, 200, d) : send(res, 404, { error: 'not found' });
+    }
+    send(res, 404, { error: 'not found' });
+  } catch (e) {
+    console.error(new Date().toISOString(), req.method, String(req.url).split('?')[0], e.message);
+    if (!res.headersSent) send(res, 500, { error: 'error' });
+  }
+});
+server.keepAliveTimeout = 75000; // a new secure connection takes several round trips on a slow network
+server.requestTimeout = 0; server.headersTimeout = 60000; // a large upload over a slow connection may take long
+uploads.sweep(outbox.filesInUse()); setInterval(() => uploads.sweep(outbox.filesInUse()), 3600000).unref();
+server.on('error', e => { console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is in use. The bridge may already be running.` : e.message); process.exit(e.code === 'EADDRINUSE' ? 2 : 1); });
+// A click in the window selects text, and Windows then freezes the whole bridge until the selection is gone. This turns that off for this window only.
+function clicksDontPause() {
+  const code = `$t = Add-Type -PassThru -Name C -Namespace BP -MemberDefinition '[DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr p, uint c, uint f, IntPtr t); [DllImport("kernel32.dll")] public static extern bool GetConsoleMode(IntPtr h, out uint m); [DllImport("kernel32.dll")] public static extern bool SetConsoleMode(IntPtr h, uint m);'
+$h = $t::CreateFileW('CONIN$', 3221225472, 3, [IntPtr]::Zero, 3, 0, [IntPtr]::Zero); $m = [uint32]0
+if ($t::GetConsoleMode($h, [ref]$m)) { [void]$t::SetConsoleMode($h, ($m -band (-bnot 64)) -bor 128) }`;
+  // no windowsHide here: a hidden program gets a console of its own, and this has to reach ours
+  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(code, 'utf16le').toString('base64')], { timeout: 30000 }, () => {});
+}
+server.listen(PORT, LAN ? '0.0.0.0' : '127.0.0.1', () => {
+  console.log(LAN ? 'Bionic Phone bridge is running.' : 'Bionic Phone bridge is running for this PC only (test mode).');
+  if (LAN) for (const [name, list] of Object.entries(os.networkInterfaces())) for (const a of list)
+    if (a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.')) console.log(`  Address: ${a.address}   (${name})`);
+  if (!phones.length || process.argv.includes('--pair')) showCode(); else console.log(`  ${phones.length} phone(s) paired.`);
+  if (process.stdin.isTTY) {
+    clicksDontPause();
+    console.log('  Press Enter in this window for a new pairing code.');
+    process.stdin.on('data', showCode);
+  }
+});

@@ -1,0 +1,8 @@
+<resources>
+  <color name="bg">#F4F6F5</color><color name="ink">#14211D</color><color name="soft">#5B6A65</color><color name="accent">#0D5C4A</color><color name="onAccent">#FFFFFF</color><color name="iconBg">#0D3B30</color><bool name="light">true</bool>
+  <string name="new_chat">New chat</string>
+  <style name="App" parent="android:Theme.DeviceDefault.DayNight">
+    <item name="android:windowNoTitle">true</item><item name="android:windowActionBar">false</item>
+    <item name="android:windowBackground">@color/bg</item><item name="android:colorAccent">@color/accent</item><item name="android:windowLightStatusBar">@bool/light</item>
+  </style>
+</resources>
