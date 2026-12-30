@@ -11,3 +11,5 @@ app/build/
 *.apk
 startup.log*
 *.idsig
+build/
+*.exe
