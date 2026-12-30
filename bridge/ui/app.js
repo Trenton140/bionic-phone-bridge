@@ -633,26 +633,8 @@ function filesView(c, m) {
 }
 const iconButton = (name, label, go) => { const b = el('button', 'icon'); b.setAttribute('aria-label', label); b.append(icon(name)); b.onclick = go; return b; };
 let speaking = false;
-// Muting gates starting a recording or dictation. There is no always-listening mic,
-// so this keeps your voice (and the phone's own read-aloud) out of a take while the
-// model talks back, instead of interrupting it. It stays on until you unmute, even
-// after reading aloud ends; a reload turns it off again.
-let muted = false;
-function drawMute() {
-  const b = $('mute');
-  if (!phone) { b.hidden = true; return; }
-  const show = speaking || muted, k = show + '.' + muted;
-  if (b.dataset.k === k) return;
-  b.dataset.k = k; b.hidden = !show;
-  b.classList.toggle('muted', muted);
-  b.setAttribute('aria-checked', String(muted));
-  b.setAttribute('aria-label', muted ? 'Unmute microphone' : 'Mute microphone');
-  b.replaceChildren(icon(muted ? 'micOff' : 'mic'));
-  $('mic').classList.toggle('muted', muted);
-}
-function toggleMute() { muted = !muted; buzz('tap'); phone?.setMicMuted?.(muted); drawMute(); }
 const plain = t => t.replace(/```[\s\S]*?(```|$)/g, ' Code block. ').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[#*`|>_]/g, '');
-function speak(t) { if (speaking) { hush(); speaking = false; } else { sayAll(plain(t)); speaking = true; } views.clear(); draw(); drawMute(); }
+function speak(t) { if (speaking) { hush(); speaking = false; } else { sayAll(plain(t)); speaking = true; } views.clear(); draw(); }
 function messageSheet(m) {
   buzz('long');
   const list = [action('copy', 'Copy', () => copy(m.text)), action('select', 'Select text', () => openSheet(() => fillSheet('Select text', el('div', 'free', m.text))))];
@@ -1009,11 +991,8 @@ async function addPhotos(files) {
 $('file').onchange = () => { addPhotos($('file').files); $('file').value = ''; };
 $('addPhoto').onclick = attachSheet;
 $('stopEdit').onclick = () => { editing = null; setText(''); };
-$('mic').onclick = () => {
-  if (muted) { buzz('error'); return toast("You're muted. Tap Unmute to use the microphone."); }
-  buzz('tap'); if (phone.record && status?.voice?.key && status.voice.on) phone.record(); else phone.dictate();
-};
-$('mute').onclick = toggleMute;
+$('mic').onclick = () => { buzz('tap'); if (speaking) { hush(); speaking = false; views.clear(); draw(); } // or it would write down its own voice
+  if (phone.record && status?.voice?.key && status.voice.on) phone.record(); else phone.dictate(); };
 
 function clearPending() { pending = null; pendingNode = null; store.set('outgoing', null); drawSend(); }
 function drawPending() {
@@ -1135,7 +1114,6 @@ function show(c) {
   slide(c ? 'fwd' : 'back', () => {
     if (open !== c) return; // moved on again already
     if (speaking) { hush(); speaking = false; }
-    drawMute(); // muted stays on across chats; only a reload clears it
     if (recording) { phone.stopRecording(false); recording = null; drawRec(); }
     readPcs(); views.clear(); draft = ''; draftDone = false; askNode = null; askKey = ''; pendingNode = null; doing = ''; working = !!c?.working; since = 0; follow = true; pcKey = '';
     if (pending && pending.chat.id !== c?.id) pending = null;
@@ -1182,7 +1160,7 @@ $('menu').onclick = () => openSheet(() => {
 window.fromPhone = (kind, data) => {
   if (speedOpen && ['open', 'new', 'text', 'photo'].includes(kind)) { showSpeed(false, true); history.replaceState(open ? { chat: open } : null, ''); }
   if (kind === 'said' && open) { setText((text.value ? text.value.trimEnd() + ' ' : '') + data); text.focus(); }
-  if (kind === 'spoken' && speaking) { speaking = false; views.clear(); draw(); drawMute(); }
+  if (kind === 'spoken' && speaking) { speaking = false; views.clear(); draw(); }
   if (kind === 'toast') toast(data);
   if (fromPhone2(kind, data)) return;
   if (kind === 'watch') heardFrom(data);
@@ -1247,13 +1225,12 @@ function openSpeed() { history.pushState({ ...history.state, over: undefined, sp
 $('speedBack').onclick = () => history.back();
 document.addEventListener('visibilitychange', () => { listen(); tick(); });
 
-for (const [id, name] of Object.entries({ info: 'tune', back: 'back', menu: 'more', speedBack: 'back', jump: 'down', addPhoto: canAttach() ? 'plus' : 'photo', mic: 'mic', mute: 'mic', stopEdit: 'x', talk: 'wave', talkEnd: 'x', talkVoice: 'sound' })) $(id).append(icon(name));
+for (const [id, name] of Object.entries({ info: 'tune', back: 'back', menu: 'more', speedBack: 'back', jump: 'down', addPhoto: canAttach() ? 'plus' : 'photo', mic: 'mic', stopEdit: 'x', talk: 'wave', talkEnd: 'x', talkVoice: 'sound' })) $(id).append(icon(name));
 $('new').append(icon('plus'), 'New chat');
 if (canAttach()) $('addPhoto').setAttribute('aria-label', 'Add photos or files');
 $('addPhoto').hidden = !phone && /Android/.test(navigator.userAgent); // the first version of the Android app can't pick photos
 $('mic').hidden = !phone?.dictate; $('talk').hidden = !phone?.listen;
-$('talk').onclick = startTalk; $('talkEnd').onclick = () => history.back(); $('orb').onclick = tapTalk; $('talkVoice').onclick = () => { if (talking && talking.state !== 'paused') { talking.turn = null; talking.stop?.(); phone.stopListening(); hush(); talking.state = 'paused'; drawTalk(); } voiceSheet(); };
-drawMute();
+$('talk').onclick = startTalk; $('talkEnd').onclick = () => history.back(); $('orb').onclick = tapTalk; $('talkMute').onclick = muteTalk; $('talkVoice').onclick = () => { if (talking && talking.state !== 'paused') { talking.turn = null; talking.stop?.(); phone.stopListening(); hush(); talking.state = 'paused'; drawTalk(); } voiceSheet(); };
 drawList(); drawPc(); drawState(); drawPcPick();
 if (history.state?.speed) showSpeed(true, true); // after a reload
 if (history.state?.chat) show(history.state.chat);

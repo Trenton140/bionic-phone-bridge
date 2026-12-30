@@ -41,7 +41,6 @@ public class MainActivity extends Activity {
     private static int downloads;
     private android.media.MediaRecorder recorder;
     private java.io.File recorded;
-    private volatile boolean micMuted; // the page's mute switch, mirrored here so a stale tap can't start a take
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -203,9 +202,7 @@ public class MainActivity extends Activity {
             try { for (int k = 0; k < n.length; k++) o.put(n[k], String.format(java.util.Locale.ROOT, "#%06x", getColor(c[k]) & 0xffffff)); } catch (org.json.JSONException ignored) { }
             return o.toString();
         }
-        @JavascriptInterface public void ready() { micMuted = false; runOnUiThread(() -> { pageReady = true; if (waitingKind != null) { String k = waitingKind; waitingKind = null; tell(k, waitingData); } }); }
-        /** The page's mute switch. While on, voice input is refused here too, not only in the page. */
-        @JavascriptInterface public void setMicMuted(boolean muted) { runOnUiThread(() -> micMuted = muted); }
+        @JavascriptInterface public void ready() { runOnUiThread(() -> { pageReady = true; if (waitingKind != null) { String k = waitingKind; waitingKind = null; tell(k, waitingData); } }); }
         @JavascriptInterface public void canGoBack(boolean yes) { runOnUiThread(() -> { pageBack = yes; hookBack(); }); }
         @JavascriptInterface public void busy(String json) { if (mine != null) WatchService.busy(mine.id, json); }
         @JavascriptInterface public void haptic(String kind) {
@@ -234,13 +231,11 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public void openFile(String uri, String type) { runOnUiThread(() -> view(uri, type, Intent.ACTION_VIEW)); }
         @JavascriptInterface public void shareFile(String uri, String type) { runOnUiThread(() -> view(uri, type, Intent.ACTION_SEND)); }
-        @JavascriptInterface public void record() { runOnUiThread(() -> { if (micMuted) return; if (checkSelfPermission("android.permission.RECORD_AUDIO") == android.content.pm.PackageManager.PERMISSION_GRANTED) startRecording(); else requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, MICROPHONE); }); }
+        @JavascriptInterface public void record() { runOnUiThread(() -> { if (checkSelfPermission("android.permission.RECORD_AUDIO") == android.content.pm.PackageManager.PERMISSION_GRANTED) startRecording(); else requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, MICROPHONE); }); }
         @JavascriptInterface public void stopRecording(boolean keep) { runOnUiThread(() -> endRecording(keep, null)); }
         @JavascriptInterface public int level() { android.media.MediaRecorder r = recorder; try { return r == null ? 0 : r.getMaxAmplitude(); } catch (RuntimeException e) { return 0; } }
         @JavascriptInterface public void dictate() {
             runOnUiThread(() -> {
-                if (micMuted) return;
-                if (voice != null) voice.hush(); // as with record(): don't let read-aloud bleed into the recogniser
                 try { startActivityForResult(new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM), SPEECH); }
                 catch (ActivityNotFoundException e) { tell("toast", "\"This phone has no voice typing. Use your keyboard's microphone.\""); }
             });
@@ -289,7 +284,7 @@ public class MainActivity extends Activity {
         if (code == CONVERSE) { if (yes) voice.converse(true, null); else tell("notHeard", "\"Allow the microphone in Android's settings, then tap to try again.\""); }
         if (code == LISTEN) { if (yes) voice.listen(); else tell("notHeard", "\"Allow the microphone in Android's settings, then tap to try again.\""); }
         if (code != MICROPHONE) return;
-        if (yes) { if (!micMuted) startRecording(); } // muted meanwhile: leave it off, quietly
+        if (yes) startRecording();
         else tell("norecording", "\"Allow the microphone in Android's settings to speak your messages\"");
     }
     private void startRecording() {
@@ -664,8 +659,7 @@ public class MainActivity extends Activity {
     }
     private void showNote(String title, String words) { LinearLayout col = column(); col.addView(text(title, 26, R.color.ink, true)); col.addView(text(words, 16, R.color.soft, false)); show(col, null); }
 
-    private void closeWeb() { pageReady = pageBack = false; if (voice != null) voice.hush(); // the page that asked to read aloud is going away
-        if (web != null) { root.removeView(web); web.destroy(); web = null; } hookBack(); }
+    private void closeWeb() { pageReady = pageBack = false; if (voice != null) { voice.converse(false, null); voice.hush(); } if (web != null) { root.removeView(web); web.destroy(); web = null; } hookBack(); }
     @Override protected void onStop() {
         // Keep an eye on a running task only while you're away from the app, and only if there is one.
         if (!WatchService.WORK.isEmpty() && prefs.getBoolean("notify", false) && mayNotify() && !isChangingConfigurations())
