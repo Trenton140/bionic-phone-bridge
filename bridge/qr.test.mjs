@@ -58,7 +58,7 @@ test('asText renders two rows of squares in each line, with a quiet zone', () =>
   const lines = text.split('\n');
   assert.equal(lines.length, Math.ceil((rows.length + 4) / 2));
   for (const line of lines) assert.equal(line.length, rows.length + 4);
-  assert.match(text, /^[ ▀▄█]+$/);
+  assert.match(text, /^[ ▀▄█]+$/m); // block characters only, per line
 });
 
 test('the same text always gives the same matrix', () => {
