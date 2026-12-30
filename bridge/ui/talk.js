@@ -116,7 +116,16 @@ function muteTalk() {
   const t = talking; if (!t || t.state === 'paused') return;
   buzz('tap'); t.micOff = !t.micOff;
   if (t.micOff) { phone.converse?.(false); phone.stopListening(); glow.you = 0; $('orb').style.setProperty('--loud', 0); if (t.state === 'listening') t.words = ''; }
-  earsOpen(t); drawTalk();
+  earsOpen(t); drawTalk(); if (t.micOff && t.state === 'speaking') goesOn(t);
+}
+/** Muting never stops the answer. Version 4.3 of the app and older could stay silent when it had just heard something: then the rest is read again, from the sentence it was in. */
+function goesOn(t) {
+  const turn = t.turn, at = t.at, heard = t.partAt ? (performance.now() - t.partAt) / 1000 * 13 : 0; glow.zeros = 0;
+  setTimeout(() => {
+    if (talking !== t || t.turn !== turn || t.at !== at || at < 0 || !t.micOff || glow.zeros < 5 || performance.now() - glow.heard < 900) return; // it is on hold, not just between two sentences
+    const l = t.parts.slice(at), done = /^[\s\S]*[.!?…。！？]\s/.exec(l[0].slice(0, heard))?.[0].length ?? 0; hush(); t.queue = l.length; t.partAt = 0;
+    l.forEach((p, i) => sayPart(`t${at + i + 1}`, i ? p : p.slice(done)));
+  }, 1100);
 }
 /** Ends the answer that is going on. Only what you really heard of it stays in the conversation. */
 function cutOff(t) {
@@ -210,7 +219,7 @@ function fromPhone2(kind, data) {
   if (kind === 'gemini') { const a = asking2.get(data.id); if (a) data.add ? a.add(data.add) : data.error ? a.fail(data.error) : a.end(); return true; }
   if (kind === 'key') { if (sheet.open && sheetDraw === drawVoice) drawVoice(); drawSend(); return true; }
   if (kind === 'loud') { if (t && !t.micOff) { $('orb').style.setProperty('--loud', data); glow.you = Number(data); } return true; }
-  if (kind === 'voice') { glow.it = Number(data); glow.told = performance.now(); return true; }
+  if (kind === 'voice') { glow.it = Number(data); if (glow.it) { glow.heard = performance.now(); glow.zeros = 0; } else glow.zeros++; glow.told = performance.now(); return true; }
   if (kind === 'speech') { if (t && data) { clearTimeout(t.idle); t.began = performance.now(); } else if (t?.state === 'listening') earsOpen(t); return true; }
   if (kind === 'hearing') { if (t && !t.muted && !t.micOff && (t.state === 'listening' || t.state === 'problem')) { t.state = 'listening'; t.words = data; drawTalk(); } return true; }
   if (kind === 'interrupted') { if (t?.turn) { cutOff(t); hear(); } return true; }
@@ -224,7 +233,7 @@ function fromPhone2(kind, data) {
   if (kind === 'notHeard') { if (t && !t.muted && !t.micOff) { if (data === 'quiet') { if (t.state === 'listening') quiet(); } else if (!t.turn) { t.state = 'problem'; t.why = data; drawTalk(); } } return true; }
   if (kind === 'back') { if (t && !t.muted && !t.single) { if (t.state === 'listening') hear(); else earsOpen(t); } return true; }
   if (kind === 'saying') { if (nextParts.length && /^part/.test(data)) sayPart(...nextParts.shift()); // the next one is made while this one is heard
-    if (t?.turn && /^t\d/.test(data)) t.at = Number(data.slice(1)) - 1; return true; }
+    if (t?.turn && /^t\d/.test(data)) { t.at = Number(data.slice(1)) - 1; t.partAt = performance.now(); if (t.micOff) goesOn(t); } return true; }
   if (kind === 'said') {
     if (!t) { if (data === 'all' && speaking) { speaking = false; views.clear(); draw(); } return true; }
     if (/^t\d/.test(data) && t.turn) { t.queue--; if (t.done) { if (t.queue <= 0) finished(t); } else { t.pump(false); if (t.queue <= 0) { t.state = 'thinking'; drawTalk(); } } }
@@ -247,7 +256,8 @@ function quiet() { const t = talking; if (!t) return; if (!t.single) return; if 
 // ---- the moving picture of a conversation ----
 // You are a band of light: your voice starts in the middle and travels outwards. The model is a ball of liquid light that its own voice pushes from inside. One turns into the other.
 const glow = {
-  you: 0, it: 0, told: 0, on: false, gl: null,
+  you: 0, it: 0, told: 0, heard: 0, zeros: 0, // heard: when it last made a sound, zeros: how often it was silent since
+  on: false, gl: null,
   start() {
     if (this.on) return;
     if (this.gl === null) try { this.gl = this.make($('glow')); } catch { this.gl = false; } // without it, the plain circle stays

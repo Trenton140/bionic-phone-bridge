@@ -38,7 +38,9 @@ final class Ears {
 
     void start(InputStream instead) { if (on) return; on = true; thread = new Thread(() -> run(instead), "ears"); thread.start(); }
     void stop() {
-        on = false; Said s = now; now = null; if (s != null) { boolean waits = s.over && !s.cut && !s.done; s.done = true; s.sound.add(END); shut(s); if (waits) mouth.resume(); } // it had stopped to hear you out
+        synchronized (this) { on = false; } // from here on, the thread can't hold the voice anymore
+        Said s = now; now = null; if (s != null) { s.done = true; s.sound.add(END); shut(s); }
+        mouth.resume(); // it may have stopped to hear you out
         a.runOnUiThread(() -> { if (rec != null) { rec.cancel(); rec.destroy(); rec = null; } });
     }
     boolean open() { return on; }
@@ -78,7 +80,7 @@ final class Ears {
                     if (yes >= (own > 0 ? 9 : 6)) {
                         s = new Said(own > 0 || mouth.busy()); for (short[] b : before) s.add(b);
                         before.clear(); votes.clear(); quiet = 0; length = 0; now = s;
-                        if (s.over) mouth.pause(); // like a person who stops when someone starts to speak
+                        synchronized (this) { if (!on) break; if (s.over) mouth.pause(); } // like a person who stops when someone starts to speak
                         Said mine = s; a.runOnUiThread(() -> recognize(mine)); page.tell("speech", "true");
                     }
                 } else {

@@ -1,5 +1,11 @@
 # What changed
 
+## 4.5
+
+**Better**
+- Muting never stops the answer anymore. Before, it could fall silent when you muted just after the phone had heard something.
+- With an older app and this version on your PC, the answer goes on after a second, from the sentence it was in.
+
 ## 4.4
 
 **New**

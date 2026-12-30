@@ -49,8 +49,8 @@ final class VoiceBox {
         public boolean busy() { return waiting > 0; }
         public long left() { AudioTrack t = track; int w = whole; if (waiting > 1 || t == null || w == 0) return Long.MAX_VALUE; try { return Math.max(0, w - t.getPlaybackHeadPosition()) * 1000L / t.getSampleRate(); } catch (IllegalStateException e) { return 0; } }
         public double loud() { AudioTrack t = track; if (t == null) return 0; int at; try { at = t.getPlaybackHeadPosition(); } catch (IllegalStateException e) { return 0; } double most = 1; synchronized (levels) { for (int[] l : levels) if (l[0] > at - t.getSampleRate() * 9 / 20 && l[0] < at + t.getSampleRate() / 10) most = Math.max(most, l[1]); } return most; }
-        public void pause() { held = true; AudioTrack t = track; if (t != null) try { t.pause(); } catch (IllegalStateException ignored) { } }
-        public void resume() { AudioTrack t = track; if (held && t != null) try { t.play(); } catch (IllegalStateException ignored) { } held = false; }
+        public void pause() { synchronized (levels) { held = true; AudioTrack t = track; if (t != null) try { t.pause(); } catch (IllegalStateException ignored) { } } }
+        public void resume() { synchronized (levels) { boolean was = held; held = false; AudioTrack t = track; if (was && t != null) try { t.play(); } catch (IllegalStateException ignored) { } } }
         public void hush() { VoiceBox.this.hush(); }
         public String words() { return reading; }
     };
@@ -126,7 +126,7 @@ final class VoiceBox {
                     synchronized (levels) { levels.clear(); } whole = 0;
                     reading = p.text;
                     t = track = new AudioTrack.Builder().setAudioAttributes(kind()).setAudioFormat(new AudioFormat.Builder().setSampleRate(p.rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()).setBufferSizeInBytes(Math.max(min, p.rate / 2)).build();
-                    if (!held) t.play();
+                    synchronized (levels) { if (!held) t.play(); }
                     page.tell("saying", JSONObject.quote(p.id)); AudioTrack shown = t; a.runOnUiThread(() -> show(shown));
                 }
                 for (int at = 0; at + 1 < b.length; at += 960) { double sum = 0; int n = Math.min(480, (b.length - at) / 2); for (int k = 0; k < n; k++) { int v = (short) (b[at + 2 * k] & 255 | b[at + 2 * k + 1] << 8); sum += (double) v * v; } synchronized (levels) { levels.add(new int[]{(written + at) / 2, (int) Math.sqrt(sum / Math.max(1, n))}); if (levels.size() > 400) levels.poll(); } }
