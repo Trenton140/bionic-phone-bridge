@@ -7,7 +7,7 @@ import org.json.*;
 
 /** Finds computers with the bridge on this network, and wakes one that sleeps. */
 final class Find {
-    static final class Seen { String host, name, id; }
+    static final class Seen { String host, name, id; int port = 8788; }
     interface Each { void found(Seen s); }
 
     /** Every address that reaches all devices on the networks this phone is in. */
@@ -35,7 +35,7 @@ final class Find {
                     DatagramPacket p = new DatagramPacket(buf, buf.length); s.receive(p);
                     JSONObject o = new JSONObject(new String(p.getData(), 0, p.getLength(), StandardCharsets.UTF_8));
                     if (o.optInt("bionicphone") != 1 || !o.optString("id").matches("[a-f0-9]{32}")) continue;
-                    Seen x = new Seen(); x.id = o.getString("id"); x.host = p.getAddress().getHostAddress(); x.name = o.optString("name", x.host).replaceAll("[\\p{Cntrl}<>]", ""); if (x.name.length() > 40) x.name = x.name.substring(0, 40);
+                    Seen x = new Seen(); x.id = o.getString("id"); x.host = p.getAddress().getHostAddress(); int seenPort = o.optInt("port", 8788); if (seenPort >= 1 && seenPort <= 65535) x.port = seenPort; x.name = o.optString("name", x.host).replaceAll("[\\p{Cntrl}<>]", ""); if (x.name.length() > 40) x.name = x.name.substring(0, 40);
                     if (known.put(x.id, x) == null) each.found(x);
                 } catch (SocketTimeoutException | JSONException ignored) { }
             }

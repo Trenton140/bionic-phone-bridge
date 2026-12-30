@@ -8,10 +8,11 @@ import org.json.*;
 final class Pcs {
     static final class One {
         String id, name, token;                        // id: the certificate's fingerprint
+        int port = 8788;                               // the bridge port chosen at pairing (BIONIC_PHONE_PORT on the PC)
         List<String> hosts = new ArrayList<>();        // newest first
         volatile String works;                         // the address that answered last
         JSONArray wake = new JSONArray();              // [{ mac, to }]: how to wake it
-        JSONObject json() throws JSONException { return new JSONObject().put("id", id).put("name", name).put("token", token).put("hosts", new JSONArray(hosts)).put("wake", wake); }
+        JSONObject json() throws JSONException { return new JSONObject().put("id", id).put("name", name).put("token", token).put("port", port).put("hosts", new JSONArray(hosts)).put("wake", wake); }
     }
     private static List<One> list;
     private static String current;
@@ -26,6 +27,7 @@ final class Pcs {
                     JSONObject o = a.getJSONObject(i);
                     One p = new One();
                     p.id = o.getString("id"); p.name = o.getString("name"); p.token = o.getString("token");
+                    int savedPort = o.optInt("port", 8788); if (savedPort >= 1 && savedPort <= 65535) p.port = savedPort; // paired with an older version: default port
                     JSONArray h = o.getJSONArray("hosts");
                     for (int k = 0; k < h.length(); k++) p.hosts.add(h.getString(k));
                     if (o.optJSONArray("wake") != null) p.wake = o.getJSONArray("wake");
@@ -77,7 +79,12 @@ final class Pcs {
         return renamed;
     }
     static synchronized void address(SharedPreferences prefs, One p, String host) { List<String> h = new ArrayList<>(p.hosts); h.remove(host); h.add(0, host); p.hosts = h; p.works = null; save(prefs); }
-    static boolean valid(String h) { return h != null && h.matches("[A-Za-z0-9.-]{1,253}"); }
+    /** Hostnames and IPv4 addresses as shown by the bridge, plus IPv6 literals and underscores used by some home devices. */
+    static boolean valid(String h) {
+        if (h == null || h.isEmpty() || h.length() > 253) return false;
+        if (h.indexOf(':') >= 0) return h.matches("([0-9a-fA-F]{0,4}:)+[0-9a-fA-F]{0,4}"); // IPv6 literal, unbracketed
+        return h.matches("[A-Za-z0-9._-]{1,253}") && h.chars().anyMatch(c -> Character.isLetterOrDigit(c));
+    }
 
     private static void save(SharedPreferences prefs) {
         try {

@@ -14,7 +14,7 @@ async function page() {
 const readAsk = root => {
   const g = root?.querySelector('[role=group][aria-labelledby]');
   if (!g) return null;
-  const choices = [...g.querySelectorAll('button')].filter(b => !b.ariaLabel && !b.title && b.innerText.trim() && !is(b.innerText, 'Submit')), body = choices[0]?.getAttribute('aria-describedby');
+  const choices = [...g.querySelectorAll('button')].filter(b => !aria(b) && !b.title && b.innerText.trim() && !is(b.innerText, 'Submit')), body = choices[0]?.getAttribute('aria-describedby');
   const text = ((body && document.getElementById(body)) || g).innerText.trim(), names = choices.map(b => b.innerText.trim()), command = fits(text, 'run');
   return {
     title: g.querySelector('h2')?.innerText.trim() ?? 'Bionic has a question',
@@ -82,7 +82,7 @@ const press = (id, expected, choice, step) => {
   if (JSON.stringify(readAsk(box)) !== expected) return 'gone';
   const g = box.querySelector('[role=group][aria-labelledby]'), all = [...g.querySelectorAll('button')];
   const submit = all.find(b => is(b.innerText, 'Submit')), detail = g.querySelector('[contenteditable=true]');
-  if (step === 'choose') { if (!(submit && readAsk(box).no === choice)) all.filter(b => !b.ariaLabel && !b.title && b.innerText.trim() && b !== submit)[choice].click(); return 'ok'; }
+  if (step === 'choose') { if (!(submit && readAsk(box).no === choice)) all.filter(b => !aria(b) && !b.title && b.innerText.trim() && b !== submit)[choice].click(); return 'ok'; }
   if (step === 'detail') { detail?.focus(); return detail && detail.contains(document.activeElement) ? 'ok' : 'nobox'; }
   if (submit && !submit.disabled) submit.click();
   return 'waiting';

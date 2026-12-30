@@ -416,14 +416,21 @@ public class MainActivity extends Activity {
         TextView none = text("Looking for computers", 16, R.color.ink, false);
         EditText address = field("Computer's address", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         address.setText(host != null ? host : repairing != null && !repairing.hosts.isEmpty() ? repairing.hosts.get(0) : "");
+        EditText port = field("Bridge port (usually 8788)", InputType.TYPE_CLASS_NUMBER);
+        port.setText(String.valueOf(repairing != null ? repairing.port : 8788));
         EditText code = field("Pairing code", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         TextView note = text("", 16, R.color.ink, false);
         note.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         Button go = button("Pair");
-        col.addView(or); found.addView(none); col.addView(found); col.addView(address); col.addView(code); col.addView(note); col.addView(go);
+        col.addView(or); found.addView(none); col.addView(found); col.addView(address); col.addView(port); col.addView(code); col.addView(note); col.addView(go);
         if (back != null) col.addView(quiet("Cancel", back));
         else if (repairing == null) col.addView(quiet("Start without a computer", () -> { alone = true; pc = null; showChats(); }));
-        go.setOnClickListener(v -> pair(address.getText().toString().trim(), code.getText().toString(), note, go));
+        go.setOnClickListener(v -> {
+            int chosenPort;
+            try { chosenPort = Integer.parseInt(port.getText().toString().trim()); if (chosenPort < 1 || chosenPort > 65535) throw new NumberFormatException(); }
+            catch (NumberFormatException e) { note.setText("Enter a bridge port between 1 and 65535, usually 8788."); return; }
+            pair(address.getText().toString().trim(), code.getText().toString(), note, go, chosenPort);
+        });
         show(col, back);
         java.util.Map<String, Button> rows = new java.util.HashMap<>();
         new Thread(() -> {
@@ -433,7 +440,7 @@ public class MainActivity extends Activity {
                     if (rows.isEmpty()) found.removeAllViews();
                     Button b = rows.get(x.id);
                     if (b == null) {
-                        b = button(x.name + ", " + x.host, () -> { address.setText(x.host); for (Button o : rows.values()) o.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0x22808080)); rows.get(x.id).setBackgroundTintList(android.content.res.ColorStateList.valueOf(getColor(R.color.accent) & 0x55ffffff)); code.requestFocus(); getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(code, 0); });
+                        b = button(x.name + ", " + x.host, () -> { address.setText(x.host); port.setText(String.valueOf(x.port)); for (Button o : rows.values()) o.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0x22808080)); rows.get(x.id).setBackgroundTintList(android.content.res.ColorStateList.valueOf(getColor(R.color.accent) & 0x55ffffff)); code.requestFocus(); getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(code, 0); });
                         b.setTextColor(getColor(R.color.ink)); b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0x22808080));
                         rows.put(x.id, b); found.addView(b);
                         if (address.getText().length() == 0) { address.setText(x.host); b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(getColor(R.color.accent) & 0x55ffffff)); }
@@ -445,7 +452,7 @@ public class MainActivity extends Activity {
     }
     private Pcs.One pairFor; private Runnable pairBack; // what the pairing screen was opened for
     /** hosts: one address, or several with commas from a QR code. The first that answers is used. */
-    private void pair(String hosts, String typed, TextView note, Button go) {
+    private void pair(String hosts, String typed, TextView note, Button go, int port) {
         String c = typed.toUpperCase(java.util.Locale.ROOT).replaceAll("[^A-Z0-9]", "");
         java.util.List<String> all = new java.util.ArrayList<>();
         for (String h : hosts.split(",")) if (Pcs.valid(h.trim())) all.add(h.trim());
@@ -457,9 +464,9 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             String error = null;
             for (String h : all) try {
-                Pairing.Result r = Pairing.pair(h, c, (android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL).trim());
+                Pairing.Result r = Pairing.pair(h, c, (android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL).trim(), port);
                 Pcs.One p = new Pcs.One();
-                p.id = r.fingerprint; p.token = r.token; p.name = repairing != null ? repairing.name : h; p.hosts.add(h);
+                p.id = r.fingerprint; p.token = r.token; p.port = port; p.name = repairing != null ? repairing.name : h; p.hosts.add(h);
                 try { Pc.reach(prefs, p); } catch (Exception ignored) { } // learns its name and other addresses
                 if (repairing != null && !repairing.id.equals(p.id) && repairing.name.equals(p.name)) Pcs.remove(prefs, repairing.id); // the bridge there was set up from scratch
                 Pcs.add(prefs, p);
@@ -482,9 +489,11 @@ public class MainActivity extends Activity {
         Button cancel = button("Type the code instead", back);
         scan = new Scan(this, new Scan.Done() {
             public void read(String text) {
-                String[] p = text.split(":", 4);
+                String[] p = text.split(":", 5);
+                int port = 8788; // a QR code from an older version has no port field
+                if (p.length == 5) { try { int scanned = Integer.parseInt(p[4].trim()); if (scanned >= 1 && scanned <= 65535) port = scanned; } catch (NumberFormatException ignored) { } }
                 root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                pair(p.length == 4 ? p[3] : "", p.length > 2 ? p[2] : "", t, new Button(MainActivity.this) { @Override public void setEnabled(boolean on) { super.setEnabled(on); if (on) cancel.setText("Try again"); } });
+                pair(p.length >= 4 ? p[3] : "", p.length > 2 ? p[2] : "", t, new Button(MainActivity.this) { @Override public void setEnabled(boolean on) { super.setEnabled(on); if (on) cancel.setText("Try again"); } }, port);
             }
             public void failed() { back.run(); android.widget.Toast.makeText(MainActivity.this, "The camera couldn't start. Type the code instead.", android.widget.Toast.LENGTH_LONG).show(); }
         });
@@ -635,7 +644,7 @@ public class MainActivity extends Activity {
             }
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 Uri u = r.getUrl();
-                if (u.toString().startsWith("https://" + host + ":8788/")) return false;
+                if (using != null && u.toString().startsWith("https://" + Pc.authority(using, host) + "/")) return false;
                 if ("https".equals(u.getScheme()) && r.hasGesture())
                     try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) { }
                 return true;
@@ -644,7 +653,7 @@ public class MainActivity extends Activity {
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
-        String url = "https://" + host + ":8788";
+        String url = using != null ? "https://" + Pc.authority(using, host) : "https://" + host + ":8788";
         if (using == null) { web.loadUrl(url + "/"); return; }
         cm.setCookie(url, "bp=" + using.token + "; Path=/; Secure; HttpOnly; SameSite=Strict", ok -> { if (web == current) web.loadUrl(url + "/"); });
         new Thread(() -> {

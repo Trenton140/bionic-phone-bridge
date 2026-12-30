@@ -35,16 +35,18 @@ $env:BIONIC_PHONE_PORT = '8789'; $env:BIONIC_PHONE_DATA = "$env:TEMP\bridge-test
 node bridge\bridge.mjs
 ```
 
-The Android app always uses port 8788. For an emulator: `adb reverse tcp:8788 tcp:8789`, then pair with the address `127.0.0.1`.
+The phone asks for the bridge port when pairing (defaulting to 8788), remembers it per computer, and a QR code or discovery reply carries it too. For an emulator: `adb reverse tcp:8788 tcp:8789`, then pair with the address `127.0.0.1` and port 8789.
 
 `node bridge\check.mjs` prints the setup check.
+
+Set `BIONIC_PHONE_LM_PORT`, `BIONIC_PHONE_LMS` or `BIONIC_PHONE_LM_HOME` if LM Studio's server, CLI or folder is not where it usually is (see `bridge/paths.mjs`).
 
 ## Build the installer
 
 It uses the C# compiler that is part of Windows, and the `node.exe` that is installed on your PC:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\build.ps1
+powershell -ExecutionPolicy Bypass -File .uild.ps1
 ```
 
 ## Build the Android app

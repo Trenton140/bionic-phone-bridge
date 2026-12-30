@@ -1,11 +1,13 @@
 // Sends a message through Bionic's own window, using the debug port that "Bionic for phone" opens on this PC only.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { lmHome, readJson } from './paths.mjs';
 import { localesDir } from './bionic.mjs';
 import { translations } from './lang.mjs';
 
-const portFile = path.join(process.env.APPDATA, 'Bionic', 'DevToolsActivePort');
+// APPDATA is unset when Node runs without a user profile (service, scheduled task); fall back to the usual Roaming folder.
+const portFile = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Bionic', 'DevToolsActivePort');
 const wait = ms => new Promise(r => setTimeout(r, ms));
 export class SendError extends Error { constructor(code) { super(code); this.code = code; } }
 
@@ -82,10 +84,12 @@ const LIB = `
   const is = (t, ...w) => { const x = (t ?? '').trim(); return w.some(k => T.w[k].includes(x)); };
   const starts = (t, ...w) => { const x = (t ?? '').trim().toLowerCase(); return w.some(k => T.w[k].some(s => x.startsWith(s.toLowerCase()))); };
   const fits = (t, line) => { const m = new RegExp(T.re[line]).exec((t ?? '').trim()); return m && (m.slice(1).find(x => x != null) ?? ''); };
+  // Elements have no .ariaLabel property: the label is an attribute, so read it with getAttribute().
+  const aria = e => e?.getAttribute('aria-label') ?? '';
   const seen = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && e.checkVisibility({ visibilityProperty: true, opacityProperty: true }); }; // chats in the background keep their size but are invisible
   const boxOf = id => [...document.querySelectorAll('[data-bionic-session-composer]')].find(e => e.dataset.bionicComposerSessionId === id);
-  const modelBtn = box => [...box?.querySelectorAll('button[aria-label]') ?? []].find(b => starts(b.ariaLabel, 'Model') && b.getAttribute('aria-haspopup'));
-  const shellBtn = box => [...box?.querySelectorAll('[aria-label]') ?? []].find(e => is(e.ariaLabel, 'Shell mode'));
+  const modelBtn = box => [...box?.querySelectorAll('button[aria-label]') ?? []].find(b => starts(aria(b), 'Model') && b.getAttribute('aria-haspopup'));
+  const shellBtn = box => [...box?.querySelectorAll('[aria-label]') ?? []].find(e => is(aria(e), 'Shell mode'));
   const leaves = b => [...b?.querySelectorAll('span') ?? []].filter(s => !s.querySelector('span') && s.textContent.trim()).map(s => s.textContent.trim());
   const typed = e => (e?.innerText ?? '').replace(/[\\u200b\\ufeff]/g, '').trim();
   const stopping = l => starts(l, 'Interrupt', 'Stop');
@@ -103,7 +107,7 @@ const box = (id, action) => {
   if (action === 'stop' && label === 'Stop') button.click();
   // In a narrow window Bionic hides the model's name, but it is still there to read.
   const pick = modelBtn(all[0]);
-  return { found: 1, model: leaves(pick).join('\n'), title: pick?.title ?? '', aria: pick?.ariaLabel ?? '', photos: [...all[0].querySelectorAll('button[aria-label]')].filter(b => starts(b.ariaLabel, 'Remove image', 'Remove file')).length, text: typed(input), focused: input.contains(document.activeElement), label, ready };
+  return { found: 1, model: leaves(pick).join('\n'), title: pick?.title ?? '', aria: aria(pick) ?? '', photos: [...all[0].querySelectorAll('button[aria-label]')].filter(b => starts(aria(b), 'Remove image', 'Remove file')).length, text: typed(input), focused: input.contains(document.activeElement), label, ready };
 };
 const openChat = (project, id) => {
   const b = [...document.querySelectorAll('button[data-bionic-session-id]')].find(e => e.dataset.bionicSessionLocation === `local:${project}:${id}`);
@@ -118,7 +122,7 @@ export const emptyChat = (id, alone) => {
   return b.length === 1 && (!alone || all.length === 1) ? b[0].dataset.bionicComposerSessionId : null;
 };
 // With a project's name, the chat starts in that project.
-const clickNew = name => { const b = [...document.querySelectorAll('button[aria-label]')].find(b => name ? fits(b.ariaLabel, 'create') === name : is(b.ariaLabel, 'New Chat')); if (b) b.click(); return !!b; };
+const clickNew = name => { const b = [...document.querySelectorAll('button[aria-label]')].find(b => name ? fits(aria(b), 'create') === name : is(aria(b), 'New Chat')); if (b) b.click(); return !!b; };
 // Files are handed to the page in pieces, then pasted like files copied on the PC.
 const piece = (part, first) => { window.__phoneFile = (first ? '' : window.__phoneFile ?? '') + part; };
 const keepPiece = (name, type) => { (window.__phoneFiles ??= []).push(new File([Uint8Array.from(atob(window.__phoneFile), c => c.charCodeAt(0))], name, { type })); delete window.__phoneFile; };
@@ -132,7 +136,7 @@ const paste = id => {
 const tight = s => s.replace(/\s+/g, '');
 const showMore = () => { const b = [...document.querySelectorAll('aside button')].filter(b => is(b.innerText, 'Show more')); b.forEach(x => x.click()); return b.length; };
 // Takes everything out of a chat's message box.
-const removeFiles = id => { const b = [...boxOf(id)?.querySelectorAll('button[aria-label]') ?? []].filter(b => starts(b.ariaLabel, 'Remove image', 'Remove file')); b[0]?.click(); return b.length; };
+const removeFiles = id => { const b = [...boxOf(id)?.querySelectorAll('button[aria-label]') ?? []].filter(b => starts(aria(b), 'Remove image', 'Remove file')); b[0]?.click(); return b.length; };
 const selectAll = id => { const i = boxOf(id)?.querySelector('[data-bionic-rich-text-input]'); if (!i) return false; i.focus(); getSelection().selectAllChildren(i); return true; };
 export async function emptyBox(c, id) {
   for (let i = 0; i < 40 && await c.run(removeFiles, id); i++) await wait(120);

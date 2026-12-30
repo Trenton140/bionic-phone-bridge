@@ -35,7 +35,7 @@ export async function checkSetup({ port = 8788, addresses = [], phones = 0, bion
     let c = null;
     try {
       c = await connect();
-      const w = await c.run(() => { const b = document.querySelector('[data-bionic-session-composer]'); return { chats: !!b, sidebar: !!document.querySelector('button[data-bionic-session-id]'), fresh: [...document.querySelectorAll('button[aria-label]')].some(x => is(x.ariaLabel, 'New Chat')), input: !!b?.querySelector('[data-bionic-rich-text-input]'), send: !!b?.querySelector('[data-bionic-composer-primary-action]'), model: !!modelBtn(b), shell: !!shellBtn(b) }; });
+      const w = await c.run(() => { const b = document.querySelector('[data-bionic-session-composer]'); return { chats: !!b, sidebar: !!document.querySelector('button[data-bionic-session-id]'), fresh: [...document.querySelectorAll('button[aria-label]')].some(x => is(aria(x), 'New Chat')), input: !!b?.querySelector('[data-bionic-rich-text-input]'), send: !!b?.querySelector('[data-bionic-composer-primary-action]'), model: !!modelBtn(b), shell: !!shellBtn(b) }; });
       const T = c.words(), lost = Object.entries({ 'the message box': w.input, 'the Send button': w.send, 'the model button': w.model, 'the approval setting': w.shell }).filter(([, ok]) => !ok).map(([n]) => n);
       if (!T.known) add('bionic', 'warn', 'Bionic', `Bionic is open in phone mode, but its translation for "${T.lang}" couldn't be read. If sending doesn't work, switch Bionic to English in its settings.`);
       else if (!w.fresh && !w.chats) add('bionic', 'warn', 'Bionic', 'Bionic is open, but no chat is in view. Close any dialog or settings page there.');
