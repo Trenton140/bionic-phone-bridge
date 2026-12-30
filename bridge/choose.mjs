@@ -2,12 +2,12 @@
 import { withChat, SendError, boxIds, emptyChat, remote } from './sender.mjs';
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
-const state = id => { const b = modelBtn(boxOf(id)), w = leaves(b); return { model: w[0] ?? '', level: T.levels[w[1]] ?? w[1] ?? '', title: b?.title ?? '', aria: aria(b) ?? '' }; };
+const state = id => { const b = modelBtn(boxOf(id)), w = leaves(b); return { model: w[0] ?? '', level: T.levels[w[1]] ?? w[1] ?? '', title: b?.title ?? '', aria: b?.ariaLabel ?? '' }; };
 const spot = (kind, id, want, quant) => {
-  const menu = [...document.querySelectorAll('[role=dialog]')].find(d => is(aria(d), 'Choose a model')), text = e => e.innerText.trim();
+  const menu = [...document.querySelectorAll('[role=dialog]')].find(d => is(d.ariaLabel, 'Choose a model')), text = e => e.innerText.trim();
   const e = kind === 'button' ? modelBtn(boxOf(id))
-    : kind === 'local' ? [...menu?.querySelectorAll('[role=tab]') ?? []].find(t => is(aria(t) || t.innerText, 'Local'))
-    : kind === 'model' ? (all => all.find(x => quant && text(x).split('\n').slice(1).includes(quant)) ?? all[0])([...menu?.querySelectorAll('[data-bionic-model-picker-option]') ?? []].filter(x => !starts(aria(x), 'Remote') && text(x).split('\n')[0] === want))
+    : kind === 'local' ? [...menu?.querySelectorAll('[role=tab]') ?? []].find(t => is(t.ariaLabel || t.innerText, 'Local'))
+    : kind === 'model' ? (all => all.find(x => quant && text(x).split('\n').slice(1).includes(quant)) ?? all[0])([...menu?.querySelectorAll('[data-bionic-model-picker-option]') ?? []].filter(x => !starts(x.ariaLabel, 'Remote') && text(x).split('\n')[0] === want))
     : kind === 'levels' ? menu?.querySelector('[data-bionic-reasoning-trigger]')
     : [...document.querySelectorAll('[data-bionic-reasoning-content] [role=menuitem]')].find(x => is(text(x).split('\n')[0], want));
   if (!e) return null;
@@ -15,7 +15,7 @@ const spot = (kind, id, want, quant) => {
   const r = e.getBoundingClientRect();
   return r.width ? [r.x + r.width / 2, r.y + r.height / 2] : null;
 };
-const menuOpen = () => !!document.querySelector('[data-bionic-reasoning-content]') || [...document.querySelectorAll('[role=dialog]')].some(d => is(aria(d), 'Choose a model'));
+const menuOpen = () => !!document.querySelector('[data-bionic-reasoning-content]') || [...document.querySelectorAll('[role=dialog]')].some(d => is(d.ariaLabel, 'Choose a model'));
 
 /** model: the name in Bionic's menu. quant: tells two downloads of the same model apart. */
 export const setChat = (project, id, { model, quant, level }) => withChat(project, id, async (c, first) => {

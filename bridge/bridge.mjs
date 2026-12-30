@@ -35,9 +35,9 @@ import { checkSetup } from './check.mjs';
 import * as moved from './moved.mjs';
 import * as addons from './addons.mjs';
 
-const rawPort = process.env.BIONIC_PHONE_PORT;
-if (rawPort !== undefined && (!Number.isInteger(Number(rawPort)) || Number(rawPort) < 1 || Number(rawPort) > 65535)) { console.error(`BIONIC_PHONE_PORT=${JSON.stringify(rawPort)} is not a port number between 1 and 65535.`); process.exit(1); }
-const PORT = rawPort === undefined ? 8788 : Number(rawPort);
+const rawPort = process.env.BIONIC_PHONE_PORT?.trim();
+if (rawPort && (!Number.isInteger(Number(rawPort)) || Number(rawPort) < 1 || Number(rawPort) > 65535)) { console.error(`BIONIC_PHONE_PORT=${JSON.stringify(rawPort)} is not a port number between 1 and 65535.`); process.exit(1); }
+const PORT = Number(rawPort || 8788);
 const LAN = process.argv.includes('--lan');
 const TRAY = process.env.BIONIC_PHONE_TRAY === '1';
 
@@ -91,8 +91,8 @@ const pairingOpen = () => pairing && Date.now() < pairing.expires && pairing.tri
 function pairingInfo(fresh) {
   if (fresh || !pairingOpen()) newCode();
   const where = addresses();
-  // The port is the last field, so a phone from an older version (which does not read it) still pairs on the usual port.
-  return { code: pairing.code, expires: pairing.expires, name: machine.name, addresses: where, qr: qr(`BIONICPHONE:1:${pairing.code}:${where.slice(0, 4).join(',')}:${PORT}`) };
+  // Only another port is added: version 4.2 of the app and older would take it for a part of the last address.
+  return { code: pairing.code, expires: pairing.expires, name: machine.name, addresses: where, qr: qr(`BIONICPHONE:1:${pairing.code}:${where.slice(0, 4).join(',')}${PORT === 8788 ? '' : ':' + PORT}`) };
 }
 function showCode() {
   const p = pairingInfo(true);
@@ -112,15 +112,17 @@ function projects() {
   if (!fs.existsSync(file)) return []; // Bionic has no projects yet
   let reg;
   try { reg = JSON.parse(fs.readFileSync(file, 'utf8')).json.projects; if (!Array.isArray(reg)) throw 0; } catch { throw Object.assign(new Error("Bionic's list of projects can't be read"), { code: 'bionicdata' }); }
-  const out = [];
+  const out = []; let good = 0;
   for (const entry of reg) {
     if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !entry[1] || typeof entry[1].path !== 'string') continue;
     const [id, p] = entry;
     let name = id === 'default-project-identifier' ? 'Workspace' : null;
     try { const j = JSON.parse(fs.readFileSync(path.join(p.path, 'project.json'), 'utf8')); name ??= j.name ?? j.json?.name; } catch {}
     const db = path.join(p.path, '.internal', 'ng-sessions.sqlite');
+    good++;
     if (fs.existsSync(db)) out.push({ id, name: name ?? 'Project', folder: p.projectWorkingDirectoryPath, db });
   }
+  if (reg.length && !good) throw Object.assign(new Error("Bionic's list of projects looks different"), { code: 'bionicdata' }); // a Bionic update, not an empty list
   return out;
 }
 function withDb(file, fn) {
@@ -184,7 +186,7 @@ const titles = new Map();
 let asked = [];
 function chats(most = 30) {
   const out = [];
-  for (const p of projects()) try { withDb(p.db, db => {
+  for (const p of projects()) withDb(p.db, db => {
     const rows = db.prepare(`SELECT session_id id, session_name name, suggested_session_name suggested, committed_head_entry_id head, updated_timestamp t
       FROM sessions WHERE is_transient = 0 AND committed_head_entry_id IS NOT NULL ORDER BY updated_timestamp DESC LIMIT ?`).all(most);
     for (const r of rows) {
@@ -193,7 +195,7 @@ function chats(most = 30) {
       if (!title) { title = firstUserText(db, r.head); if (title !== 'New chat') titles.set(r.id, title); }
       out.push({ project: p.id, projectName: p.name, id: r.id, title, updated: r.t, working: isWorking(db, r.head, r.t), ask: asked.some(q => q.id === r.id), preview: preview(db, r.head), ...(l.pin ? { pin: true } : {}), ...(l.hide >= r.t ? { hidden: true } : {}), ...(outbox.waitingIn(r.id).length ? { queued: outbox.waitingIn(r.id).length, held: outbox.waitingIn(r.id).some(m => m.problem) } : {}) });
     }
-  }); } catch (e) { console.error('Chats in', p.id, 'could not be read:', e.message); }
+  });
   for (const h of moved.waiting()) { // came from another computer and not continued yet
     const c = h.local && out.find(c => c.id === h.local.id), last = clean(h.items.findLast(i => i.who !== 'steps')?.text ?? '').slice(0, 140);
     if (c) Object.assign(c, { from: h.from, updated: Math.max(c.updated, h.at), preview: last || c.preview });
@@ -428,7 +430,7 @@ function sendFile(res, name, type, body, size, extra = {}, code = 200) {
 // Finds chats that mention something, using the lowercase copy Bionic keeps for its own search.
 function search(words) {
   const found = [], like = '%' + words.toLowerCase().replace(/[\\%_]/g, '\\$&') + '%';
-  for (const p of projects()) try { withDb(p.db, db => {
+  for (const p of projects()) withDb(p.db, db => {
     const q = db.prepare(`WITH RECURSIVE c(id, previous_id, rid, n) AS (
       SELECT id, previous_id, rowid, 0 FROM chat_entries WHERE id = ? UNION ALL SELECT e.id, e.previous_id, e.rowid, n + 1 FROM chat_entries e JOIN c ON e.id = c.previous_id WHERE n < 3000)
       SELECT t.text FROM c JOIN chat_entry_search_text t ON t.entry_rowid = c.rid WHERE t.text LIKE ? ESCAPE '\\' ORDER BY n LIMIT 1`);
@@ -436,7 +438,7 @@ function search(words) {
       const hit = q.get(r.head, like)?.text;
       if (hit) { const at = Math.max(0, hit.indexOf(words.toLowerCase()) - 40); found.push({ id: r.id, text: (at ? '…' : '') + clean(hit.slice(at, at + 150)) }); }
     }
-  }); } catch (e) { console.error('Search in', p.id, 'failed:', e.message); }
+  });
   return found;
 }
 const thought = (projectId, sessionId, entry, part) => { const x = oneEntry(projectId, sessionId, entry)?.message?.parts?.[part]; return x?.type === 'reasoning' ? { text: x.text.trim().slice(0, 60000) } : null; };
@@ -536,7 +538,7 @@ function status(asking = true) {
   const model = modelState();
   let busy = false, context = contextOf(model.key);
   const file = newestLogNow();
-  if (file) try {
+  if (file) {
     const size = fs.statSync(file).size, len = Math.min(size, 200000), buf = Buffer.alloc(len);
     const fd = fs.openSync(file, 'r');
     try { fs.readSync(fd, buf, 0, len, size - len); } finally { fs.closeSync(fd); }
@@ -546,7 +548,7 @@ function status(asking = true) {
       else if (/release: id .*stop processing/.test(l) || /Unloading model/.test(l)) busy = false;
       else if ((m = /n_ctx_slot = (\d+)/.exec(l))) context = +m[1];
     }
-  } catch { /* log was being written or rotated: keep the last busy/context values */ }
+  }
   return { pc: { name: machine.name, backup: backup?.made ?? 0, answers: machine.answers === true, moves: true, awake: machine.keepAwake, context: contextOf(model.key), room: roomLeft(), threads: threadRooms() }, busy, context, ram: { usedGB: +((os.totalmem() - os.freemem()) / 2 ** 30).toFixed(1), totalGB: Math.round(os.totalmem() / 2 ** 30) }, gpu: gpu && { ...gpu, ...temps }, cpuFan, battery, model, voice: { key: hasKey(), on: settings.geminiVoice, voices: VOICES }, speed: { ...liveSpeed(loadedName() ?? undefined), model: loadedName() ?? lastModel() }, canSend: sendReady, bionic: bionic.state, version: VERSION, ui: uiVersion() };
 }
 

@@ -8,7 +8,7 @@ import org.json.*;
 final class Pcs {
     static final class One {
         String id, name, token;                        // id: the certificate's fingerprint
-        int port = 8788;                               // the bridge port chosen at pairing (BIONIC_PHONE_PORT on the PC)
+        int port = PORT;                               // the bridge port chosen at pairing (BIONIC_PHONE_PORT on the PC)
         List<String> hosts = new ArrayList<>();        // newest first
         volatile String works;                         // the address that answered last
         JSONArray wake = new JSONArray();              // [{ mac, to }]: how to wake it
@@ -27,7 +27,7 @@ final class Pcs {
                     JSONObject o = a.getJSONObject(i);
                     One p = new One();
                     p.id = o.getString("id"); p.name = o.getString("name"); p.token = o.getString("token");
-                    int savedPort = o.optInt("port", 8788); if (savedPort >= 1 && savedPort <= 65535) p.port = savedPort; // paired with an older version: default port
+                    int savedPort = o.optInt("port", PORT); if (savedPort >= 1 && savedPort <= 65535) p.port = savedPort; // paired with an older version: default port
                     JSONArray h = o.getJSONArray("hosts");
                     for (int k = 0; k < h.length(); k++) p.hosts.add(h.getString(k));
                     if (o.optJSONArray("wake") != null) p.wake = o.getJSONArray("wake");
@@ -79,6 +79,17 @@ final class Pcs {
         return renamed;
     }
     static synchronized void address(SharedPreferences prefs, One p, String host) { List<String> h = new ArrayList<>(p.hosts); h.remove(host); h.add(0, host); p.hosts = h; p.works = null; save(prefs); }
+    static final int PORT = 8788;
+    /** An address with its port, when that isn't the usual one. */
+    static String shown(String host, int port) { return port == PORT ? host : (host.indexOf(':') >= 0 ? "[" + host + "]" : host) + ":" + port; }
+    /** Takes "host", "host:port", "[IPv6]:port" or a bare IPv6 address apart: { host, port or null }. Null when it is no address. */
+    static String[] apart(String typed) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?:\\[([^\\]]+)\\]|([^:]+)):(\\d{1,5})").matcher(typed.trim());
+        String h = typed.trim(), p = null;
+        if (m.matches()) { h = m.group(1) != null ? m.group(1) : m.group(2); p = m.group(3); int n = Integer.parseInt(p); if (n < 1 || n > 65535) return null; }
+        else if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
+        return valid(h) ? new String[]{h, p} : null;
+    }
     /** Hostnames and IPv4 addresses as shown by the bridge, plus IPv6 literals and underscores used by some home devices. */
     static boolean valid(String h) {
         if (h == null || h.isEmpty() || h.length() > 253) return false;

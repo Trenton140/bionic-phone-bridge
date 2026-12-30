@@ -11,7 +11,7 @@ const inChat = (id, what, entry, last) => {
   if (what === 'top') { const i = pane.querySelector('[data-bionic-session-transcript-item-id]'); i?.scrollIntoView({ block: 'end' }); return i?.dataset.bionicSessionTranscriptItemId ?? ''; }
   const items = [...pane.querySelectorAll('[data-bionic-session-transcript-item-id]')].filter(e => e.dataset.bionicSessionTranscriptItemId.split(':')[0] === entry);
   const b = what === 'continue' ? [...pane.querySelectorAll('button')].filter(b => is(b.innerText, 'Continue') && T.w.Interrupted.some(w => b.parentElement.innerText.includes(w))).at(-1)
-    : items.map(e => [...e.querySelectorAll('button[aria-label]')].find(b => is(aria(b), what))).filter(Boolean).at(-1);
+    : items.map(e => [...e.querySelectorAll('button[aria-label]')].find(b => is(b.ariaLabel, what))).filter(Boolean).at(-1);
   if (!b) return 'missing';
   b.click();
   return 'ok';

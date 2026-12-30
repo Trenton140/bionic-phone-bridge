@@ -14,5 +14,4 @@ export const machine = { ...usual, ...readJson(file, {}) };
 machine.name = String(machine.name || os.hostname()).slice(0, 30);
 // A bad shape (array, string, ...) must not take the bridge down: fall back to no saved model settings.
 if (!machine.models || typeof machine.models !== 'object' || Array.isArray(machine.models)) machine.models = {};
-
 export function setMachine(name, value) { machine[name] = value; writeJson(file, { ...readJson(file, {}), [name]: value }, 2); }

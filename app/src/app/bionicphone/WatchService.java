@@ -125,7 +125,7 @@ public class WatchService extends Service {
     }
     private void tell(Pcs.One pc, String channel, JSONObject chat, String title, String text) { tell(this, nm, pc, channel, chat, title, text); }
     static void tell(Context c, NotificationManager nm, Pcs.One pc, String channel, JSONObject chat, String title, String text) {
-        // floorMod, not %, so the id (and the PendingIntent request codes built from it) can never be negative.
+        // floorMod, not %: a negative rest could give the number of the ongoing notification.
         int code = 100 + Math.floorMod((pc.id + channel + chat.optString("id")).hashCode(), 999900);
         JSONObject brief = new JSONObject();
         try { if (chat.has("id") && chat.has("project")) brief.put("id", chat.get("id")).put("project", chat.get("project")).put("title", chat.optString("title")); } catch (JSONException ignored) { }

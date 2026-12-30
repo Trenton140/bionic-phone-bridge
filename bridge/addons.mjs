@@ -42,8 +42,8 @@ export const list = () => ({ skills: skills().map(({ file, tag, user, ...s }) =>
 
 // ---- these run in Bionic's window ----
 const spot = (kind, name, n) => {
-  const all = [...document.querySelectorAll(kind === 'enable' ? '[role=menuitemcheckbox]' : kind === 'web' || kind === 'tab' ? '[role=tab]' : 'button')].filter(seen), t = e => (aria(e) || e.innerText).trim();
-  const hit = kind === 'more' ? all.filter(b => fits(aria(b), 'more') === name) : kind === 'enable' ? all.filter(b => is(t(b), 'Enable this skill')) : kind === 'switch' ? all.filter(b => b.getAttribute('role') === 'switch' && [fits(aria(b), 'turnOn'), fits(aria(b), 'turnOff')].includes(name)) : kind === 'web' ? all.filter(b => is(t(b), 'Web address')) : all.filter(b => is(t(b), name));
+  const all = [...document.querySelectorAll(kind === 'enable' ? '[role=menuitemcheckbox]' : kind === 'web' || kind === 'tab' ? '[role=tab]' : 'button')].filter(seen), t = e => (e.ariaLabel || e.innerText).trim();
+  const hit = kind === 'more' ? all.filter(b => fits(b.ariaLabel, 'more') === name) : kind === 'enable' ? all.filter(b => is(t(b), 'Enable this skill')) : kind === 'switch' ? all.filter(b => b.getAttribute('role') === 'switch' && [fits(b.ariaLabel, 'turnOn'), fits(b.ariaLabel, 'turnOff')].includes(name)) : kind === 'web' ? all.filter(b => is(t(b), 'Web address')) : all.filter(b => is(t(b), name));
   const e = hit[n ?? 0];
   if (!e) return null;
   e.scrollIntoView({ block: 'center' });
@@ -52,7 +52,7 @@ const spot = (kind, name, n) => {
 };
 const goTo = h => { location.hash = h; };
 const field = n => { const f = [...document.querySelectorAll('input[type=text],input[type=url],input:not([type])')].filter(seen).filter(i => !i.closest('aside') && !i.closest('[data-bionic-project-file-import-drop-region]')); const i = n < 0 ? f.find(x => x.type === 'url') : f[n]; i?.focus(); i?.select(); return i ? i.value : null; };
-const row = name => { const b = [...document.querySelectorAll('button[role=switch]')].find(b => [fits(aria(b), 'turnOn'), fits(aria(b), 'turnOff')].includes(name)); let e = b; for (let i = 0; i < 5 && e?.parentElement && e.innerText.trim().length < name.length + 3; i++) e = e.parentElement; return e?.innerText.replace(/\s*\n\s*/g, ' ').replace(name, '').trim().slice(0, 160) ?? ''; };
+const row = name => { const b = [...document.querySelectorAll('button[role=switch]')].find(b => [fits(b.ariaLabel, 'turnOn'), fits(b.ariaLabel, 'turnOff')].includes(name)); let e = b; for (let i = 0; i < 5 && e?.parentElement && e.innerText.trim().length < name.length + 3; i++) e = e.parentElement; return e?.innerText.replace(/\s*\n\s*/g, ' ').replace(name, '').trim().slice(0, 160) ?? ''; };
 
 const inSettings = (page, work) => exclusive(async c => {
   const find = async (kind, name, n) => { for (let i = 0; i < 25; i++) { const s = await c.run(spot, kind, name ?? '', n ?? 0); if (s) return s; await wait(160); } return null; };
