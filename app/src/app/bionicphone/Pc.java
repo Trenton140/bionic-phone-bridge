@@ -168,6 +168,9 @@ final class Pc {
         try { why = new JSONObject(new String(read(c.getErrorStream(), 5000), "UTF-8")).optString("error", why); } catch (Exception ignored) { }
         throw new Refused(status == 404 && "not found".equals(why) ? "old" : why);
     }
+    /** The host:port part of a URL, bracketing IPv6 literals. */
+    static String authority(Pcs.One pc, String host) { return (host.indexOf(':') >= 0 ? "[" + host + "]" : host) + ":" + pc.port; }
+
     private static HttpsURLConnection connect(Pcs.One pc, String host, String path, int connect, int read) throws Exception {
         if (pc.id.isEmpty() || pc.token.isEmpty()) throw new Unpaired();
         SSLContext tls = SSLContext.getInstance("TLS");
@@ -179,7 +182,7 @@ final class Pc {
             }
             public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
         }}, null);
-        HttpsURLConnection c = (HttpsURLConnection) new URL("https://" + host + ":8788" + path).openConnection();
+        HttpsURLConnection c = (HttpsURLConnection) new URL("https://" + authority(pc, host) + path).openConnection();
         c.setSSLSocketFactory(tls.getSocketFactory());
         c.setHostnameVerifier((h, s) -> true); // identity comes from the certificate check, not the address
         c.setConnectTimeout(connect);

@@ -35,7 +35,7 @@ $env:BIONIC_PHONE_PORT = '8789'; $env:BIONIC_PHONE_DATA = "$env:TEMP\bridge-test
 node bridge\bridge.mjs
 ```
 
-The Android app always uses port 8788. For an emulator: `adb reverse tcp:8788 tcp:8789`, then pair with the address `127.0.0.1`.
+The app uses port 8788, unless the QR code or the computer's answer on the network names another. You can also type it, as in `192.168.1.20:8789`. For an emulator: `adb reverse tcp:8789 tcp:8789`, then pair with the address `127.0.0.1:8789`.
 
 `node bridge\check.mjs` prints the setup check.
 

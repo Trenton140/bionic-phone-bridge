@@ -35,7 +35,9 @@ import { checkSetup } from './check.mjs';
 import * as moved from './moved.mjs';
 import * as addons from './addons.mjs';
 
-const PORT = Number(process.env.BIONIC_PHONE_PORT) || 8788;
+const rawPort = process.env.BIONIC_PHONE_PORT?.trim();
+if (rawPort && (!Number.isInteger(Number(rawPort)) || Number(rawPort) < 1 || Number(rawPort) > 65535)) { console.error(`BIONIC_PHONE_PORT=${JSON.stringify(rawPort)} is not a port number between 1 and 65535.`); process.exit(1); }
+const PORT = Number(rawPort || 8788);
 const LAN = process.argv.includes('--lan');
 const TRAY = process.env.BIONIC_PHONE_TRAY === '1';
 
@@ -89,7 +91,8 @@ const pairingOpen = () => pairing && Date.now() < pairing.expires && pairing.tri
 function pairingInfo(fresh) {
   if (fresh || !pairingOpen()) newCode();
   const where = addresses();
-  return { code: pairing.code, expires: pairing.expires, name: machine.name, addresses: where, qr: qr(`BIONICPHONE:1:${pairing.code}:${where.slice(0, 4).join(',')}`) };
+  // Only another port is added: version 4.2 of the app and older would take it for a part of the last address.
+  return { code: pairing.code, expires: pairing.expires, name: machine.name, addresses: where, qr: qr(`BIONICPHONE:1:${pairing.code}:${where.slice(0, 4).join(',')}${PORT === 8788 ? '' : ':' + PORT}`) };
 }
 function showCode() {
   const p = pairingInfo(true);
@@ -109,11 +112,18 @@ function projects() {
   if (!fs.existsSync(file)) return []; // Bionic has no projects yet
   let reg;
   try { reg = JSON.parse(fs.readFileSync(file, 'utf8')).json.projects; if (!Array.isArray(reg)) throw 0; } catch { throw Object.assign(new Error("Bionic's list of projects can't be read"), { code: 'bionicdata' }); }
-  return reg.map(([id, p]) => {
+  const out = []; let good = 0;
+  for (const entry of reg) {
+    if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !entry[1] || typeof entry[1].path !== 'string') continue;
+    const [id, p] = entry;
     let name = id === 'default-project-identifier' ? 'Workspace' : null;
     try { const j = JSON.parse(fs.readFileSync(path.join(p.path, 'project.json'), 'utf8')); name ??= j.name ?? j.json?.name; } catch {}
-    return { id, name: name ?? 'Project', folder: p.projectWorkingDirectoryPath, db: path.join(p.path, '.internal', 'ng-sessions.sqlite') };
-  }).filter(p => fs.existsSync(p.db));
+    const db = path.join(p.path, '.internal', 'ng-sessions.sqlite');
+    good++;
+    if (fs.existsSync(db)) out.push({ id, name: name ?? 'Project', folder: p.projectWorkingDirectoryPath, db });
+  }
+  if (reg.length && !good) throw Object.assign(new Error("Bionic's list of projects looks different"), { code: 'bionicdata' }); // a Bionic update, not an empty list
+  return out;
 }
 function withDb(file, fn) {
   const db = new DatabaseSync(file, { readOnly: true });
@@ -978,15 +988,17 @@ server.on('error', e => { console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} 
 
 // ---- phones on the same network can find this computer without an address. It only says its name and which certificate it has ----
 function listenForPhones() {
-  const u = dgram.createSocket({ type: 'udp4', reuseAddr: true }), last = new Map();
-  u.on('message', (m, from) => {
+  const last = new Map();
+  const onAsk = (u, m, from) => {
     if (m.length > 100 || m.toString() !== 'BIONICPHONE?1' || Date.now() - (last.get(from.address) ?? 0) < 200) return;
     if (last.size > 200) last.clear();
     last.set(from.address, Date.now());
-    u.send(JSON.stringify({ bionicphone: 1, name: machine.name, id: fingerprint.slice(0, 32), pairing: !!pairingOpen() }), from.port, from.address, () => {});
-  });
-  u.on('error', e => { console.error("Phones can't find this computer by themselves:", e.message); u.close(); });
-  u.bind(PORT);
+    // The reply carries the HTTPS port, so a phone that finds this computer by asking still pairs with it on a custom port.
+    u.send(JSON.stringify({ bionicphone: 1, name: machine.name, id: fingerprint.slice(0, 32), pairing: !!pairingOpen(), port: PORT }), from.port, from.address, () => {});
+  };
+  const bind = port => { const u = dgram.createSocket({ type: 'udp4', reuseAddr: true }); u.on('message', (m, from) => onAsk(u, m, from)); u.on('error', e => { console.error("Phones can't find this computer by themselves:", e.message); u.close(); }); u.bind(port); };
+  bind(PORT);
+  if (PORT !== 8788) bind(8788); // phones always ask the usual port first
 }
 
 // ---- the tray program: one JSON message on each line, marked with @@ ----

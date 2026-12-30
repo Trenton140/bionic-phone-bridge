@@ -1,11 +1,13 @@
 // Sends a message through Bionic's own window, using the debug port that "Bionic for phone" opens on this PC only.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { lmHome, readJson } from './paths.mjs';
 import { localesDir } from './bionic.mjs';
 import { translations } from './lang.mjs';
 
-const portFile = path.join(process.env.APPDATA, 'Bionic', 'DevToolsActivePort');
+// APPDATA is unset when Node runs without a user profile (service, scheduled task); fall back to the usual Roaming folder.
+const portFile = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Bionic', 'DevToolsActivePort');
 const wait = ms => new Promise(r => setTimeout(r, ms));
 export class SendError extends Error { constructor(code) { super(code); this.code = code; } }
 
