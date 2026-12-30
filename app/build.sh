@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# DEBUG=1 makes a test version whose screens can be inspected from the computer.
 # Builds a signed APK with the Android command-line tools (no Gradle, so it stays light on memory).
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -7,7 +8,7 @@ SDK="${ANDROID_HOME:-$LOCALAPPDATA/Android/Sdk}"; BT="$SDK/build-tools/${BUILD_T
 : "${JAVA_HOME:?Set JAVA_HOME to your JDK folder}"; export JAVA_HOME; J="$JAVA_HOME/bin"
 rm -rf build && mkdir -p build/gen build/classes build/dex build/assets && cp ../bridge/ui/* build/assets/
 "$BT/aapt2.exe" compile --dir res -o build/res.zip
-"$BT/aapt2.exe" link -I "$JAR" -A build/assets --manifest AndroidManifest.xml --java build/gen -o build/base.apk build/res.zip
+"$BT/aapt2.exe" link ${DEBUG:+--debug-mode} -I "$JAR" -A build/assets --manifest AndroidManifest.xml --java build/gen -o build/base.apk build/res.zip
 "$J/javac.exe" -nowarn --release 17 -classpath "$JAR" -d build/classes build/gen/app/bionicphone/R.java src/app/bionicphone/*.java
 "$BT/d8.bat" --release --min-api 29 --lib "$JAR" --output build/dex $(find build/classes -name '*.class')
 (cd build/dex && "$J/jar.exe" uf ../base.apk classes.dex)
@@ -17,6 +18,6 @@ if [ ! -f signing/key.jks ]; then
   "$J/keytool.exe" -genkeypair -keystore signing/key.jks -storepass:file signing/password.txt -keypass:file signing/password.txt -alias app -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Bionic Phone" 2>/dev/null
 fi
 V=$(sed -n 's/.*versionName="\([^"]*\)".*/\1/p' AndroidManifest.xml)
-"$BT/apksigner.bat" sign --ks signing/key.jks --ks-pass file:signing/password.txt --out "../BionicPhone-$V.apk" build/aligned.apk
-"$BT/apksigner.bat" verify --print-certs "../BionicPhone-$V.apk" | head -2
-ls -la "../BionicPhone-$V.apk"
+"$BT/apksigner.bat" sign --ks signing/key.jks --ks-pass file:signing/password.txt --out "../BionicPhone-$V${DEBUG:+-debug}.apk" build/aligned.apk
+"$BT/apksigner.bat" verify --print-certs "../BionicPhone-$V${DEBUG:+-debug}.apk" | head -2
+ls -la "../BionicPhone-$V${DEBUG:+-debug}.apk"

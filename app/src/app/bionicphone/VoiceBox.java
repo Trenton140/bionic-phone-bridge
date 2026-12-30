@@ -96,7 +96,10 @@ final class VoiceBox {
                 for (int at = 0; at < b.length && p.round == round; ) { int k = t.write(b, at, b.length - at); if (k <= 0) break; at += k; written += k; }
             }
             if (written == 0) { if (p.failed && p.round == round) { a.runOnUiThread(() -> own(p)); return; } } // read it with the phone's voice instead
-            else { t.stop(); int frames = written / 2; for (int i = 0; i < 100 && p.round == round && t.getPlaybackHeadPosition() < frames - 200; i++) Thread.sleep(60); }
+            else { // a little silence pushes the last words out of the buffer. Then wait until they were really heard
+                int frames = written / 2; byte[] calm = new byte[4800]; long end = System.nanoTime() + (frames / 24 + 1500) * 1_000_000L;
+                while (p.round == round && t.getPlaybackHeadPosition() < frames && System.nanoTime() < end) { t.write(calm, 0, calm.length, AudioTrack.WRITE_NON_BLOCKING); Thread.sleep(30); }
+            }
             done(p);
         } catch (InterruptedException | IllegalStateException e) { if (p.round == round) done(p); }
         finally { if (t != null) { track = null; t.release(); } }
@@ -105,7 +108,9 @@ final class VoiceBox {
     // ---- listening ----
     private SpeechRecognizer ears; private boolean listening; private String partial = "";
     static boolean canListen(Context c) { return SpeechRecognizer.isRecognitionAvailable(c); }
-    void listen() {
+    private int hiccups; // recognition that stopped by itself is tried again before you hear about it
+    void listen() { hiccups = 0; listen0(); }
+    private void listen0() {
         a.runOnUiThread(() -> {
             if (!canListen(a)) { page.tell("notHeard", "\"This phone has no speech recognition. Install or turn on Google's Speech Services.\""); return; }
             stopNow(); partial = ""; listening = true;
@@ -114,15 +119,17 @@ final class VoiceBox {
             ears.setRecognitionListener(new RecognitionListener() {
                 private String text(Bundle b) { ArrayList<String> l = b == null ? null : b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION); return l == null || l.isEmpty() ? "" : l.get(0); }
                 private boolean old() { return ears != mine || !listening; }
-                public void onReadyForSpeech(Bundle b) { } public void onBeginningOfSpeech() { } public void onBufferReceived(byte[] b) { } public void onEndOfSpeech() { } public void onEvent(int t, Bundle b) { }
+                public void onReadyForSpeech(Bundle b) { hiccups = 0; } public void onBeginningOfSpeech() { } public void onBufferReceived(byte[] b) { } public void onEndOfSpeech() { } public void onEvent(int t, Bundle b) { }
                 public void onRmsChanged(float db) { if (!old()) page.tell("loud", String.format(Locale.ROOT, "%.2f", Math.max(0, Math.min(1, (db + 2) / 12)))); }
                 public void onPartialResults(Bundle b) { String t = text(b); if (!old() && !t.isEmpty()) { partial = t; page.tell("hearing", JSONObject.quote(t)); } }
                 public void onResults(Bundle b) { if (old()) return; listening = false; String t = text(b); page.tell("heardYou", JSONObject.quote(t.isEmpty() ? partial : t)); }
                 public void onError(int e) {
                     if (old()) return; listening = false;
+                    boolean passing = e == SpeechRecognizer.ERROR_CLIENT || e == SpeechRecognizer.ERROR_SERVER || e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || e == 11; // 11: the service restarted
+                    if (passing && partial.isEmpty() && ++hiccups <= 3) { listening = true; a.getWindow().getDecorView().postDelayed(() -> { if (ears == mine && listening) listen0(); }, 350L * hiccups); return; }
                     if (!partial.isEmpty() && e != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) { page.tell("heardYou", JSONObject.quote(partial)); return; }
                     page.tell("notHeard", e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ? "\"quiet\"" : e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ? "\"Allow the microphone in Android's settings, then tap to try again.\""
-                        : e == SpeechRecognizer.ERROR_NETWORK || e == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ? "\"Speech recognition needs the internet on this phone. Tap to try again.\"" : e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? "\"The microphone is busy. Tap to try again.\"" : "\"Speech recognition stopped. Tap to try again.\"");
+                        : e == SpeechRecognizer.ERROR_NETWORK || e == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ? "\"Speech recognition needs the internet on this phone. Tap to try again.\"" : e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? "\"The microphone is busy. Tap to try again.\"" : JSONObject.quote("Speech recognition stopped (" + e + "). Tap to try again."));
                 }
             });
             ears.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true).putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, a.getPackageName()));
