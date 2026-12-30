@@ -663,7 +663,7 @@ public class MainActivity extends Activity {
     }
     private void showNote(String title, String words) { LinearLayout col = column(); col.addView(text(title, 26, R.color.ink, true)); col.addView(text(words, 16, R.color.soft, false)); show(col, null); }
 
-    private void closeWeb() { pageReady = pageBack = false; if (web != null) { root.removeView(web); web.destroy(); web = null; } hookBack(); }
+    private void closeWeb() { pageReady = pageBack = false; if (voice != null) { voice.converse(false, null); voice.hush(); } if (web != null) { root.removeView(web); web.destroy(); web = null; } hookBack(); }
     @Override protected void onStop() {
         // Keep an eye on a running task only while you're away from the app, and only if there is one.
         if (!WatchService.WORK.isEmpty() && prefs.getBoolean("notify", false) && mayNotify() && !isChangingConfigurations())

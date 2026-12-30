@@ -991,7 +991,8 @@ async function addPhotos(files) {
 $('file').onchange = () => { addPhotos($('file').files); $('file').value = ''; };
 $('addPhoto').onclick = attachSheet;
 $('stopEdit').onclick = () => { editing = null; setText(''); };
-$('mic').onclick = () => { buzz('tap'); if (phone.record && status?.voice?.key && status.voice.on) phone.record(); else phone.dictate(); };
+$('mic').onclick = () => { buzz('tap'); if (speaking) { hush(); speaking = false; views.clear(); draw(); } // or it would write down its own voice
+  if (phone.record && status?.voice?.key && status.voice.on) phone.record(); else phone.dictate(); };
 
 function clearPending() { pending = null; pendingNode = null; store.set('outgoing', null); drawSend(); }
 function drawPending() {
@@ -1229,7 +1230,7 @@ $('new').append(icon('plus'), 'New chat');
 if (canAttach()) $('addPhoto').setAttribute('aria-label', 'Add photos or files');
 $('addPhoto').hidden = !phone && /Android/.test(navigator.userAgent); // the first version of the Android app can't pick photos
 $('mic').hidden = !phone?.dictate; $('talk').hidden = !phone?.listen;
-$('talk').onclick = startTalk; $('talkEnd').onclick = () => history.back(); $('orb').onclick = tapTalk; $('talkVoice').onclick = () => { if (talking && talking.state !== 'paused') { talking.turn = null; talking.stop?.(); phone.stopListening(); hush(); talking.state = 'paused'; drawTalk(); } voiceSheet(); };
+$('talk').onclick = startTalk; $('talkEnd').onclick = () => history.back(); $('orb').onclick = tapTalk; $('talkMute').onclick = muteTalk; $('talkVoice').onclick = () => { if (talking && talking.state !== 'paused') { talking.turn = null; talking.stop?.(); phone.stopListening(); hush(); talking.state = 'paused'; drawTalk(); } voiceSheet(); };
 drawList(); drawPc(); drawState(); drawPcPick();
 if (history.state?.speed) showSpeed(true, true); // after a reload
 if (history.state?.chat) show(history.state.chat);

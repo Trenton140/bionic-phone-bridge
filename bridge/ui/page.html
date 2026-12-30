@@ -188,6 +188,8 @@ dl{display:grid;grid-template-columns:1fr auto;gap:9px 16px;margin:0;padding:12p
 #talkState { padding: 0 28px 14px; color: var(--soft); text-align: center; }
 #talkIt .sources { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 16px; margin: 10px 0 0; font-size: 14px; } #talkIt .sources a { color: var(--accent); padding: 8px 0; }
 #talkIt { align-self: stretch; height: 30%; overflow: auto; padding: 14px 28px 28px; font-size: 18px; line-height: 1.5; text-align: center; }
+#talkMute { display: flex; align-items: center; gap: 10px; min-height: 60px; padding: 0 28px; margin: 4px 0 20px; border-radius: 30px; background: var(--tint); color: var(--onTint); font-weight: 600; flex: none; }
+#talkMute.off { background: var(--ink); color: var(--bg); } #talkMute i { display: grid; }
 .state { width: 10px; height: 10px; border-radius: 50%; flex: none; margin: 7px 14px 0 22px; background: var(--accent); }
 .state.warn { background: #c98a1b; } .state.bad { background: #c2453a; } .state.info { background: var(--soft); }
 .found { display: flex; align-items: flex-start; padding: 9px 22px 9px 0; }
@@ -231,6 +233,7 @@ dl{display:grid;grid-template-columns:1fr auto;gap:9px 16px;margin:0;padding:12p
   <button id="orb" aria-label="Talk"><canvas id="glow" aria-hidden="true"></canvas><i></i></button>
   <div id="talkState" role="status"></div>
   <div id="talkIt"></div>
+  <button id="talkMute" class="tap"><i></i><span></span></button>
 </div>
 <input type="file" id="file" accept="image/*" multiple hidden><input type="file" id="anyfile" multiple hidden><input type="file" id="camera" accept="image/*" capture="environment" hidden>
 <div id="saving" role="status" hidden></div>

@@ -38,7 +38,7 @@ final class Ears {
 
     void start(InputStream instead) { if (on) return; on = true; thread = new Thread(() -> run(instead), "ears"); thread.start(); }
     void stop() {
-        on = false; Said s = now; now = null; if (s != null) { s.done = true; s.sound.add(END); shut(s); }
+        on = false; Said s = now; now = null; if (s != null) { boolean waits = s.over && !s.cut && !s.done; s.done = true; s.sound.add(END); shut(s); if (waits) mouth.resume(); } // it had stopped to hear you out
         a.runOnUiThread(() -> { if (rec != null) { rec.cancel(); rec.destroy(); rec = null; } });
     }
     boolean open() { return on; }
