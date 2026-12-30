@@ -1,4 +1,4 @@
-package com.trenton.bionicphone;
+package app.bionicphone;
 
 import android.app.*;
 import android.content.*;

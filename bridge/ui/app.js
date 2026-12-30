@@ -199,7 +199,9 @@ function pcCard(box, inSheet) {
   const say = (a, b, cls) => words.append(el('b', '', a), el('span', cls ?? '', b));
   top.append(words);
   const name = m?.name ?? 'The model';
-  if (!s) say(name, online ? 'Checking' : `Can't reach ${pcName()}`);
+  if (phone?.offline?.()) { say('No computer yet', 'Your chats stay on this phone'); top.append(button('Connect', () => phone.addPc(), 'btn main')); return box.replaceChildren(top); }
+  if (!online && status !== null || !online && net.misses > 1) { say(`Can't reach ${pcName()}`, phone?.canWake?.() ? 'It may be asleep. New chats start on this phone.' : 'New chats start on this phone.'); top.prepend(el('i', 'dot off')); if (phone?.canWake?.()) { const w = button('Wake it', () => { buzz('tap'); w.disabled = true; setTimeout(() => { w.disabled = false; }, 8000); phone.wakePc(); }, 'btn main'); top.append(w); } return box.replaceChildren(top); }
+  if (!s) say(name, 'Checking');
   else if (m.seconds != null) { say(`${s === 'loading' ? 'Loading' : 'Unloading'} ${name}`, `${m.seconds} s`); top.prepend(el('i', 'dot on')); }
   else if (asking) { say(`Unload ${name}?`, busy || asking === 'working' ? "It's working. Unloading cuts it off." : 'It has to load again before the next message.'); top.append(button('Cancel', () => { asking = false; drawPc(); }, 'link'), button('Unload', () => setModel('unload', !!(busy || asking === 'working')), 'btn main')); }
   else if (s === 'loaded') { say(`${name} is loaded`, bad || (busy ? 'Working' : 'Ready' + (m.minutesLeft ? `, unloads in ${m.minutesLeft} min` : '')), bad && 'bad'); top.prepend(el('i', 'dot' + (busy ? ' on' : ''))); top.append(button('Unload', () => { asking = true; modelNote = ''; drawPc(); })); }
@@ -213,11 +215,12 @@ function pcCard(box, inSheet) {
 }
 let pcKey = '';
 function drawPc() {
-  const key = JSON.stringify([status?.model, status?.gpu, status?.cpuFan, status?.ram, status?.busy, status?.speed, status?.battery, asking, modelNote, online, chats.some(c => c.working)]);
+  const key = JSON.stringify([status?.model, status?.gpu, status?.cpuFan, status?.ram, status?.busy, status?.speed, status?.battery, asking, modelNote, online, net.misses > 1, chats.some(c => c.working)]);
   if (key === pcKey) return;
   pcKey = key;
   if (!open) pcCard($('pc'));
   if (sheet.open && sheetDraw === drawPcSheet) drawPcSheet();
+  $('strip').hidden = !online;
   const g = status?.gpu, r = status?.ram, bit = (a, b) => { const s = el('span', '', a + ' '); s.append(el('b', '', b)); return s; };
   $('strip').replaceChildren(...(g ? [bit('GPU', g.watts != null ? g.watts + ' W' : g.temp + ' °C'), bit(status?.battery ? 'VRAM' : 'GPU memory', g.usedGB + ' GB')] : []), ...(r ? [bit('RAM', r.usedGB + ' GB')] : []), ...(status?.battery ? [stripBattery(status.battery)] : []));
 }
@@ -1204,7 +1207,7 @@ async function tick() {
   ticking = true;
   try {
     const before = status?.ui, s = await get('/api/status', { quiet: true, most: net.slow ? 20000 : 10000 });
-    if (before && before !== s.ui && !text.value && !pending && !sheet.open && !clips.length && !pics.length && !editing && !saving.size && !recording) return location.reload(); // the bridge was updated
+    if (before && before !== s.ui && !text.value && !pending && !sheet.open && !clips.length && !pics.length && !editing && !saving.size && !recording) return phone?.refresh ? (status.ui = s.ui, phone.refresh()) : location.reload(); // the bridge was updated
     const back = !online; status = s; online = true; unpaired = false; odd = '';
     if (back) { resume(); listen(); backOnline(); }
     if (!open || turns++ % 3 === 0) { await fetchChats(); if (!open) drawList(); }

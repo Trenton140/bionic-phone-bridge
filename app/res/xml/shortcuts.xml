@@ -1,5 +1,5 @@
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
   <shortcut android:shortcutId="new" android:enabled="true" android:icon="@drawable/plus" android:shortcutShortLabel="@string/new_chat">
-    <intent android:action="com.trenton.bionicphone.NEW" android:targetPackage="com.trenton.bionicphone" android:targetClass="com.trenton.bionicphone.MainActivity"/>
+    <intent android:action="app.bionicphone.NEW" android:targetPackage="app.bionicphone" android:targetClass="app.bionicphone.MainActivity"/>
   </shortcut>
 </shortcuts>

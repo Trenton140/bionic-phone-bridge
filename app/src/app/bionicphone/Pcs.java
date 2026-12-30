@@ -1,4 +1,4 @@
-package com.trenton.bionicphone;
+package app.bionicphone;
 
 import android.content.SharedPreferences;
 import java.util.*;
@@ -10,7 +10,8 @@ final class Pcs {
         String id, name, token;                        // id: the certificate's fingerprint
         List<String> hosts = new ArrayList<>();        // newest first
         volatile String works;                         // the address that answered last
-        JSONObject json() throws JSONException { return new JSONObject().put("id", id).put("name", name).put("token", token).put("hosts", new JSONArray(hosts)); }
+        JSONArray wake = new JSONArray();              // [{ mac, to }]: how to wake it
+        JSONObject json() throws JSONException { return new JSONObject().put("id", id).put("name", name).put("token", token).put("hosts", new JSONArray(hosts)).put("wake", wake); }
     }
     private static List<One> list;
     private static String current;
@@ -27,6 +28,7 @@ final class Pcs {
                     p.id = o.getString("id"); p.name = o.getString("name"); p.token = o.getString("token");
                     JSONArray h = o.getJSONArray("hosts");
                     for (int k = 0; k < h.length(); k++) p.hosts.add(h.getString(k));
+                    if (o.optJSONArray("wake") != null) p.wake = o.getJSONArray("wake");
                     list.add(p);
                 }
             } else if (prefs.contains("token") && prefs.contains("fingerprint")) { // paired with an older version of the app, which knew one PC
@@ -69,7 +71,8 @@ final class Pcs {
         boolean renamed = !name.isEmpty() && !name.equals(p.name);
         if (renamed) p.name = name;
         List<String> now = new ArrayList<>(h);
-        if (renamed || !now.equals(p.hosts)) { p.hosts = now; if (list != null && list.contains(p)) save(prefs); }
+        JSONArray w = says.optJSONArray("wake"); boolean wakes = w != null && w.length() > 0 && !w.toString().equals(p.wake.toString()); if (wakes) p.wake = w;
+        if (renamed || wakes || !now.equals(p.hosts)) { p.hosts = now; if (list != null && list.contains(p)) save(prefs); }
         p.works = host;
         return renamed;
     }

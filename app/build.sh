@@ -5,10 +5,10 @@ cd "$(dirname "$0")"
 # Needs JDK 17 or newer (JAVA_HOME), and build-tools and platform android-36 from the Android SDK. Run it in Git Bash.
 SDK="${ANDROID_HOME:-$LOCALAPPDATA/Android/Sdk}"; BT="$SDK/build-tools/${BUILD_TOOLS:-36.1.0}"; JAR="$SDK/platforms/android-36/android.jar"
 : "${JAVA_HOME:?Set JAVA_HOME to your JDK folder}"; export JAVA_HOME; J="$JAVA_HOME/bin"
-rm -rf build && mkdir -p build/gen build/classes build/dex
+rm -rf build && mkdir -p build/gen build/classes build/dex build/assets && cp ../bridge/ui/* build/assets/
 "$BT/aapt2.exe" compile --dir res -o build/res.zip
-"$BT/aapt2.exe" link -I "$JAR" --manifest AndroidManifest.xml --java build/gen -o build/base.apk build/res.zip
-"$J/javac.exe" -nowarn --release 17 -classpath "$JAR" -d build/classes build/gen/com/trenton/bionicphone/R.java src/com/trenton/bionicphone/*.java
+"$BT/aapt2.exe" link -I "$JAR" -A build/assets --manifest AndroidManifest.xml --java build/gen -o build/base.apk build/res.zip
+"$J/javac.exe" -nowarn --release 17 -classpath "$JAR" -d build/classes build/gen/app/bionicphone/R.java src/app/bionicphone/*.java
 "$BT/d8.bat" --release --min-api 29 --lib "$JAR" --output build/dex $(find build/classes -name '*.class')
 (cd build/dex && "$J/jar.exe" uf ../base.apk classes.dex)
 "$BT/zipalign.exe" -f 4 build/base.apk build/aligned.apk

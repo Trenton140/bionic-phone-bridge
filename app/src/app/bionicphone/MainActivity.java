@@ -1,4 +1,4 @@
-package com.trenton.bionicphone;
+package app.bionicphone;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
@@ -28,8 +28,14 @@ public class MainActivity extends Activity {
     private String waitingKind, waitingData;
     private ValueCallback<Uri[]> picking;
     private Object backCallback;
-    private android.speech.tts.TextToSpeech voice;
-    private static final int PICK = 1, SPEECH = 2, NOTIFY = 3, MICROPHONE = 4, CAMERA = 5;
+    private VoiceBox voice;
+    private boolean alone; // used without any computer
+    private volatile String origin; // the address the page was opened at
+    private volatile int looking; // so only the newest search for computers goes on
+    static volatile boolean showing; // the app is on screen
+    private Scan scan;
+    private static final int PICK = 1, SPEECH = 2, NOTIFY = 3, MICROPHONE = 4, CAMERA = 5, SCANNER = 6, LISTEN = 7, SHOOT = 8;
+    static final String VERSION = "4.0";
     private Uri shot; // where the camera app puts a new photo
     private final java.util.Set<String> stopped = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
     private static int downloads;
@@ -49,7 +55,9 @@ public class MainActivity extends Activity {
             return in;
         });
         setContentView(root);
+        voice = new VoiceBox(this, prefs, this::tell);
         pc = Pcs.current(prefs);
+        CheckJob.plan(this, prefs.getBoolean("notify", false) && pc != null);
         openCurrent();
         if (b == null) take(getIntent());
     }
@@ -74,9 +82,9 @@ public class MainActivity extends Activity {
     private boolean use(String id) {
         Pcs.One p = Pcs.get(prefs, id);
         if (p == null) return false;
-        if (pc == p && web != null) return true;
+        if (pc == p && web != null && !alone) return true;
         Pcs.use(prefs, id);
-        pc = p;
+        pc = p; alone = false;
         showChats();
         return true;
     }
@@ -103,7 +111,38 @@ public class MainActivity extends Activity {
 
     /** What the page may ask Android to do. Only a paired computer's own page ever runs here. */
     private final class Phone {
-        private final Pcs.One mine; // the computer this page came from
+        private final Pcs.One mine; // the computer this page belongs to, or null without one
+        private SharedPreferences memory() { return getSharedPreferences("page." + (mine == null ? "none" : mine.id.substring(0, 16)), MODE_PRIVATE); }
+        @JavascriptInterface public String version() { return VERSION; }
+        @JavascriptInterface public boolean offline() { return mine == null; }
+        @JavascriptInterface public String load(String k) { return memory().getString(k, ""); }
+        @JavascriptInterface public void save(String k, String v) { memory().edit().putString(k, v).apply(); }
+        @JavascriptInterface public String ownLoad(String k) { return getSharedPreferences("own", MODE_PRIVATE).getString(k, ""); }
+        @JavascriptInterface public void ownSave(String k, String v) { getSharedPreferences("own", MODE_PRIVATE).edit().putString(k, v).apply(); }
+        /** The computer has newer screens than the ones kept here. */
+        @JavascriptInterface public void refresh() { if (mine != null) new Thread(() -> { if (Screens.update(MainActivity.this, prefs, mine)) runOnUiThread(() -> { if (web != null && pc == mine) web.reload(); }); }).start(); }
+        @JavascriptInterface public boolean canWake() { return mine != null && mine.wake.length() > 0; }
+        @JavascriptInterface public void wakePc() { if (mine != null) new Thread(() -> { boolean ok = Find.wake(mine.wake, mine.hosts); tell("toast", ok ? "\"Wake-up signal sent. This can take a minute.\"" : "\"The signal couldn't be sent. Check your phone's connection.\""); }).start(); }
+        @JavascriptInterface public void say(String id, String t, String v, String from) { voice.say(id, t, from.isEmpty() ? "" : v, mine, "pc".equals(from)); }
+        @JavascriptInterface public void hush() { voice.hush(); }
+        @JavascriptInterface public void listen() { runOnUiThread(() -> { if (checkSelfPermission("android.permission.RECORD_AUDIO") == android.content.pm.PackageManager.PERMISSION_GRANTED) voice.listen(); else requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, LISTEN); }); }
+        @JavascriptInterface public void stopListening() { voice.stopListening(false); }
+        @JavascriptInterface public void stopListening(boolean answer) { voice.stopListening(answer); }
+        @JavascriptInterface public void awake(boolean on) { runOnUiThread(() -> { if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); }); }
+        @JavascriptInterface public boolean hasKey() { return Gemini.has(prefs); }
+        @JavascriptInterface public void askKey() { runOnUiThread(MainActivity.this::askKey); }
+        @JavascriptInterface public void stopGemini(String id) { Gemini.stop(id); }
+        @JavascriptInterface public void gemini(String id, String list, boolean spoken) {
+            new Thread(() -> {
+                org.json.JSONObject last = new org.json.JSONObject();
+                try {
+                    last.put("id", id).put("end", true);
+                    try { Gemini.chat(prefs, id, new org.json.JSONArray(list), spoken, (b, t) -> { try { tell("gemini", new org.json.JSONObject().put("id", id).put("add", t).toString()); } catch (org.json.JSONException ignored) { } return true; }); }
+                    catch (java.io.IOException e) { last.remove("end"); last.put("error", e instanceof Gemini.Trouble ? e.getMessage() : "google"); }
+                } catch (org.json.JSONException ignored) { }
+                tell("gemini", last.toString());
+            }).start();
+        }
         Phone(Pcs.One mine) { this.mine = mine; }
         @JavascriptInterface public String pcs() {
             org.json.JSONArray a = new org.json.JSONArray();
@@ -128,7 +167,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void managePcs() { runOnUiThread(MainActivity.this::showPcs); }
         @JavascriptInterface public void moveChat(String project, String id, String to) {
             Pcs.One there = Pcs.get(prefs, to);
-            if (there == null || there == mine) return;
+            if (there == null || mine == null || there == mine) return;
             new Thread(() -> {
                 String error = "failed";
                 try {
@@ -150,12 +189,12 @@ public class MainActivity extends Activity {
                 : new int[]{android.R.color.system_neutral1_900, android.R.color.system_neutral1_800, android.R.color.system_neutral1_100, android.R.color.system_neutral2_300, android.R.color.system_neutral2_700, android.R.color.system_accent1_200, android.R.color.system_accent1_800, android.R.color.system_accent1_700, android.R.color.system_accent1_100, android.R.color.system_neutral2_800};
             String[] n = {"bg", "card", "ink", "soft", "line", "accent", "onAccent", "tint", "onTint", "code"};
             org.json.JSONObject o = new org.json.JSONObject();
-            try { for (int k = 0; k < n.length; k++) o.put(n[k], String.format("#%06x", getColor(c[k]) & 0xffffff)); } catch (org.json.JSONException ignored) { }
+            try { for (int k = 0; k < n.length; k++) o.put(n[k], String.format(java.util.Locale.ROOT, "#%06x", getColor(c[k]) & 0xffffff)); } catch (org.json.JSONException ignored) { }
             return o.toString();
         }
         @JavascriptInterface public void ready() { runOnUiThread(() -> { pageReady = true; if (waitingKind != null) { String k = waitingKind; waitingKind = null; tell(k, waitingData); } }); }
         @JavascriptInterface public void canGoBack(boolean yes) { runOnUiThread(() -> { pageBack = yes; hookBack(); }); }
-        @JavascriptInterface public void busy(String json) { WatchService.busy(mine.id, json); }
+        @JavascriptInterface public void busy(String json) { if (mine != null) WatchService.busy(mine.id, json); }
         @JavascriptInterface public void haptic(String kind) {
             int k = android.os.Build.VERSION.SDK_INT < 30 ? HapticFeedbackConstants.VIRTUAL_KEY
                 : "error".equals(kind) ? HapticFeedbackConstants.REJECT : "send".equals(kind) || "done".equals(kind) || "ask".equals(kind) ? HapticFeedbackConstants.CONFIRM
@@ -164,17 +203,18 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public void copy(String t) { runOnUiThread(() -> getSystemService(android.content.ClipboardManager.class).setPrimaryClip(android.content.ClipData.newPlainText("Bionic Phone", t))); }
         @JavascriptInterface public void share(String t) { String cut = t.substring(0, Math.min(t.length(), 100000)); runOnUiThread(() -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, cut), null))); }
-        @JavascriptInterface public void download(String path, String name) { if (path.startsWith("/api/file")) new Thread(() -> download0(mine, path, name)).start(); }
+        @JavascriptInterface public void download(String path, String name) { if (mine != null && path.startsWith("/api/file")) new Thread(() -> download0(mine, path, name)).start(); }
         @JavascriptInterface public void cancelDownload(String id) { stopped.add(id); }
         /** Tells the page that this version can pick any file. */
         @JavascriptInterface public boolean files() { return true; }
         /** The page lost its PC for a while. If the PC answers at another address, such as after leaving home, go on there. */
         @JavascriptInterface public void findPc(String chat) {
+            if (mine == null) return;
             new Thread(() -> {
                 String was = mine.works;
                 try {
                     String now = Pc.reach(prefs, mine);
-                    if (now == null || now.equals(was)) return;
+                    if (now == null || now.equals(was) && now.equals(origin)) return;
                     runOnUiThread(() -> { if (pc != mine || web == null) return; showChats(); if (chat != null && chat.startsWith("{")) tell("open", chat); });
                 } catch (Pc.Unpaired ignored) { }
             }).start();
@@ -184,8 +224,6 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void record() { runOnUiThread(() -> { if (checkSelfPermission("android.permission.RECORD_AUDIO") == android.content.pm.PackageManager.PERMISSION_GRANTED) startRecording(); else requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, MICROPHONE); }); }
         @JavascriptInterface public void stopRecording(boolean keep) { runOnUiThread(() -> endRecording(keep, null)); }
         @JavascriptInterface public int level() { android.media.MediaRecorder r = recorder; try { return r == null ? 0 : r.getMaxAmplitude(); } catch (RuntimeException e) { return 0; } }
-        @JavascriptInterface public void speak(String t) { runOnUiThread(() -> say(t)); }
-        @JavascriptInterface public void stopSpeaking() { runOnUiThread(() -> { if (voice != null) voice.stop(); }); }
         @JavascriptInterface public void dictate() {
             runOnUiThread(() -> {
                 try { startActivityForResult(new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM), SPEECH); }
@@ -193,8 +231,8 @@ public class MainActivity extends Activity {
             });
         }
         @JavascriptInterface public boolean notifications() { return prefs.getBoolean("notify", false) && mayNotify(); }
-        @JavascriptInterface public void setNotifications(boolean on) { runOnUiThread(() -> { prefs.edit().putBoolean("notify", on).apply(); if (on) askToNotify(); }); }
-        @JavascriptInterface public void sent() { runOnUiThread(() -> { if (!prefs.contains("notify")) { prefs.edit().putBoolean("notify", true).apply(); askToNotify(); } }); }
+        @JavascriptInterface public void setNotifications(boolean on) { runOnUiThread(() -> { prefs.edit().putBoolean("notify", on).apply(); CheckJob.plan(MainActivity.this, on); if (on) askToNotify(); }); }
+        @JavascriptInterface public void sent() { runOnUiThread(() -> { if (!prefs.contains("notify")) { prefs.edit().putBoolean("notify", true).apply(); CheckJob.plan(MainActivity.this, true); askToNotify(); } }); }
     }
     /** Saves a file from the PC into Downloads. It only appears there once it has arrived completely. */
     private void download0(Pcs.One from, String path, String asked) {
@@ -230,14 +268,18 @@ public class MainActivity extends Activity {
         } finally { if (part != null) part.delete(); stopped.remove(id); }
     }
     @Override public void onRequestPermissionsResult(int code, String[] names, int[] given) {
+        boolean yes = given.length > 0 && given[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        if (code == SCANNER) { if (yes) showScan(); else android.widget.Toast.makeText(this, "Allow the camera in Android's settings, or type the code", android.widget.Toast.LENGTH_LONG).show(); }
+        if (code == SHOOT) { if (yes) takePhoto(); else { if (picking != null) picking.onReceiveValue(null); picking = null; tell("toast", "\"Allow the camera in Android's settings to take photos\""); } }
+        if (code == LISTEN) { if (yes) voice.listen(); else tell("notHeard", "\"Allow the microphone in Android's settings, then tap to try again.\""); }
         if (code != MICROPHONE) return;
-        if (given.length > 0 && given[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) startRecording();
+        if (yes) startRecording();
         else tell("norecording", "\"Allow the microphone in Android's settings to speak your messages\"");
     }
     private void startRecording() {
         endRecording(false, null);
         try {
-            if (voice != null) voice.stop();
+            voice.hush();
             recorded = new java.io.File(getCacheDir(), "speech.ogg");
             android.media.MediaRecorder r = android.os.Build.VERSION.SDK_INT >= 31 ? new android.media.MediaRecorder(this) : new android.media.MediaRecorder();
             recorder = r;
@@ -273,26 +315,14 @@ public class MainActivity extends Activity {
             startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName()));
         else { prefs.edit().putBoolean("askedNotify", true).apply(); requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, NOTIFY); }
     }
-    private void say(String t) {
-        if (voice != null) { read(t); return; }
-        voice = new android.speech.tts.TextToSpeech(this, ok -> runOnUiThread(() -> {
-            if (ok != android.speech.tts.TextToSpeech.SUCCESS || voice == null) { voice = null; tell("spoken", "null"); tell("toast", "\"Reading aloud isn't set up on this phone\""); return; }
-            voice.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
-                public void onStart(String id) { }
-                public void onDone(String id) { if ("last".equals(id)) tell("spoken", "null"); }
-                public void onError(String id) { tell("spoken", "null"); }
-            });
-            read(t);
-        }));
-    }
-    private void read(String t) {
-        voice.stop();
-        for (int at = 0; at < t.length(); ) {
-            int end = Math.min(t.length(), at + 3500);
-            if (end < t.length()) { int dot = t.lastIndexOf(". ", end); if (dot > at) end = dot + 1; }
-            voice.speak(t.substring(at, end), android.speech.tts.TextToSpeech.QUEUE_ADD, null, end >= t.length() ? "last" : "part");
-            at = end;
-        }
+    private void askKey() {
+        EditText e = field("Gemini key", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        FrameLayout f = new FrameLayout(this); f.setPadding(dp(22), dp(8), dp(22), 0); f.addView(e);
+        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(this).setTitle("Gemini key on this phone")
+            .setMessage("With your own key from aistudio.google.com/apikey, this phone can answer and read aloud with Google's Gemini when your computer can't be reached. What you write or say then goes to Google. The key stays encrypted on this phone.")
+            .setView(f).setNegativeButton("Cancel", null).setPositiveButton("Save", (d, w) -> { String k = e.getText().toString().trim(); if (k.length() < 20) tell("toast", "\"That doesn't look like a key\""); else tell("toast", Gemini.keep(prefs, k) ? "\"Key saved on this phone\"" : "\"The key couldn't be saved\""); tell("key", "null"); });
+        if (Gemini.has(prefs)) b.setNeutralButton("Remove key", (d, w) -> { Gemini.keep(prefs, null); tell("key", "null"); });
+        b.show();
     }
     @Override protected void onActivityResult(int code, int result, Intent d) {
         if (code == SPEECH && result == RESULT_OK && d != null) {
@@ -314,6 +344,14 @@ public class MainActivity extends Activity {
             picking.onReceiveValue(list.isEmpty() ? null : list.toArray(new Uri[0]));
             picking = null;
         }
+    }
+    private void takePhoto() {
+        try {
+            android.content.ContentValues c = new android.content.ContentValues();
+            c.put("_display_name", "Bionic " + System.currentTimeMillis() + ".jpg"); c.put("mime_type", "image/jpeg");
+            shot = getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, c);
+            startActivityForResult(new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).putExtra(android.provider.MediaStore.EXTRA_OUTPUT, shot).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION), CAMERA);
+        } catch (RuntimeException e) { dropShot(); if (picking != null) picking.onReceiveValue(null); picking = null; tell("toast", "\"The camera couldn't be opened\""); }
     }
     private void dropShot() { if (shot != null) try { getContentResolver().delete(shot, null, null); } catch (Exception ignored) { } shot = null; }
     /** While the page has somewhere to go back to, it handles Back. Otherwise Android shows its own preview of leaving the app. */
@@ -352,44 +390,98 @@ public class MainActivity extends Activity {
 
     // ---- pairing screen ----
     /** repairing: the computer this replaces, or null for a new one. back: where Back and Cancel lead, or null when there is nothing to go back to. */
-    private void showPairing(Pcs.One repairing, Runnable back) {
+    private void showPairing(Pcs.One repairing, Runnable back) { showPairing(repairing, back, null); }
+    private void showPairing(Pcs.One repairing, Runnable back, String host) {
         closeWeb();
+        int mine = ++looking;
+        pairFor = repairing; pairBack = back;
         LinearLayout col = column();
-        col.addView(text(repairing != null ? "Pair " + repairing.name + " again" : back != null ? "Add a computer" : "Connect to a computer", 26, R.color.ink, true));
-        col.addView(text("Open the Bionic Phone bridge on the computer. For a new pairing code, click its window and press Enter.", 16, R.color.soft, false));
+        col.addView(text(repairing != null ? "Pair " + repairing.name + " again" : back != null ? "Add a computer" : "Connect your computer", 26, R.color.ink, true));
+        col.addView(text("On your computer, click the Bionic Phone icon next to the clock and choose Pair a phone.", 16, R.color.soft, false));
+        col.addView(button("Scan the QR code", this::startScan));
+        TextView or = text("Or type the code. Computers on this network show up here:", 16, R.color.soft, false);
+        or.setPadding(0, dp(14), 0, 0);
+        LinearLayout found = new LinearLayout(this); found.setOrientation(LinearLayout.VERTICAL); found.setLayoutParams(gap());
+        TextView none = text("Looking for computers", 16, R.color.ink, false);
         EditText address = field("Computer's address", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        if (repairing != null && !repairing.hosts.isEmpty()) address.setText(repairing.hosts.get(0));
+        address.setText(host != null ? host : repairing != null && !repairing.hosts.isEmpty() ? repairing.hosts.get(0) : "");
         EditText code = field("Pairing code", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         TextView note = text("", 16, R.color.ink, false);
         note.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         Button go = button("Pair");
-        col.addView(address); col.addView(code); col.addView(note); col.addView(go);
+        col.addView(or); found.addView(none); col.addView(found); col.addView(address); col.addView(code); col.addView(note); col.addView(go);
         if (back != null) col.addView(quiet("Cancel", back));
-        go.setOnClickListener(v -> {
-            String h = address.getText().toString().trim();
-            String c = code.getText().toString().toUpperCase(java.util.Locale.ROOT).replaceAll("[^A-Z0-9]", "");
-            if (!Pcs.valid(h)) { note.setText("Enter the address shown in the bridge window, such as 192.168.1.20."); return; }
-            if (c.length() != 10) { note.setText("The code has 10 letters and numbers."); return; }
-            go.setEnabled(false);
-            note.setText("Connecting");
-            new Thread(() -> {
-                String error;
-                try {
-                    Pairing.Result r = Pairing.pair(h, c);
-                    Pcs.One p = new Pcs.One();
-                    p.id = r.fingerprint; p.token = r.token; p.name = repairing != null ? repairing.name : h; p.hosts.add(h);
-                    try { Pc.reach(prefs, p); } catch (Exception ignored) { } // learns its name and other addresses
-                    if (repairing != null && !repairing.id.equals(p.id) && repairing.name.equals(p.name)) Pcs.remove(prefs, repairing.id); // the bridge there was set up from scratch
-                    Pcs.add(prefs, p);
-                    runOnUiThread(() -> { pc = p; showChats(); });
-                    return;
-                } catch (Pairing.Problem p) { error = p.getMessage();
-                } catch (Exception e) { error = "Can't reach a computer at " + h + ". Check that the bridge is running there and that your phone is on the same network."; }
-                String shown = error;
-                runOnUiThread(() -> { note.setText(shown); go.setEnabled(true); });
-            }).start();
-        });
+        else if (repairing == null) col.addView(quiet("Start without a computer", () -> { alone = true; pc = null; showChats(); }));
+        go.setOnClickListener(v -> pair(address.getText().toString().trim(), code.getText().toString(), note, go));
         show(col, back);
+        java.util.Map<String, Button> rows = new java.util.HashMap<>();
+        new Thread(() -> {
+            while (looking == mine) {
+                Find.look(4000, x -> runOnUiThread(() -> {
+                    if (looking != mine) return;
+                    if (rows.isEmpty()) found.removeAllViews();
+                    Button b = rows.get(x.id);
+                    if (b == null) {
+                        b = button(x.name + ", " + x.host, () -> { address.setText(x.host); for (Button o : rows.values()) o.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0x22808080)); rows.get(x.id).setBackgroundTintList(android.content.res.ColorStateList.valueOf(getColor(R.color.accent) & 0x55ffffff)); code.requestFocus(); getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(code, 0); });
+                        b.setTextColor(getColor(R.color.ink)); b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0x22808080));
+                        rows.put(x.id, b); found.addView(b);
+                        if (address.getText().length() == 0) { address.setText(x.host); b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(getColor(R.color.accent) & 0x55ffffff)); }
+                    }
+                }));
+                runOnUiThread(() -> { if (looking == mine && rows.isEmpty()) none.setText("None found yet. Check that your phone and computer are on the same network, or type the address that the computer shows."); });
+            }
+        }).start();
+    }
+    private Pcs.One pairFor; private Runnable pairBack; // what the pairing screen was opened for
+    /** hosts: one address, or several with commas from a QR code. The first that answers is used. */
+    private void pair(String hosts, String typed, TextView note, Button go) {
+        String c = typed.toUpperCase(java.util.Locale.ROOT).replaceAll("[^A-Z0-9]", "");
+        java.util.List<String> all = new java.util.ArrayList<>();
+        for (String h : hosts.split(",")) if (Pcs.valid(h.trim())) all.add(h.trim());
+        if (all.isEmpty()) { note.setText("Choose your computer above, or type its address, such as 192.168.1.20."); return; }
+        if (c.length() != 10 && c.length() != 20) { note.setText("The code has 10 letters and numbers. A backup code has 20."); return; }
+        go.setEnabled(false);
+        note.setText("Connecting");
+        Pcs.One repairing = pairFor;
+        new Thread(() -> {
+            String error = null;
+            for (String h : all) try {
+                Pairing.Result r = Pairing.pair(h, c, (android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL).trim());
+                Pcs.One p = new Pcs.One();
+                p.id = r.fingerprint; p.token = r.token; p.name = repairing != null ? repairing.name : h; p.hosts.add(h);
+                try { Pc.reach(prefs, p); } catch (Exception ignored) { } // learns its name and other addresses
+                if (repairing != null && !repairing.id.equals(p.id) && repairing.name.equals(p.name)) Pcs.remove(prefs, repairing.id); // the bridge there was set up from scratch
+                Pcs.add(prefs, p);
+                runOnUiThread(() -> { alone = false; pc = p; showChats(); });
+                return;
+            } catch (Pairing.Problem p) { error = p.getMessage(); break;
+            } catch (Exception e) { error = "Can't reach the computer at " + h + ". Check that both are on the same network, then use Check my setup on the computer."; }
+            String shown = error;
+            runOnUiThread(() -> { note.setText(shown); go.setEnabled(true); });
+        }).start();
+    }
+    private void startScan() { if (checkSelfPermission("android.permission.CAMERA") == android.content.pm.PackageManager.PERMISSION_GRANTED) showScan(); else requestPermissions(new String[]{"android.permission.CAMERA"}, SCANNER); }
+    private void showScan() {
+        looking++;
+        FrameLayout f = new FrameLayout(this);
+        f.setBackgroundColor(Color.BLACK);
+        Runnable back = () -> showPairing(pairFor, pairBack);
+        TextView t = text("Point the camera at the QR code on your computer", 18, R.color.onAccent, false);
+        t.setTextColor(Color.WHITE); t.setGravity(Gravity.CENTER); t.setPadding(dp(24), dp(20), dp(24), dp(20)); t.setBackgroundColor(0x99000000); t.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        Button cancel = button("Type the code instead", back);
+        scan = new Scan(this, new Scan.Done() {
+            public void read(String text) {
+                String[] p = text.split(":", 4);
+                root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                pair(p.length == 4 ? p[3] : "", p.length > 2 ? p[2] : "", t, new Button(MainActivity.this) { @Override public void setEnabled(boolean on) { super.setEnabled(on); if (on) cancel.setText("Try again"); } });
+            }
+            public void failed() { back.run(); android.widget.Toast.makeText(MainActivity.this, "The camera couldn't start. Type the code instead.", android.widget.Toast.LENGTH_LONG).show(); }
+        });
+        f.addView(scan, new FrameLayout.LayoutParams(-1, -1));
+        f.addView(t, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+        FrameLayout.LayoutParams at = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM); at.setMargins(dp(24), 0, dp(24), dp(24));
+        f.addView(cancel, at);
+        backTo = back; hookBack(); root.removeAllViews(); root.addView(f, new FrameLayout.LayoutParams(-1, -1));
     }
 
     // ---- all connections: open, repair, remove, add. Works without reaching any computer. ----
@@ -413,11 +505,11 @@ public class MainActivity extends Activity {
             check(p, m -> { name.setText(p.name); state.setText(m); });
         }
         col.addView(button("Add a computer", () -> showPairing(null, this::showPcs)));
-        Runnable back = all.isEmpty() ? null : this::openCurrent;
+        Runnable back = all.isEmpty() ? null : this::openCurrent; looking++;
         if (back != null) col.addView(quiet("Back to chats", back));
         show(col, back);
     }
-    private void openCurrent() { pc = Pcs.current(prefs); if (pc != null) showChats(); else showPairing(null, null); }
+    private void openCurrent() { pc = Pcs.current(prefs); alone = pc == null && alone; if (pc != null || alone) showChats(); else showPairing(null, null); }
     /** Looks for one computer and says in words how it went. */
     private void check(Pcs.One p, java.util.function.Consumer<String> say) {
         new Thread(() -> {
@@ -439,7 +531,7 @@ public class MainActivity extends Activity {
         new android.app.AlertDialog.Builder(this).setTitle("Remove " + p.name + "?")
             .setMessage("Its chats stay on that computer. To use it from this phone again, you need a new pairing code.")
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Remove", (d, w) -> { Pcs.remove(prefs, p.id); WatchService.WORK.remove(p.id); if (Pcs.all(prefs).isEmpty()) showPairing(null, null); else showPcs(); }).show();
+            .setPositiveButton("Remove", (d, w) -> { new Thread(() -> { try { Pc.unpair(prefs, p); } catch (Exception ignored) { } }).start(); Pcs.remove(prefs, p.id); WatchService.WORK.remove(p.id); if (Pcs.all(prefs).isEmpty()) showPairing(null, null); else showPcs(); }).show();
     }
     private void showRepair(Pcs.One p) {
         closeWeb();
@@ -482,25 +574,22 @@ public class MainActivity extends Activity {
     // ---- chats ----
     private void showChats() {
         closeWeb();
-        backTo = null; hookBack();
+        backTo = null; hookBack(); looking++;
+        if (scan != null) { scan.close(); scan = null; }
         root.removeAllViews();
         Pcs.One using = pc;
+        android.content.pm.PackageInfo view = WebView.getCurrentWebViewPackage();
+        try { if (view != null && Integer.parseInt(view.versionName.split("\\.")[0]) < 105) { showNote("Update needed", "This app needs a newer Android System WebView. Update it in the Play Store, then open the app again."); return; } } catch (NumberFormatException ignored) { }
+        String host = using == null ? "phone.invalid" : using.works != null ? using.works : using.hosts.isEmpty() ? "phone.invalid" : using.hosts.get(0);
+        origin = host;
         web = new WebView(this);
         web.setBackgroundColor(Color.TRANSPARENT);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
+        s.setMediaPlaybackRequiresUserGesture(false);
         s.setCacheMode(WebSettings.LOAD_DEFAULT); // the PC decides: its pages are always checked, only pictures are kept
-        TextView waiting = text("Connecting to " + using.name, 18, R.color.soft, false);
-        waiting.setGravity(Gravity.CENTER);
-        ProgressBar turning = new ProgressBar(this); // only when it takes longer than a moment
-        turning.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(getColor(R.color.accent)));
-        FrameLayout.LayoutParams at0 = new FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER);
-        at0.topMargin = dp(56);
-        waiting.setAlpha(0); turning.setAlpha(0);
-        waiting.animate().alpha(1).setStartDelay(400).setDuration(150); turning.animate().alpha(1).setStartDelay(400).setDuration(150);
-        waiting.postDelayed(() -> { if (waiting.getParent() != null) waiting.setText("Connecting to " + using.name + "\nThe connection is slow"); }, 7000);
         web.addJavascriptInterface(new Phone(using), "Phone");
         web.setHapticFeedbackEnabled(false);
         web.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -510,13 +599,7 @@ public class MainActivity extends Activity {
                 picking = cb;
                 String[] want = p.getAcceptTypes();
                 boolean photos = want != null && want.length > 0 && want[0] != null && want[0].startsWith("image/");
-                if (photos && p.isCaptureEnabled()) try {
-                    android.content.ContentValues c = new android.content.ContentValues();
-                    c.put("_display_name", "Bionic " + System.currentTimeMillis() + ".jpg"); c.put("mime_type", "image/jpeg");
-                    shot = getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, c);
-                    startActivityForResult(new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).putExtra(android.provider.MediaStore.EXTRA_OUTPUT, shot).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION), CAMERA);
-                    return true;
-                } catch (RuntimeException e) { dropShot(); picking = null; tell("toast", "\"The camera couldn't be opened\""); return false; }
+                if (photos && p.isCaptureEnabled()) { if (checkSelfPermission("android.permission.CAMERA") == android.content.pm.PackageManager.PERMISSION_GRANTED) takePhoto(); else requestPermissions(new String[]{"android.permission.CAMERA"}, SHOOT); return true; }
                 if (!photos) try {
                     startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK);
                     return true;
@@ -527,70 +610,61 @@ public class MainActivity extends Activity {
             }
         });
         WebView current = web;
-        boolean[] settled = new boolean[1];
         web.setWebViewClient(new WebViewClient() {
-            private boolean failed;
-            { root.postDelayed(() -> { if (!settled[0] && web == current) fail("Check that your PC is on, the bridge is running, and your phone can reach it."); }, 45000); }
-            @Override public void onPageCommitVisible(WebView v, String url) { settled[0] = true; root.removeView(waiting); root.removeView(turning); }
+            // The screens come from the phone, so they open at once and also without a connection. Everything else is asked from the computer.
+            @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) { return "GET".equals(r.getMethod()) && host.equals(r.getUrl().getHost()) ? Screens.get(MainActivity.this, using, r.getUrl().getPath()) : null; }
             @Override public void onReceivedSslError(WebView v, SslErrorHandler handler, SslError error) {
                 boolean ours = false;
                 try {
                     SslCertificate c = error.getCertificate();
-                    ours = c.getX509Certificate() != null && Pairing.fingerprint(c.getX509Certificate()).equals(using.id);
+                    ours = using != null && c.getX509Certificate() != null && Pairing.fingerprint(c.getX509Certificate()).equals(using.id);
                 } catch (Exception ignored) { }
                 if (ours) handler.proceed();
-                else { handler.cancel(); fail("The computer at this address isn't the PC you paired with."); }
+                else handler.cancel(); // another computer has this address now; the search for ours goes on
             }
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 Uri u = r.getUrl();
-                if (using.works != null && u.toString().startsWith("https://" + using.works + ":8788/")) return false;
+                if (u.toString().startsWith("https://" + host + ":8788/")) return false;
                 if ("https".equals(u.getScheme()) && r.hasGesture())
                     try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) { }
                 return true;
             }
-            @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
-                if (r.isForMainFrame()) fail("Check that your PC is on, the bridge is running, and your phone can reach it.");
-            }
-            @Override public void onReceivedHttpError(WebView v, WebResourceRequest r, WebResourceResponse e) {
-                if (r.isForMainFrame()) fail(e.getStatusCode() == 401 ? "This phone is no longer paired. Choose Pair again." : "Your PC sent an unexpected answer.");
-            }
-            private void fail(String m) { if (!failed) { failed = true; settled[0] = true; root.post(() -> { if (web == current) showOffline(m); }); } }
         });
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
-        root.addView(waiting, new FrameLayout.LayoutParams(-1, -1));
-        root.addView(turning, at0);
+        CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);
+        String url = "https://" + host + ":8788";
+        if (using == null) { web.loadUrl(url + "/"); return; }
+        cm.setCookie(url, "bp=" + using.token + "; Path=/; Secure; HttpOnly; SameSite=Strict", ok -> { if (web == current) web.loadUrl(url + "/"); });
         new Thread(() -> {
-            String host = null, problem = "Check that " + using.name + " is on, its bridge is running, and your phone can reach it.";
-            try { host = Pc.reach(prefs, using); } catch (Pc.Unpaired e) { problem = "This phone is no longer paired with " + using.name + ". Choose Pair again."; }
-            String at = host, why = problem;
-            runOnUiThread(() -> {
-                if (web != current) return; // switched again meanwhile
-                if (at == null) { settled[0] = true; showOffline(why); return; }
-                String origin = "https://" + at + ":8788";
-                CookieManager cm = CookieManager.getInstance();
-                cm.setAcceptCookie(true);
-                cm.setCookie(origin, "bp=" + using.token + "; Path=/; Secure; HttpOnly; SameSite=Strict", ok -> { if (web == current) web.loadUrl(origin + "/"); });
-            });
+            String now = null; boolean gone = false;
+            try { now = Pc.reach(prefs, using); } catch (Pc.Unpaired e) { gone = true; }
+            if (web != current) return; // switched again meanwhile
+            if (gone) { runOnUiThread(() -> { if (web == current) showOffline("This phone is no longer paired with " + using.name + ". Choose Repair this connection."); }); return; }
+            if (now == null) return; // the page itself keeps trying
+            boolean moved = !now.equals(host), newer = Screens.update(this, prefs, using);
+            runOnUiThread(() -> { if (web != current) return; if (moved) showChats(); else if (newer) web.reload(); });
         }).start();
     }
+    private void showNote(String title, String words) { LinearLayout col = column(); col.addView(text(title, 26, R.color.ink, true)); col.addView(text(words, 16, R.color.soft, false)); show(col, null); }
 
     private void closeWeb() { pageReady = pageBack = false; if (web != null) { root.removeView(web); web.destroy(); web = null; } hookBack(); }
     @Override protected void onStop() {
         // Keep an eye on a running task only while you're away from the app, and only if there is one.
         if (!WatchService.WORK.isEmpty() && prefs.getBoolean("notify", false) && mayNotify() && !isChangingConfigurations())
             WatchService.start(this);
-        visible = false;
+        visible = showing = false;
         super.onStop();
     }
-    @Override protected void onStart() { super.onStart(); WatchService.stop(this); if (!visible) { visible = true; keepUp(); } }
-    @Override protected void onPause() { if (recorder != null) endRecording(false, "Recording stopped because you left the app"); super.onPause(); if (web != null) web.onPause(); }
+    @Override protected void onStart() { super.onStart(); showing = true; WatchService.stop(this); if (!visible) { visible = true; keepUp(); } }
+    @Override protected void onPause() { if (recorder != null) endRecording(false, "Recording stopped because you left the app"); super.onPause(); voice.stopListening(false); if (web != null) web.onPause(); }
     @Override protected void onResume() { super.onResume(); getSystemService(android.app.NotificationManager.class).cancelAll(); if (web != null) web.onResume(); }
-    @Override protected void onDestroy() { if (voice != null) { voice.shutdown(); voice = null; } closeWeb(); super.onDestroy(); }
+    @Override protected void onDestroy() { voice.close(); if (scan != null) scan.close(); looking++; closeWeb(); super.onDestroy(); }
     @SuppressWarnings("deprecation") @Override public void onBackPressed() { if (backTo != null) backTo.run(); else if (web != null && pageBack) web.evaluateJavascript("history.back()", null); else super.onBackPressed(); }
 
     // ---- small view helpers ----
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
-    private void show(View v, Runnable back) { backTo = back; hookBack(); root.removeAllViews(); ScrollView s = new ScrollView(this); s.setFillViewport(true); s.addView(v); root.addView(s); }
+    private void show(View v, Runnable back) { backTo = back; hookBack(); if (scan != null) { scan.close(); scan = null; } root.removeAllViews(); ScrollView s = new ScrollView(this); s.setFillViewport(true); s.addView(v); root.addView(s); }
     private LinearLayout column() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);

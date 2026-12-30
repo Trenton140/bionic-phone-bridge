@@ -1,4 +1,4 @@
-package com.trenton.bionicphone;
+package app.bionicphone;
 
 import android.content.SharedPreferences;
 import java.io.*;
@@ -16,14 +16,15 @@ final class Pc {
     static final class Refused extends IOException { Refused(String why) { super(why); } }
 
     /** Tries every known address at once and returns the first that really is this computer, or null. */
-    static String reach(SharedPreferences prefs, Pcs.One pc) throws Unpaired {
+    static String reach(SharedPreferences prefs, Pcs.One pc) throws Unpaired { return reach(prefs, pc, true); }
+    private static String reach(SharedPreferences prefs, Pcs.One pc, boolean searching) throws Unpaired {
         List<String> hosts = new ArrayList<>(pc.hosts);
         if (hosts.isEmpty()) return null;
         ExecutorService pool = Executors.newFixedThreadPool(hosts.size());
         try {
             CompletionService<Object[]> first = new ExecutorCompletionService<>(pool);
             for (String h : hosts) first.submit(() -> {
-                HttpsURLConnection c = connect(pc, h, "/api/ping", 12000, 12000);
+                HttpsURLConnection c = connect(pc, h, "/api/ping", 8000, 8000);
                 try {
                     int status = c.getResponseCode(); // fails here if the certificate is another computer's
                     if (status == 401) throw new Unpaired();
@@ -40,7 +41,11 @@ final class Pc {
             }
             pc.works = null;
             if (unpaired) throw new Unpaired();
-            return null;
+            if (!searching) return null;
+            String at = Find.where(pc.id, 2500); // the router may have given it a new address
+            if (at == null || hosts.contains(at)) return null;
+            Pcs.address(prefs, pc, at);
+            return reach(prefs, pc, false);
         } catch (InterruptedException e) { return null; }
         finally { pool.shutdownNow(); }
     }
@@ -95,11 +100,11 @@ final class Pc {
     }
 
     /** Answers a question from a notification. Asking twice is safe: the PC knows each question by its key. */
-    static void answer(SharedPreferences prefs, Pcs.One pc, String json) throws Exception {
+    static void answer(SharedPreferences prefs, Pcs.One pc, String json) throws Exception { // Android gives a notification button only a few seconds
         for (int n = 1; ; n++) try {
             String host = pc.works != null ? pc.works : reach(prefs, pc);
             if (host == null) throw new IOException("unreachable");
-            HttpsURLConnection c = connect(pc, host, "/api/answer", 10000, 20000);
+            HttpsURLConnection c = connect(pc, host, "/api/answer", 5000, 15000);
             try {
                 c.setRequestMethod("POST"); c.setDoOutput(true);
                 c.setRequestProperty("Content-Type", "application/json"); c.setRequestProperty("X-Bionic-Phone", "answer");
@@ -108,6 +113,18 @@ final class Pc {
             } finally { c.disconnect(); }
         } catch (Refused | Unpaired e) { throw e;
         } catch (IOException e) { pc.works = null; if (n >= 2) throw e; }
+    }
+
+    /** Text to one of Gemini's voices, through the computer. The caller reads the sound and closes it. */
+    static HttpsURLConnection speak(SharedPreferences prefs, Pcs.One pc, String json) throws Exception { return post(prefs, pc, "/api/speak", "speak", json); }
+    /** Tells the computer to forget this phone. */
+    static void unpair(SharedPreferences prefs, Pcs.One pc) throws Exception { post(prefs, pc, "/api/unpair", "answer", "{}").disconnect(); }
+    private static HttpsURLConnection post(SharedPreferences prefs, Pcs.One pc, String path, String what, String json) throws Exception {
+        String host = pc.works != null ? pc.works : reach(prefs, pc);
+        if (host == null) throw new IOException("unreachable");
+        HttpsURLConnection c = connect(pc, host, path, 8000, 40000);
+        c.setRequestMethod("POST"); c.setDoOutput(true); c.setRequestProperty("Content-Type", "application/json"); c.setRequestProperty("X-Bionic-Phone", what);
+        try { try (OutputStream o = c.getOutputStream()) { o.write(json.getBytes("UTF-8")); } checked(c); return c; } catch (IOException e) { c.disconnect(); throw e; }
     }
 
     /** Carries a chat from one computer to another. The copy on the phone is deleted right after. */

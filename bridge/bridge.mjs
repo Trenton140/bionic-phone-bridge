@@ -179,7 +179,7 @@ function chats(most = 30) {
       FROM sessions WHERE is_transient = 0 AND committed_head_entry_id IS NOT NULL ORDER BY updated_timestamp DESC LIMIT ?`).all(most);
     for (const r of rows) {
       const l = labels.of(r.id);
-      let title = l.name || r.name || moved.titleOf(r.id) || r.suggested || titles.get(r.id);
+      let title = l.name || r.name || moved.titleOf(r.id) || (/^<moved-chat/.test(r.suggested ?? '') ? '' : r.suggested) || titles.get(r.id);
       if (!title) { title = firstUserText(db, r.head); if (title !== 'New chat') titles.set(r.id, title); }
       out.push({ project: p.id, projectName: p.name, id: r.id, title, updated: r.t, working: isWorking(db, r.head, r.t), ask: asked.some(q => q.id === r.id), preview: preview(db, r.head), ...(l.pin ? { pin: true } : {}), ...(l.hide >= r.t ? { hidden: true } : {}), ...(outbox.waitingIn(r.id).length ? { queued: outbox.waitingIn(r.id).length, held: outbox.waitingIn(r.id).some(m => m.problem) } : {}) });
     }
@@ -678,7 +678,7 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
       // Only the app's own page may send: other sites can't set this origin or content type.
       // The app itself brings chats, not its page. It marks them with a header that a website can't add.
       // The same goes for an answer given from a notification.
-      const byApp = !req.headers.origin && (url.pathname === '/api/import' && req.headers['x-bionic-phone'] === 'move' || ['/api/answer', '/api/unpair'].includes(url.pathname) && req.headers['x-bionic-phone'] === 'answer');
+      const byApp = !req.headers.origin && (url.pathname === '/api/import' && req.headers['x-bionic-phone'] === 'move' || ['/api/answer', '/api/unpair'].includes(url.pathname) && req.headers['x-bionic-phone'] === 'answer' || url.pathname === '/api/speak' && req.headers['x-bionic-phone'] === 'speak');
       const kind = url.pathname === '/api/upload' ? /^application\/octet-stream/ : /^application\/json/;
       if (!byApp && req.headers.origin !== `https://${req.headers.host}` || !kind.test(req.headers['content-type'] ?? '')) return send(res, 403, { error: 'origin' });
       if (url.pathname === '/api/upload') {

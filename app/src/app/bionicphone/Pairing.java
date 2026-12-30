@@ -1,4 +1,4 @@
-package com.trenton.bionicphone;
+package app.bionicphone;
 
 import java.io.*;
 import java.net.URL;
@@ -15,7 +15,7 @@ final class Pairing {
     static final class Result { String token, fingerprint; }
     static final class Problem extends Exception { Problem(String m) { super(m); } }
 
-    static Result pair(String host, String code) throws Exception {
+    static Result pair(String host, String code, String phone) throws Exception {
         String[] seen = new String[1];
         SSLContext tls = SSLContext.getInstance("TLS");
         // The certificate is recorded here and verified below, before anything secret is sent.
@@ -39,7 +39,7 @@ final class Pairing {
                 .generateSecret(new PBEKeySpec(code.toCharArray(), unhex(start.getString("salt")), 200000, 256)).getEncoded();
         if (!MessageDigest.isEqual(mac(key, "pc|" + seen[0] + "|" + nonce).getBytes(), start.getString("proof").getBytes()))
             throw new Problem("That code doesn't match. Check it and try again.");
-        JSONObject done = post(tls, host, "/pair/finish", new JSONObject().put("nonce", nonce).put("proof", mac(key, "phone|" + seen[0] + "|" + nonce)));
+        JSONObject done = post(tls, host, "/pair/finish", new JSONObject().put("nonce", nonce).put("proof", mac(key, "phone|" + seen[0] + "|" + nonce)).put("name", phone));
         Result r = new Result();
         r.token = done.getString("token");
         r.fingerprint = seen[0];

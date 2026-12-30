@@ -35,7 +35,7 @@ function drawAddons() {
   if (tab === 'skills') {
     let from = null;
     if (!addons.skills.length) out.push(el('p', 'about', 'There are no skills yet. Ask the model to make or install one, for example: "Make a skill from what we just did."'));
-    else out.push(el('p', 'about', 'The model uses a skill by itself when it fits. To ask for one, tap its name in a chat with the plus button.'));
+    else out.push(el('p', 'about', 'The model uses a skill by itself when it fits. To ask for one, use the plus button in a chat.'));
     out.push(note);
     for (const x of addons.skills) { if (x.from !== from) { from = x.from; if (from) out.push(el('h2', 'when', 'From ' + from)); } out.push(row(x, { action: 'skill', id: x.id, on: !x.on })); }
   } else {
