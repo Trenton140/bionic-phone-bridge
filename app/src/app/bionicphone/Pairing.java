@@ -50,7 +50,7 @@ final class Pairing {
         HttpsURLConnection c = (HttpsURLConnection) new URL("https://" + host + ":8788" + path).openConnection();
         c.setSSLSocketFactory(tls.getSocketFactory());
         c.setHostnameVerifier((h, s) -> true); // identity comes from the certificate check, not the address
-        c.setConnectTimeout(8000);
+        c.setConnectTimeout(4000); // a QR code can hold several addresses
         c.setReadTimeout(10000);
         c.setInstanceFollowRedirects(false);
         c.setRequestMethod("POST");
