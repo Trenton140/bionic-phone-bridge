@@ -20,7 +20,7 @@ import { transcribe, hasKey, speech, VOICES } from './voice.mjs';
 import { talk, warm } from './talk.mjs';
 import { liveChat, questions, answer } from './live.mjs';
 import { remote } from './sender.mjs';
-import { catchUp, speed, live as liveSpeed, RANGES } from './speed.mjs';
+import { catchUp, speed, live as liveSpeed, lastModel, RANGES } from './speed.mjs';
 import { findFile, listFolder, onePage, zip, typeOf } from './files.mjs';
 import * as outbox from './outbox.mjs';
 import * as uploads from './uploads.mjs';
@@ -149,6 +149,8 @@ function isCompacting(db, id, turnStart) {
   const r = db.prepare("SELECT committed_head_entry_id h, updated_timestamp t FROM sessions WHERE parent_session_id = ? AND session_name = 'Compaction' ORDER BY updated_timestamp DESC LIMIT 1").get(id);
   return !!r?.h && r.t > turnStart - 2000 && isWorking(db, r.h, r.t);
 }
+/** The name of the model in memory, or null. */
+const loadedName = () => { const k = modelState().key; return k && isLoaded(k) ? MODELS[k]?.name ?? null : null; };
 function compactingWords() {
   const s = liveSpeed(); // idle when the model runs on another computer: then only the plain words show
   if (s.state === 'reading') return 'Compacting chat: reading' + (s.progress == null ? '' : ` ${Math.floor(s.progress * 100)}%`);
@@ -537,7 +539,7 @@ function status(asking = true) {
       else if ((m = /n_ctx_slot = (\d+)/.exec(l))) context = +m[1];
     }
   }
-  return { pc: { name: machine.name, backup: backup?.made ?? 0, answers: machine.answers === true, moves: true, awake: machine.keepAwake, context: contextOf(model.key), room: roomLeft(), threads: threadRooms() }, busy, context, ram: { usedGB: +((os.totalmem() - os.freemem()) / 2 ** 30).toFixed(1), totalGB: Math.round(os.totalmem() / 2 ** 30) }, gpu: gpu && { ...gpu, ...temps }, cpuFan, battery, model, voice: { key: hasKey(), on: settings.geminiVoice, voices: VOICES }, speed: liveSpeed(), canSend: sendReady, bionic: bionic.state, version: VERSION, ui: uiVersion() };
+  return { pc: { name: machine.name, backup: backup?.made ?? 0, answers: machine.answers === true, moves: true, awake: machine.keepAwake, context: contextOf(model.key), room: roomLeft(), threads: threadRooms() }, busy, context, ram: { usedGB: +((os.totalmem() - os.freemem()) / 2 ** 30).toFixed(1), totalGB: Math.round(os.totalmem() / 2 ** 30) }, gpu: gpu && { ...gpu, ...temps }, cpuFan, battery, model, voice: { key: hasKey(), on: settings.geminiVoice, voices: VOICES }, speed: { ...liveSpeed(loadedName() ?? undefined), model: loadedName() ?? lastModel() }, canSend: sendReady, bionic: bionic.state, version: VERSION, ui: uiVersion() };
 }
 
 // ---- live view of one chat: the answer as it is written, sent only when something changes ----
@@ -893,7 +895,8 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
       const range = url.searchParams.get('range');
       if (!RANGES.includes(range)) return send(res, 400, { error: 'bad' });
       await catchUp(logDirs);
-      return send(res, 200, speed(range));
+      const who = url.searchParams.get('model');
+      return send(res, 200, speed(range, who && who.length < 200 ? who : null, loadedName()));
     }
     if (url.pathname === '/api/models') return send(res, 200, await modelList());
     if (url.pathname === '/api/upload') { const u = url.searchParams.get('id'); return uploads.isUpload(u) ? send(res, 200, { got: uploads.has(u) }) : send(res, 400, { error: 'bad' }); }

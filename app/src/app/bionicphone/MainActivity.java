@@ -35,7 +35,7 @@ public class MainActivity extends Activity {
     static volatile boolean showing; // the app is on screen
     private Scan scan;
     private static final int PICK = 1, SPEECH = 2, NOTIFY = 3, MICROPHONE = 4, CAMERA = 5, SCANNER = 6, LISTEN = 7, SHOOT = 8, CONVERSE = 9;
-    static final String VERSION = "4.1";
+    static final String VERSION = "4.2";
     private Uri shot; // where the camera app puts a new photo
     private final java.util.Set<String> stopped = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
     private static int downloads;

@@ -5,37 +5,39 @@ import path from 'node:path';
 import { MODELS } from './model.mjs';
 
 const DAY = 864e5, KEEP = 7 * DAY, SAMPLES = 5000;
-const files = new Map(); // full path -> { at: bytes read, rest: unfinished line }
-let samples = [];        // [time, tokens per second over the last 3 seconds]
-let replies = [];        // { t, model, read, readMs, wrote, writeMs, context }
-let state = 'idle', since = 0, progress = null, model = null, clock = 0, cur = null;
+const files = new Map(); // full path -> { at: bytes read, rest: unfinished line, model }
+let samples = [];        // [time, tokens per second over the last 3 seconds, model file]
+let replies = [];        // { t, model: its file, read, readMs, wrote, writeMs, context }
+let state = 'idle', since = 0, progress = null, model = null, clock = 0, cur = null; // model: the file of the one that wrote last
 
 const plain = s => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 // LM Studio's log gives the model's file. The longest matching model key gives the name you chose for it.
 const nameOf = file => {
+  if (!file) return 'Unknown model';
   const at = plain(path.basename(file)), key = Object.keys(MODELS).filter(k => at.startsWith(plain(k.split('/').pop()))).sort((a, b) => b.length - a.length)[0];
   return key ? MODELS[key].name : path.basename(file).replace(/\.gguf$/i, '');
 };
-function line(l) {
+function line(l, f) {
   let m = /^\[(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\]/.exec(l);
   if (m) clock = new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
   if (l.includes('print_timing')) {
-    if ((m = /n_gen =\s*(\d+).*tg_3s =\s*([\d.]+) t\/s/.exec(l))) { if (state !== 'writing') { state = 'writing'; since = clock; } samples.push([clock, +m[2]]); if (cur) { cur.live = true; cur.tokens = +m[1]; } }
+    if ((m = /n_gen =\s*(\d+).*tg_3s =\s*([\d.]+) t\/s/.exec(l))) { if (state !== 'writing') { state = 'writing'; since = clock; } model = f.model; samples.push([clock, +m[2], f.model]); if (cur) { cur.live = true; cur.tokens = +m[1]; } }
     else if ((m = /prompt processing.*progress = ([\d.]+)/.exec(l))) progress = +m[1];
     else if ((m = /prompt eval time =\s*([\d.]+) ms \/\s*(\d+) tokens/.exec(l))) cur = { ...cur, readMs: +m[1], read: +m[2] };
     else if ((m = /\|\s+eval time =\s*([\d.]+) ms \/\s*(\d+) tokens/.exec(l)) && cur) {
-      const r = { t: clock, model, read: cur.read ?? 0, readMs: cur.readMs ?? 0, wrote: +m[2], writeMs: +m[1], context: null };
+      model = f.model; const r = { t: clock, model: f.model, read: cur.read ?? 0, readMs: cur.readMs ?? 0, wrote: +m[2], writeMs: +m[1], context: null };
       replies.push(r);
-      if (!cur.live && r.wrote >= 20) samples.push([clock, +rate(r).toFixed(2)]); // too short for LM Studio to have logged its speed on the way
+      if (!cur.live && r.wrote >= 20) samples.push([clock, +rate(r).toFixed(2), f.model]); // too short for LM Studio to have logged its speed on the way
     }
-  } else if (l.includes('launch_slot_')) { if (/processing task/.test(l)) { state = 'reading'; since = clock; progress = null; cur = {}; } }
+  } else if (l.includes('launch_slot_')) { if (/processing task/.test(l)) { model = f.model; state = 'reading'; since = clock; progress = null; cur = {}; } }
   else if ((m = /release: id .*stop processing: n_tokens = (\d+)/.exec(l))) { const r = replies.at(-1); if (r && r.context == null && cur?.readMs != null) r.context = +m[1]; state = 'idle'; cur = null; }
   else if (/Unloading model|initializing \.\.\./.test(l)) { state = 'idle'; cur = null; }
-  else if ((m = /load_model: loading model '([^']+)'/.exec(l))) model = nameOf(m[1]);
+  else if ((m = /load_model: loading model '([^']+)'/.exec(l))) f.model = path.basename(m[1]);
 }
 
 const rate = r => r.wrote / r.writeMs * 1000;
 let running = null;
+const lastIn = new Map(); // folder with logs -> the model file its newest log ended with
 async function readNew(roots) {
   const found = [];
   for (const dir of roots) for (const f of fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }) : []) {
@@ -44,7 +46,7 @@ async function readNew(roots) {
     if (Date.now() - s.mtimeMs < KEEP + DAY) found.push([s.mtimeMs, full, s.size]);
   }
   for (const [, full, size] of found.sort((a, b) => a[0] - b[0])) {
-    const f = files.get(full) ?? { at: 0, rest: Buffer.alloc(0) };
+    const dir = path.dirname(path.dirname(full)), f = files.get(full) ?? { at: 0, rest: Buffer.alloc(0), model: lastIn.get(dir) ?? null }; // each program has its own logs. A new file goes on with the model of the one before
     files.set(full, f);
     if (size < f.at) { f.at = 0; f.rest = Buffer.alloc(0); }
     if (size === f.at) continue;
@@ -56,7 +58,8 @@ async function readNew(roots) {
         f.at += bytesRead;
         const all = Buffer.concat([f.rest, buf.subarray(0, bytesRead)]), end = all.lastIndexOf(10) + 1;
         f.rest = all.subarray(end); // the last line may still be on its way
-        if (end) for (const l of all.toString('utf8', 0, end).split('\n')) line(l);
+        if (end) for (const l of all.toString('utf8', 0, end).split('\n')) line(l, f);
+        lastIn.set(dir, f.model);
       }
     } finally { await h.close(); }
   }
@@ -77,30 +80,40 @@ function stats(list) {
 // LM Studio writes a line every 3 s while it answers. A long silence means it was cut off.
 const nowState = () => state === 'writing' && Date.now() - (samples.at(-1)?.[0] ?? 0) > 12000 ? 'idle' : state;
 
-export function live() {
-  const last = replies.findLast(r => r.wrote >= 20), s = nowState();
-  return { state: s, progress: s === 'reading' ? progress : null, speed: s === 'writing' ? one(samples.at(-1)?.[1]) : last ? one(rate(last)) : null, tokens: s === 'writing' ? cur?.tokens ?? null : null, recent: samples.slice(-40).map(x => Math.round(x[1])) };
+/** The model that was used last, or null. */
+export const lastModel = () => model ? nameOf(model) : null;
+/** What one model is doing, and its newest speeds. Without a name: whichever model is in use. */
+export function live(name = nameOf(model)) {
+  const same = file => nameOf(file) === name, last = replies.findLast(r => r.wrote >= 20 && same(r.model)), mine = samples.filter(x => same(x[2])), s = same(model) ? nowState() : 'idle';
+  return { state: s, progress: s === 'reading' ? progress : null, speed: s === 'writing' ? one(mine.at(-1)?.[1]) : last ? one(rate(last)) : null, tokens: s === 'writing' ? cur?.tokens ?? null : null, recent: mine.slice(-40).map(x => Math.round(x[1])) };
 }
 const STEP = { day: 18e5, week: 144e5 }, SPAN = { live: 3e5, day: DAY, week: KEEP };
-export function speed(range) {
-  const now = Date.now(), base = { range, now, model, ...live(), seconds: since && nowState() !== 'idle' ? Math.round((now - since) / 1000) : null };
-  delete base.recent;
-  const busy = base.state !== 'idle', newest = Math.max(samples.at(-1)?.[0] ?? 0, replies.at(-1)?.t ?? 0);
-  // Live shows the last 5 minutes, or the last 5 minutes it was used.
-  // Bars start on the hour or half hour (day), or on a 4-hour step of the local day (week).
-  const step = STEP[range], shift = new Date(now).getTimezoneOffset() * 6e4, floor = t => Math.floor((t - shift) / step) * step + shift;
+/** Everything about one model. who: its name, or "*" to compare them all. loaded: the name of the one in memory, which is shown first. */
+export function speed(range, who, loaded = null) {
+  const now = Date.now(), lastUse = new Map();
+  for (const r of replies) lastUse.set(nameOf(r.model), r.t);
+  if (loaded && !lastUse.has(loaded)) lastUse.set(loaded, 0);
+  const names = [...lastUse].sort((a, b) => (b[0] === loaded) - (a[0] === loaded) || b[1] - a[1]).map(x => x[0]);
+  const step = STEP[range], shift = new Date(now).getTimezoneOffset() * 6e4, floor = t => Math.floor((t - shift) / step) * step + shift; // bars start on the hour or half hour (day), or on a 4-hour step of the local day (week)
+  if (who === '*') {
+    const to = step ? floor(now) + step : now, from = to - SPAN[range], list = replies.filter(r => r.t > from && r.t <= to);
+    return { range, now, who, names, loaded, from, to, state: 'idle', compare: names.map(name => ({ name, ...stats(list.filter(r => nameOf(r.model) === name)) })).filter(m => m.replies) };
+  }
+  if (!names.includes(who)) who = names[0] ?? nameOf(model);
+  const own = new Map(), mine = file => { let v = own.get(file); if (v == null) own.set(file, v = nameOf(file) === who); return v; }; // only this model's numbers from here on
+  const base = { range, now, who, names, loaded, model: who, ...live(who) }; base.seconds = since && base.state !== 'idle' ? Math.round((now - since) / 1000) : null; delete base.recent;
+  const points = samples.filter(x => mine(x[2])), all = replies.filter(r => mine(r.model)), busy = base.state !== 'idle', newest = Math.max(points.at(-1)?.[0] ?? 0, all.at(-1)?.t ?? 0);
+  // Live shows the last 5 minutes, or the last 5 minutes this model was used.
   const to = step ? floor(now) + step : !busy && now - newest > 6e4 && newest ? newest + 5000 : now, from = to - SPAN[range];
-  const list = replies.filter(r => r.t > from && r.t <= to), out = { ...base, from, to, stats: stats(list) };
-  const names = [...new Set(list.map(r => r.model))];
-  if (names.length > 1) out.models = names.map(name => ({ name: name ?? 'Unknown', ...stats(list.filter(r => r.model === name)) }));
-  if (range === 'live') out.points = samples.filter(s => s[0] > from && s[0] <= to).map(s => [s[0], one(s[1])]);
+  const list = all.filter(r => r.t > from && r.t <= to), out = { ...base, from, to, stats: stats(list) };
+  if (range === 'live') out.points = points.filter(s => s[0] > from && s[0] <= to).map(s => [s[0], one(s[1])]);
   else {
     const bins = new Map();
     for (const r of list) if (r.writeMs > 0) { const k = floor(r.t), b = bins.get(k) ?? { t: k, wrote: 0, writeMs: 0, n: 0 }; b.wrote += r.wrote; b.writeMs += r.writeMs; b.n++; bins.set(k, b); }
     out.step = step;
     out.bars = [...bins.values()].filter(b => b.wrote >= 20).map(b => [b.t, one(rate(b)), b.wrote, b.n]).sort((a, b) => a[0] - b[0]);
   }
-  out.list = list.slice(-20).reverse().map(r => ({ t: r.t, speed: r.wrote >= 20 && r.writeMs > 0 ? one(rate(r)) : null, wrote: r.wrote, wait: one(r.readMs / 1000), context: r.context, model: r.model }));
+  out.list = list.slice(-20).reverse().map(r => ({ t: r.t, speed: r.wrote >= 20 && r.writeMs > 0 ? one(rate(r)) : null, wrote: r.wrote, wait: one(r.readMs / 1000), context: r.context }));
   return out;
 }
 export const RANGES = Object.keys(SPAN);

@@ -1,5 +1,14 @@
 # What changed
 
+## 4.2
+
+**New**
+- The speed screen shows one model at a time. Pick a model to see its live speed and history, or compare them side by side.
+
+**Better**
+- The last speed on the first screen always belongs to the model that is loaded.
+- Speeds are counted for the right model when LM Studio and Bionic run at the same time.
+
 ## 4.1
 
 **New**

@@ -1,5 +1,6 @@
 'use strict';
 // The speed screen: how fast the model writes, live and over time.
+let speedWho = null; // the model you picked. null: the one in memory
 let speedOpen = false, speedRange = 'live', speedData = null, speedTimer = 0, speedLost = false;
 const SVG = (tag, at, text) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in at) e.setAttribute(k, at[k]); if (text != null) e.textContent = text; return e; };
 const secs = s => s == null ? '–' : s < 10 ? s.toFixed(1) : String(Math.round(s));
@@ -9,7 +10,7 @@ const doingNow = s => s.state === 'writing' ? 'Writing now' : s.state === 'readi
 
 // The row on the PC card: the newest speed and its recent shape.
 function speedRow(s, go) {
-  const b = el('button', 'speedRow tap'), words = el('span', '', s.state === 'writing' ? 'Speed now' : 'Last speed'), v = el('b', 'num', s.speed == null ? '–' : String(Math.round(s.speed)));
+  const b = el('button', 'speedRow tap'), words = el('span', '', (s.state === 'writing' ? 'Speed now' : 'Last speed') + (s.model && s.model !== status?.model?.name ? `, ${s.model}` : '')), v = el('b', 'num', s.speed == null ? '–' : String(Math.round(s.speed)));
   v.append(el('small', '', ' tokens/s')); words.append(v); b.append(words);
   const r = s.recent, box = SVG('svg', { class: 'spark', viewBox: '0 0 100 34', preserveAspectRatio: 'none', 'aria-hidden': 'true' });
   if (r.length > 1) { const top = Math.max(...r) * 1.08; box.append(SVG('path', { class: 'plot', d: 'M' + r.map((y, i) => `${(i / (r.length - 1) * 100).toFixed(1)} ${(33 - y / top * 31).toFixed(1)}`).join('L') })); }
@@ -20,7 +21,7 @@ function speedRow(s, go) {
 
 function showSpeed(on, now) {
   if (on === speedOpen) return;
-  speedOpen = on;
+  speedOpen = on; if (on) { speedWho = null; speedData = null; }
   const swap = () => { $('speed').hidden = !speedOpen; if (speedOpen) { drawSpeed(); $('speedBody').scrollTop = 0; } };
   if (now) swap(); else slide(on ? 'fwd' : 'back', swap);
   clearTimeout(speedTimer);
@@ -28,9 +29,9 @@ function showSpeed(on, now) {
 }
 async function loadSpeed() {
   clearTimeout(speedTimer);
-  const range = speedRange;
+  const range = speedRange, who = speedWho;
   if (!document.hidden) {
-    try { const d = await get('/api/speed?range=' + range, { quiet: !!speedData }); if (range !== speedRange) return; speedData = d; speedLost = false; } catch { if (range !== speedRange) return; speedLost = true; }
+    try { const d = await get('/api/speed?range=' + range + (who ? '&model=' + encodeURIComponent(who) : ''), { quiet: !!speedData }); if (range !== speedRange || who !== speedWho) return; speedData = d; speedLost = false; } catch { if (range !== speedRange || who !== speedWho) return; speedLost = true; }
     if (speedOpen) drawSpeed();
   }
   clearTimeout(speedTimer);
@@ -40,27 +41,30 @@ async function loadSpeed() {
 const RANGE = { live: ['Live', 'Speed over 5 minutes'], day: ['24 hours', 'Average speed each half hour'], week: ['7 days', 'Average speed every 4 hours'] };
 let picked = null, holding = false; // the time under the finger, on the chart
 function drawSpeed() {
-  const d = speedData?.range === speedRange ? speedData : null, box = $('speedBody'), keep = box.scrollTop;
-  const state = $('speedState'), say = speedLost ? "Can't reach your PC, trying again" : !d ? 'Loading' : (d.model ?? 'The model') + (d.state === 'idle' ? ', not working now' : '');
+  const d = speedData?.range === speedRange && (!speedWho || !speedData.who || speedData.who === speedWho) ? speedData : null, box = $('speedBody'), keep = box.scrollTop;
+  const state = $('speedState'), say = speedLost ? "Can't reach your PC, trying again" : !d ? 'Loading' : d.who === '*' ? 'All models' : (d.model ?? 'The model') + (d.state !== 'idle' ? '' : d.loaded && d.loaded !== d.who ? ', not loaded' : ', not working now');
   state.className = 'sub' + (speedLost ? ' bad' : ''); if (state.textContent !== say) state.textContent = say;
   if (!box.firstChild) {
     const tabs = el('div', 'tabs'); tabs.setAttribute('role', 'radiogroup'); tabs.setAttribute('aria-label', 'Time shown');
     for (const [k, [name]] of Object.entries(RANGE)) { const b = button(name, () => { if (speedRange === k) return; buzz('tap'); speedRange = k; picked = null; drawSpeed(); loadSpeed(); }, ''); b.dataset.k = k; b.setAttribute('role', 'radio'); tabs.append(b); }
-    box.append(tabs, el('div'));
+    const who = el('div', 'who'); who.setAttribute('role', 'radiogroup'); who.setAttribute('aria-label', 'Model');
+    box.append(tabs, who, el('div'));
   }
   for (const b of box.firstChild.children) b.setAttribute('aria-checked', String(b.dataset.k === speedRange));
+  if (speedData?.names) drawWho(box.children[1], speedData);
   const body = box.lastChild;
   if (holding && d) return; // a finger is on the chart: don't swap it out from under it
   const focused = document.activeElement?.className === 'chart';
   if (!d) { if (speedData) body.style.opacity = '.5'; return; } // keep the last drawing until the new one is here
   body.style.opacity = speedLost ? '.5' : '';
+  if (d.compare) { body.replaceChildren(compare(d)); box.scrollTop = keep; return; }
   const lead = el('div', 'lead'), hero = el('div', 'hero', d.speed == null ? '–' : String(Math.round(d.speed))), panel = el('div', 'panel');
   hero.append(el('small', '', ' tokens/s'));
   if (d.state !== 'idle') lead.append(el('i', 'dot on'));
   lead.append(el('span', 'num', d.state === 'reading' ? doingNow(d) + (d.speed == null ? '' : '. Last reply:') : doingNow(d)));
   panel.append(lead, hero);
   const s = d.stats, parts = [panel];
-  if (!s.replies && !d.points?.length) { panel.append(el('p', 'about', speedRange === 'live' ? 'Send the model a message and its speed shows up here.' : 'The model has not been used in this time.')); body.replaceChildren(...parts); return; }
+  if (!s.replies && !d.points?.length) { panel.append(el('p', 'about', speedRange === 'live' ? 'Send the model a message and its speed shows up here.' : `${d.model ?? 'The model'} has not been used in this time.`)); body.replaceChildren(...parts); return; }
   panel.append(chart(d));
   const tile = (name, value, unit, note) => { const t = el('div'), b = el('b', '', value); if (value !== '–') b.append(el('small', '', ' ' + unit)); t.append(el('i', '', name), b, el('span', '', note)); return t; };
   const tiles = el('div', 'tiles'), n = v => v == null ? '–' : String(Math.round(v));
@@ -72,12 +76,37 @@ function drawSpeed() {
     const p = el('div', 'panel'), t = el('table', 'log num'), tr = (cells, tag) => { const r = el('tr'); r.append(...cells.map(c => el(tag, '', c))); return r; };
     t.append(tr(heads, 'th'), ...rows.map(r => tr(r, 'td'))); p.append(el('h2', '', title), t); return p;
   };
-  if (d.models) parts.push(table('By model', ['Model', 'Tokens/s', 'Wait', 'Replies'], d.models.map(m => [m.name, n(m.typical), m.wait == null ? '–' : secs(m.wait) + ' s', many(m.replies)])));
   if (d.list.length) parts.push(table('Latest replies', ['Time', 'Tokens/s', 'Wait', 'Tokens'], d.list.map(r => [speedRange === 'week' ? shortTime(r.t) : clock(r.t), n(r.speed), secs(r.wait) + ' s', many(r.wrote)])));
   parts.push(el('p', 'note', 'Each step the model takes in a chat counts as a reply. Everything it writes counts, including its thinking. Waits are measured on your PC, so the trip to your phone is extra.'));
   body.replaceChildren(...parts);
   box.scrollTop = keep;
   if (focused) body.querySelector('.chart')?.focus({ preventScroll: true });
+}
+
+/** One button for each model that was used lately, and one to compare them. */
+function drawWho(box, d) {
+  const now = speedWho ?? d.who, list = d.names.length > 1 ? [...d.names, '*'] : [], key = JSON.stringify(list);
+  if (box.dataset.key !== key) {
+    box.dataset.key = key; box.hidden = !list.length;
+    box.replaceChildren(...list.map(name => { const b = button(name === '*' ? 'Compare' : name, () => pickModel(name), ''); b.dataset.k = name; b.setAttribute('role', 'radio'); return b; }));
+  }
+  for (const b of box.children) b.setAttribute('aria-checked', String(b.dataset.k === now));
+}
+function pickModel(name) {
+  if ((speedWho ?? speedData?.who) === name) return;
+  buzz('tap'); speedWho = name; picked = null; drawSpeed(); loadSpeed();
+  [...document.querySelectorAll('.who button')].find(b => b.dataset.k === name)?.scrollIntoView({ inline: 'center', block: 'nearest' });
+}
+function compare(d) {
+  const p = el('div', 'panel'), t = el('table', 'log num side'), head = el('tr'), when = { live: 'the last 5 minutes', day: 'the last 24 hours', week: 'the last 7 days' }[d.range];
+  if (!d.compare.length) { p.append(el('p', 'about', `No model was used in ${when}.`)); return p; }
+  head.append(...['Model', 'Writes', 'Reads', 'Wait'].map(x => el('th', '', x))); t.append(head);
+  for (const m of d.compare) {
+    const r = el('tr'), name = el('td'), b = button(m.name, () => pickModel(m.name), 'link'); b.append(el('small', '', replyCount(m.replies))); name.append(b);
+    r.append(name, el('td', '', m.typical == null ? '–' : String(Math.round(m.typical))), el('td', '', many(m.reading)), el('td', '', secs(m.wait) + ' s')); t.append(r);
+  }
+  const all = el('div'); p.append(el('h2', '', 'Models side by side'), t); all.append(p, el('p', 'note', `Typical tokens per second in ${when}, and how long it takes to start replying. Long chats make every model slower. Tap a model to see its history.`));
+  return all;
 }
 
 function chart(d) {
