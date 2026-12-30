@@ -920,6 +920,10 @@ function drawAsk(a) {
 // ---- writing and sending ----
 const text = $('text'), goBtn = $('go');
 const drafts = store.get('drafts', {});
+if (!store.get('draftsClean', false)) { // versions 4.0 to 4.5 could leave the names of spoken parts, such as "t1 t2", in message boxes
+  for (const id in drafts) { const d = String(drafts[id]).replace(/(?:(?:^|\s+)(?:t\d+|part\d+|all|try))*(?:^|\s+)(?:t|part)\d+(?:\s+(?:t\d+|part\d+|all|try))*\s*$/, '').replace(/^(?:(?:all|try)\s*)+$/, ''); if (d) drafts[id] = d; else delete drafts[id]; }
+  store.set('drafts', drafts); store.set('draftsClean', true);
+}
 let pics = [], clips = [], editing = null, stopping = false;
 const anything = () => !!(text.value.trim() || pics.length || clips.length);
 const why = {
@@ -991,7 +995,7 @@ async function addPhotos(files) {
 $('file').onchange = () => { addPhotos($('file').files); $('file').value = ''; };
 $('addPhoto').onclick = attachSheet;
 $('stopEdit').onclick = () => { editing = null; setText(''); };
-$('mic').onclick = () => { buzz('tap'); if (speaking) { hush(); speaking = false; views.clear(); draw(); } // or it would write down its own voice
+$('mic').onclick = () => { buzz('tap'); readIds.clear(); if (speaking) { hush(); speaking = false; views.clear(); draw(); } // or it would write down its own voice
   if (phone.record && status?.voice?.key && status.voice.on) phone.record(); else phone.dictate(); };
 
 function clearPending() { pending = null; pendingNode = null; store.set('outgoing', null); drawSend(); }
@@ -1159,7 +1163,7 @@ $('menu').onclick = () => openSheet(() => {
 // ---- what Android tells us ----
 window.fromPhone = (kind, data) => {
   if (speedOpen && ['open', 'new', 'text', 'photo'].includes(kind)) { showSpeed(false, true); history.replaceState(open ? { chat: open } : null, ''); }
-  if (kind === 'said' && open) { setText((text.value ? text.value.trimEnd() + ' ' : '') + data); text.focus(); }
+  if (kind === 'said' && open && !talking && !wasRead(data)) { setText((text.value ? text.value.trimEnd() + ' ' : '') + data); text.focus(); }
   if (kind === 'spoken' && speaking) { speaking = false; views.clear(); draw(); }
   if (kind === 'toast') toast(data);
   if (fromPhone2(kind, data)) return;

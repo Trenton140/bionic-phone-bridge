@@ -10,9 +10,12 @@ let voiceRests = 0; // until when the chosen voice can't be used
 const pcVoice = v => v.startsWith('pc:'), pcVoices = () => online && !unpaired ? status?.voice?.local : null; // null: an older bridge, or no PC
 /** Where the chosen voice can come from now: the computer, or for Gemini also the phone's own key. Without either, the phone's own voice reads. */
 const voiceFrom = () => !voiceSet().voice || Date.now() < voiceRests ? '' : pcVoice(voiceSet().voice) ? pcVoices()?.state === 'ready' ? 'pc' : '' : online && status?.voice?.key ? 'pc' : phone?.hasKey?.() ? 'phone' : '';
+// The phone says "said" for a part that was read and for words you dictated. These are the parts.
+const readIds = new Set(), wasRead = id => readIds.delete(id);
 let nextParts = [], lateParts = [], lateTimer = 0, sentAt = 0; // nextParts: the rest of a long text. lateParts: sent a moment later
 function sayPart(id, t) {
   const from = voiceFrom(); if (!phone?.say) return phone?.speak?.(t);
+  readIds.add(id);
   // The PC reads what arrives first, and two requests at the same moment can overtake each other.
   const early = from === 'pc' && pcVoice(voiceSet().voice) ? sentAt + 80 - performance.now() : 0;
   if (early > 0 || lateParts.length) { lateParts.push([id, t]); lateTimer ||= setTimeout(() => { lateTimer = 0; const l = lateParts; lateParts = []; l.forEach(p => sayPart(...p)); }, Math.max(1, early)); return; }
@@ -77,6 +80,8 @@ async function dropVoices() {
 
 // ---- conversation ----
 // The microphone stays open, so you can just talk, also while it is speaking. Answers come straight from the model on the PC, which can search the web; without the PC, from Gemini when you added a key.
+/** The screens under a conversation can't be reached, so nothing there can open the keyboard. */
+const under = on => { for (const i of ['list', 'chat', 'speed']) $(i).inert = on; };
 function startTalk() {
   if (talking) return;
   if (!phone?.listen) return toast('Conversations need the newest Bionic Phone app');
@@ -85,13 +90,13 @@ function startTalk() {
   const from = open?.project === 'phone' ? phoneChat(open.id) : null;
   const chat = from ?? { id: 'p-' + newKey(), title: '', items: open && open.id !== 'new' ? items.filter(m => m.who === 'you' || m.who === 'qwen').slice(-12).map(m => ({ who: m.who, text: m.text.slice(0, 4000), at: m.at, before: true })) : [], updated: Date.now(), waits: false };
   talking = { chat, saved: !!from, state: 'starting', words: '', told: '', fails: 0, parts: [], at: -1, queue: 0, sources: [], single: !phone.converse };
-  history.pushState({ ...history.state, over: undefined, talk: true }, ''); $('talkbox').hidden = false; roots(); phone.awake?.(true); drawTalk(); glow.start(); hear();
+  history.pushState({ ...history.state, over: undefined, talk: true }, ''); $('talkbox').hidden = false; under(true); roots(); phone.awake?.(true); drawTalk(); glow.start(); hear();
   if (online && canAnswer()) post('/api/talk', { action: 'warm', voice: voiceSet().voice }, { quiet: true });
 }
 function endTalk() {
   const t = talking; if (!t) return;
   if (t.turn) cutOff(t);
-  talking = null; clearTimeout(t.idle); hush(); phone.converse?.(false); phone.stopListening(); phone.awake?.(false); $('talkbox').hidden = true;
+  talking = null; clearTimeout(t.idle); hush(); phone.converse?.(false); phone.stopListening(); phone.awake?.(false); $('talkbox').hidden = true; under(false);
   const said = t.chat.items.filter(m => !m.before);
   if (!said.length || t.saved && !t.changed) return;
   if (!t.saved) { t.chat.title ||= said[0].text.slice(0, 60); phoneChats.unshift(t.chat); }

@@ -1,5 +1,11 @@
 # What changed
 
+## 4.6
+
+**Better**
+- The keyboard no longer opens by itself during a conversation.
+- Message boxes no longer get stray words such as "t1" after something was read aloud. Ones that were left there are removed.
+
 ## 4.5
 
 **Better**
