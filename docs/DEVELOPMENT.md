@@ -19,6 +19,7 @@ Tray program  --starts it, JSON lines--^              -->  LM Studio (loading mo
 | `bridge/addons.mjs` | Skills and MCP connections |
 | `bridge/bionic.mjs`, `check.mjs` | Opening and restarting Bionic, and the setup check |
 | `bridge/model.mjs`, `talk.mjs`, `voice.mjs` | Models, conversations, Gemini voices |
+| `bridge/local-voice.mjs`, `voice-worker.mjs`, `phonon/` | The voices that run on the PC |
 | `bridge/cert.mjs`, `qr.mjs`, `paths.mjs` | The certificate, QR codes, where files are |
 | `bridge/ui` | The app's screens. `more.js`: chats on the phone. `talk.js`: voice |
 | `tray` | The program next to the clock (`Tray.cs` and others) and the installer (`Setup.cs`) |

@@ -1,17 +1,32 @@
 'use strict';
 // Reading aloud, and talking with the model hands-free. Loaded before app.js, so nothing here runs by itself.
 
-// ---- the voice that reads aloud: the phone's own, or one of Gemini's ----
+// ---- the voice that reads aloud: the phone's own, one that runs on the PC ("pc:Everly"), or one of Gemini's ----
 let talking = null; // the conversation on screen: { chat, state, text, stop, muted }
 const canGemini = () => !!status?.voice?.key || !!phone?.hasKey?.();
 const voiceSet = () => { const v = { voice: '', read: false, ...own.get('voice', {}) }; return v.picked || v.voice ? v : { ...v, voice: canGemini() ? 'Aoede' : '' }; }; // voice '': the phone's own. Until you pick one, the most natural one there is
 const setVoice = v => own.set('voice', { read: false, ...own.get('voice', {}), ...v });
-let googleRests = 0; // until when Google said to wait
-/** Where a Gemini voice can come from now: the computer's key, or the phone's. Without either, the phone's own voice reads. */
-const voiceFrom = () => !voiceSet().voice || Date.now() < googleRests ? '' : online && status?.voice?.key ? 'pc' : phone?.hasKey?.() ? 'phone' : '';
-function sayPart(id, t) { const from = voiceFrom(); if (phone?.say) phone.say(id, t, from ? voiceSet().voice : '', from); else phone?.speak?.(t); }
-function sayAll(t) { sayPart('all', t.slice(0, 12000)); }
-function hush() { phone?.hush ? phone.hush() : phone?.stopSpeaking?.(); }
+let voiceRests = 0; // until when the chosen voice can't be used
+const pcVoice = v => v.startsWith('pc:'), pcVoices = () => online && !unpaired ? status?.voice?.local : null; // null: an older bridge, or no PC
+/** Where the chosen voice can come from now: the computer, or for Gemini also the phone's own key. Without either, the phone's own voice reads. */
+const voiceFrom = () => !voiceSet().voice || Date.now() < voiceRests ? '' : pcVoice(voiceSet().voice) ? pcVoices()?.state === 'ready' ? 'pc' : '' : online && status?.voice?.key ? 'pc' : phone?.hasKey?.() ? 'phone' : '';
+let nextParts = [], lateParts = [], lateTimer = 0, sentAt = 0; // nextParts: the rest of a long text. lateParts: sent a moment later
+function sayPart(id, t) {
+  const from = voiceFrom(); if (!phone?.say) return phone?.speak?.(t);
+  // The PC reads what arrives first, and two requests at the same moment can overtake each other.
+  const early = from === 'pc' && pcVoice(voiceSet().voice) ? sentAt + 80 - performance.now() : 0;
+  if (early > 0 || lateParts.length) { lateParts.push([id, t]); lateTimer ||= setTimeout(() => { lateTimer = 0; const l = lateParts; lateParts = []; l.forEach(p => sayPart(...p)); }, Math.max(1, early)); return; }
+  sentAt = performance.now(); phone.say(id, t, from ? voiceSet().voice : '', from);
+}
+/** Long texts go in parts that end with a sentence. The last one is called "all". */
+function sayAll(t) {
+  t = t.slice(0, 12000); if (!phone?.say) return sayPart('all', t);
+  const most = pcVoice(voiceSet().voice) ? 700 : 3800, parts = [];
+  while (t.length > most) { const at = [/^[\s\S]*[.!?…:\n]\s/, /^[\s\S]*\s/].map(r => r.exec(t.slice(0, most))?.[0].length ?? 0).find(n => n > most / 4) ?? most; parts.push(t.slice(0, at)); t = t.slice(at); }
+  parts.push(t); nextParts = parts.filter((p, i) => p.trim() || i === parts.length - 1).map((p, i, all) => [i === all.length - 1 ? 'all' : 'part' + i, p]);
+  sayPart(...nextParts.shift());
+}
+function hush() { nextParts = []; lateParts = []; clearTimeout(lateTimer); lateTimer = 0; phone?.hush ? phone.hush() : phone?.stopSpeaking?.(); }
 /** Reads a new answer by itself, when you turned that on. */
 function readNew(c) {
   if (!voiceSet().read || talking || !open || open !== c || document.hidden) return;
@@ -21,19 +36,43 @@ function readNew(c) {
 }
 const voiceSheet = () => openSheet(drawVoice);
 function drawVoice() {
-  const now = voiceSet(), can = canGemini(), g = el('div'); g.setAttribute('role', 'radiogroup'); g.setAttribute('aria-label', 'Voice');
-  const row = (v, name, about) => {
+  const now = voiceSet(), can = canGemini(), mine = pcVoices(), g = el('div'); g.setAttribute('role', 'radiogroup'); g.setAttribute('aria-label', 'Voice');
+  const row = (v, name, about, ok = true) => {
     const b = el('button', 'do choice tap'), s = el('span'); s.append(el('b', '', name), el('small', '', about)); b.append(s);
     if (now.voice === v) { const t = icon('check'); t.classList.add('tick'); b.append(t); }
-    b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(now.voice === v)); b.disabled = !!v && !can;
-    b.onclick = () => { setVoice({ voice: v, picked: true }); googleRests = 0; buzz('tap'); drawVoice(); hush(); sayPart('try', "Hey! So, this is how I sound. What do you think?"); };
+    b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(now.voice === v)); b.disabled = !ok; b.classList.toggle('off', !ok);
+    b.onclick = () => { setVoice({ voice: v, picked: true }); voiceRests = 0; buzz('tap'); drawVoice(); hush(); sayPart('try', "Hey! So, this is how I sound. What do you think?"); };
     return b;
   };
-  g.append(row('', "This phone's voice", 'Works everywhere and stays on your phone'), ...[['Aoede', 'Light and easy'], ['Kore', 'Clear and warm'], ['Puck', 'Lively'], ['Charon', 'Calm and low']].map(([v, about]) => row(v, `Gemini, ${v}`, about)));
+  const head = t => el('h3', 'group', t);
+  g.append(row('', "This phone's voice", 'Works everywhere and stays on your phone'));
+  if (mine) {
+    g.append(head(`On ${thisPc()}`));
+    if (mine.state === 'ready') g.append(...mine.voices.map(n => row('pc:' + n, n, voiceAbout[n] ?? '')));
+    else {
+      const b = el('button', 'do choice tap'), s = el('span'), busy = mine.state === 'getting';
+      s.append(el('b', '', busy ? `Downloading, ${mine.percent}%` : 'Get natural voices'), el('small', '', mine.problem ? { full: 'There is not enough room on your PC.' }[mine.problem] ?? "The download didn't work. Check your PC's internet, then tap to try again." : `English. Free, and nothing goes to Google. ${mine.mb} MB on your PC`)); b.append(s);
+      b.disabled = busy; b.onclick = getVoices; g.append(b); if (busy) watchVoices();
+    }
+  } else if (pcVoice(now.voice)) g.append(head('On your PC'), row(now.voice, now.voice.slice(3), "Your PC can't be reached, so this phone's voice reads", false));
+  g.append(head('Gemini'), ...[['Aoede', 'Light and easy'], ['Kore', 'Clear and warm'], ['Puck', 'Lively'], ['Charon', 'Calm and low']].map(([v, about]) => row(v, v, about, can)));
   const read = el('button', 'do tap' + (now.read ? ' on' : '')); read.setAttribute('role', 'switch'); read.setAttribute('aria-checked', String(now.read));
   read.append(el('span', '', 'Read new answers aloud by itself'), el('i', 'switch')); read.onclick = () => { setVoice({ read: !now.read }); buzz('tap'); drawVoice(); };
-  fillSheet('Voice', g, el('div', 'split'), read, el('p', 'about', can ? 'With a Gemini voice, the text that is read aloud goes to Google.' : 'The Gemini voices sound more natural. They need your own Gemini key, on your PC or on this phone.'),
+  fillSheet('Voice', g, el('div', 'split'), read, el('p', 'about', (mine?.state === 'ready' ? "The voices on your PC speak English. This phone's voice reads other languages. " : '') + (can ? 'With a Gemini voice, the text that is read aloud goes to Google.' : 'The Gemini voices need your own Gemini key, on your PC or on this phone.')),
+    ...(mine?.state === 'ready' ? [action('x', `Remove the voices from ${thisPc()}`, dropVoices)] : []),
     ...(phone?.askKey ? [action('shield', phone.hasKey() ? "Change or remove this phone's Gemini key" : 'Add a Gemini key on this phone', () => phone.askKey())] : []));
+}
+const voiceAbout = { Everly: 'Soft and relaxed', Harper: 'Modern and friendly', Marlowe: 'Bubbly and warm', Easton: 'Crisp and lively', Trevor: 'Resonant, with energy', Miles: 'Deep and decisive', Maeve: 'British, bright and quick', Hugh: 'British, soft and close' };
+async function getVoices() {
+  buzz('tap'); const r = await post('/api/model', { action: 'get-voice' }); if (r.error) return;
+  if (status?.voice) status.voice.local = r.local; setVoice({ voice: 'pc:' + r.local.voices[0], picked: true }); // you asked for it, so it reads from now on
+  if (sheet.open && sheetDraw === drawVoice) drawVoice();
+}
+let watching = 0;
+function watchVoices() { clearTimeout(watching); watching = setTimeout(async () => { if (!sheet.open || sheetDraw !== drawVoice) return; await tick(); if (sheet.open && sheetDraw === drawVoice) { drawVoice(); if (pcVoices()?.state === 'ready') buzz('done'); } }, 700); }
+async function dropVoices() {
+  hush(); const r = await post('/api/model', { action: 'drop-voice' }); if (r.error) return;
+  if (status?.voice) status.voice.local = r.local; if (pcVoice(voiceSet().voice)) setVoice({ voice: '', picked: true }); toast('The voices were removed from your PC');
 }
 
 // ---- conversation ----
@@ -47,7 +86,7 @@ function startTalk() {
   const chat = from ?? { id: 'p-' + newKey(), title: '', items: open && open.id !== 'new' ? items.filter(m => m.who === 'you' || m.who === 'qwen').slice(-12).map(m => ({ who: m.who, text: m.text.slice(0, 4000), at: m.at, before: true })) : [], updated: Date.now(), waits: false };
   talking = { chat, saved: !!from, state: 'starting', words: '', told: '', fails: 0, parts: [], at: -1, queue: 0, sources: [], single: !phone.converse };
   history.pushState({ ...history.state, over: undefined, talk: true }, ''); $('talkbox').hidden = false; roots(); phone.awake?.(true); drawTalk(); glow.start(); hear();
-  if (online && canAnswer()) post('/api/talk', { action: 'warm' }, { quiet: true });
+  if (online && canAnswer()) post('/api/talk', { action: 'warm', voice: voiceSet().voice }, { quiet: true });
 }
 function endTalk() {
   const t = talking; if (!t) return;
@@ -184,13 +223,16 @@ function fromPhone2(kind, data) {
   if (kind === 'sound') { heardSound(t, data); return true; }
   if (kind === 'notHeard') { if (t && !t.muted && !t.micOff) { if (data === 'quiet') { if (t.state === 'listening') quiet(); } else if (!t.turn) { t.state = 'problem'; t.why = data; drawTalk(); } } return true; }
   if (kind === 'back') { if (t && !t.muted && !t.single) { if (t.state === 'listening') hear(); else earsOpen(t); } return true; }
-  if (kind === 'saying') { if (t?.turn && /^t\d/.test(data)) t.at = Number(data.slice(1)) - 1; return true; }
+  if (kind === 'saying') { if (nextParts.length && /^part/.test(data)) sayPart(...nextParts.shift()); // the next one is made while this one is heard
+    if (t?.turn && /^t\d/.test(data)) t.at = Number(data.slice(1)) - 1; return true; }
   if (kind === 'said') {
     if (!t) { if (data === 'all' && speaking) { speaking = false; views.clear(); draw(); } return true; }
     if (/^t\d/.test(data) && t.turn) { t.queue--; if (t.done) { if (t.queue <= 0) finished(t); } else { t.pump(false); if (t.queue <= 0) { t.state = 'thinking'; drawTalk(); } } }
     return true;
   }
-  if (kind === 'voiceProblem') { googleRests = Date.now() + ({ limit: 30e3, google: 60e3 }[data] ?? 10 * 60e3); toast({ limit: "You've reached Google's limit for now, so the phone's voice reads.", badkey: 'Google refused the Gemini key.' }[data] ?? "Gemini's voice didn't answer, so the phone's voice reads."); return true; }
+  if (kind === 'voiceProblem' && data === 'lang') return true; // not English: the phone's voice reads this part
+  if (kind === 'voiceProblem' && pcVoice(voiceSet().voice)) { voiceRests = Date.now() + 20e3; toast("The voice on your PC didn't answer, so the phone's voice reads."); return true; }
+  if (kind === 'voiceProblem') { voiceRests = Date.now() + ({ limit: 30e3, google: 60e3 }[data] ?? 10 * 60e3); toast({ limit: "You've reached Google's limit for now, so the phone's voice reads.", badkey: 'Google refused the Gemini key.' }[data] ?? "Gemini's voice didn't answer, so the phone's voice reads."); return true; }
   return false;
 }
 /** This phone's own recognition can't work from the open microphone. The PC's voice typing can, or else the phone listens sentence by sentence. */

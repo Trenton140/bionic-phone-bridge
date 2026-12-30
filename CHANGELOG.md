@@ -1,5 +1,14 @@
 # What changed
 
+## 4.4
+
+**New**
+- Natural voices that run on your own PC, for reading aloud and for conversations. No key, no Google, no limit, and no graphics memory. Get them in the app under **Settings > Voice** (English, 67 MB).
+
+**Better**
+- Long answers are read to the end, in parts, and start sooner.
+- The list of voices shows where each one runs.
+
 ## 4.3
 
 **New**

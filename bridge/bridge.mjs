@@ -17,6 +17,7 @@ import { look, modelState, modelList, change, idleCheck, isLoaded, byLabel, cont
 import * as summary from './summary.mjs';
 import { setChat } from './choose.mjs';
 import { transcribe, hasKey, speech, VOICES } from './voice.mjs';
+import { localSpeech, isLocal, localVoice, getVoice, dropVoice, warmVoice } from './local-voice.mjs';
 import { talk, warm } from './talk.mjs';
 import { liveChat, questions, answer } from './live.mjs';
 import { remote } from './sender.mjs';
@@ -549,7 +550,7 @@ function status(asking = true) {
       else if ((m = /n_ctx_slot = (\d+)/.exec(l))) context = +m[1];
     }
   }
-  return { pc: { name: machine.name, backup: backup?.made ?? 0, answers: machine.answers === true, moves: true, awake: machine.keepAwake, context: contextOf(model.key), room: roomLeft(), threads: threadRooms() }, busy, context, ram: { usedGB: +((os.totalmem() - os.freemem()) / 2 ** 30).toFixed(1), totalGB: Math.round(os.totalmem() / 2 ** 30) }, gpu: gpu && { ...gpu, ...temps }, cpuFan, battery, model, voice: { key: hasKey(), on: settings.geminiVoice, voices: VOICES }, speed: { ...liveSpeed(loadedName() ?? undefined), model: loadedName() ?? lastModel() }, canSend: sendReady, bionic: bionic.state, version: VERSION, ui: uiVersion() };
+  return { pc: { name: machine.name, backup: backup?.made ?? 0, answers: machine.answers === true, moves: true, awake: machine.keepAwake, context: contextOf(model.key), room: roomLeft(), threads: threadRooms() }, busy, context, ram: { usedGB: +((os.totalmem() - os.freemem()) / 2 ** 30).toFixed(1), totalGB: Math.round(os.totalmem() / 2 ** 30) }, gpu: gpu && { ...gpu, ...temps }, cpuFan, battery, model, voice: { key: hasKey(), on: settings.geminiVoice, voices: VOICES, local: localVoice() }, speed: { ...liveSpeed(loadedName() ?? undefined), model: loadedName() ?? lastModel() }, canSend: sendReady, bionic: bionic.state, version: VERSION, ui: uiVersion() };
 }
 
 // ---- live view of one chat: the answer as it is written, sent only when something changes ----
@@ -709,7 +710,7 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
       }
       const { room, scope, project, id, text, action, force, on, value, phone, photos = [], files = [], items, spoken, voice, queue, entry, shell, name, pin, hide, inProject, key, choice, model, level, audio, type, detail = '' } = await readBody(req, ['/api/send', '/api/voice', '/api/edit'].includes(url.pathname) ? 12e6 : url.pathname === '/api/talk' ? 2e6 : 40000);
       if (url.pathname === '/api/talk') { // a quick exchange with the loaded model, outside Bionic
-        if (action === 'warm') { warm(); return send(res, 200, { ok: true }); }
+        if (action === 'warm') { warm(); if (isLocal(voice)) warmVoice(); return send(res, 200, { ok: true }); }
         if (!Array.isArray(items) || !items.length || items.length > 400 || !items.every(i => i && ['you', 'qwen'].includes(i.who) && typeof i.text === 'string' && i.text.length <= 100000)) return send(res, 400, { error: 'bad' });
         const stop = new AbortController(), say = d => res.write(`data: ${JSON.stringify(d)}\n\n`);
         res.on('close', () => stop.abort());
@@ -719,9 +720,9 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
         say({ end: true }); return res.end();
       }
       if (url.pathname === '/api/speak') {
-        if (typeof text !== 'string' || !text.trim() || text.length > 4000 || voice != null && !VOICES.includes(voice)) return send(res, 400, { error: 'bad' });
+        if (typeof text !== 'string' || !text.trim() || text.length > 4000 || voice != null && !VOICES.includes(voice) && !isLocal(voice)) return send(res, 400, { error: 'bad' });
         const stop = new AbortController(); res.on('close', () => stop.abort());
-        try { for await (const b of speech(text.trim(), voice, stop.signal)) { if (!res.headersSent) res.writeHead(200, { ...headers, 'content-type': 'audio/l16;rate=24000' }); if (!res.write(b)) await new Promise(ok => { res.once('drain', ok); res.once('close', ok); }); } }
+        try { for await (const b of (isLocal(voice) ? localSpeech : speech)(text.trim(), voice, stop.signal)) { if (!res.headersSent) res.writeHead(200, { ...headers, 'content-type': 'audio/l16;rate=24000' }); if (!res.write(b)) await new Promise(ok => { res.once('drain', ok); res.once('close', ok); }); } }
         catch (e) { if (stop.signal.aborted) return; if (!res.headersSent) return send(res, 409, { error: e.code ?? 'google' }); return res.destroy(); }
         return res.headersSent ? res.end() : send(res, 409, { error: 'silent' });
       }
@@ -787,6 +788,7 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
           setSetting(action === 'idle' ? 'idleUnload' : 'geminiVoice', on);
           return send(res, 200, { ok: true });
         }
+        if (action === 'get-voice' || action === 'drop-voice') { action === 'get-voice' ? getVoice() : await dropVoice(); return send(res, 200, { ok: true, local: localVoice() }); }
         if (model != null && !Object.hasOwn(MODELS, model)) return send(res, 400, { error: 'bad' });
         if (action !== 'load' && action !== 'unload') return send(res, 400, { error: 'bad' });
         // Loading a different model unloads the one in use, so that needs the same care as unloading.

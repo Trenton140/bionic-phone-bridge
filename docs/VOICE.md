@@ -34,13 +34,14 @@ Models with "A3B", "A4B" or similar in their name answer quickly for their size.
 Tap the speaker under an answer. Under **Settings > Voice** you can have new answers read by themselves, and choose a voice:
 
 - **This phone's voice** works everywhere, also without internet, and stays on your phone.
-- **Gemini voices** sound more natural, and are used by default once you added a key. They need your own key from [Google AI Studio](https://aistudio.google.com/apikey), and the text goes to Google. When Google doesn't answer, the phone's voice reads instead. A free key allowed only 3 voice requests a minute in December 2026, and one answer can use two, so in a quick conversation you will hear both voices. A key with billing turned on allows more.
+- **Voices on your PC** sound natural and stay between your phone and your PC. The first time, tap **Get natural voices**: your PC downloads 67 MB from Hugging Face, and eight voices appear. They need no key and no graphics memory, only one core of your processor and about 300 MB of memory while they speak. They speak English; your phone's voice reads other languages, and takes over when your PC can't be reached. On an i7-11700K, speech starts after about 0.1 seconds and is made 3.7 times faster than you hear it. The model is [Phonon 31M](https://huggingface.co/gradium/phonon-31m-en) by Gradium (Apache 2.0).
+- **Gemini voices** also sound natural, and are used by default once you added a key. They need your own key from [Google AI Studio](https://aistudio.google.com/apikey), and the text goes to Google. When Google doesn't answer, the phone's voice reads instead. A free key allowed only 3 voice requests a minute in December 2026, and one answer can use two, so in a quick conversation you will hear both voices. A key with billing turned on allows more.
 
 ## Your own Gemini key
 
 It is optional, and there are two places for it:
 
-- **On your PC** (menu next to the clock > Settings > Add a Gemini key): natural voices, and better voice typing.
+- **On your PC** (menu next to the clock > Settings > Add a Gemini key): Gemini's voices, and better voice typing.
 - **On your phone** (app > Settings > Voice): answers and natural voices while your PC can't be reached.
 
 Google may use what you send with a free key to improve its products. Its limits and prices can change.
