@@ -131,6 +131,7 @@ export async function fits(key) {
   if (needAll) { const { out } = await run('powershell.exe', ['-NoProfile', '-Command', '(Get-CimInstance Win32_OperatingSystem).FreeVirtualMemory'], 15000); if (+out > 0 && +out / 2 ** 20 < needAll) low.push({ what: 'virtual memory', free: gb(+out / 2 ** 20), need: needAll }); }
   return low;
 }
+export const startServer = async () => !(await run(lms, ['server', 'start', '--port', String(lmPort()), '--bind', '127.0.0.1'], 30000)).err;
 async function load(key) {
   const m = MODELS[key], others = seen?.loaded.filter(k => k !== key) ?? [];
   if (others.length) { const p = await unload(); if (p) return p; }
@@ -146,7 +147,7 @@ async function load(key) {
     const now = localOnly((await run(lms, ['ps', '--json'], 20000)).out).find(x => x.modelKey === key);
     if (m.context && now?.contextLength && now.contextLength !== m.context) { await unload(); return { code: 'context' }; }
   }
-  await run(lms, ['server', 'start', '--port', String(lmPort()), '--bind', '127.0.0.1'], 30000); // for speeds and thinking levels. Bionic doesn't need it
+  await startServer(); // for speeds and thinking levels. Bionic doesn't need it
   mine.add(key); setSetting('model', key);
   return null;
 }

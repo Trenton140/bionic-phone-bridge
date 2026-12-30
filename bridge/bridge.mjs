@@ -16,7 +16,8 @@ import { sendMessage, stopChat, canSend, newChat, draftOf } from './sender.mjs';
 import { look, modelState, modelList, change, idleCheck, isLoaded, byLabel, contextOf, settings, setSetting, findModels, MODELS } from './model.mjs';
 import * as summary from './summary.mjs';
 import { setChat } from './choose.mjs';
-import { transcribe, hasKey } from './voice.mjs';
+import { transcribe, hasKey, speech, VOICES } from './voice.mjs';
+import { talk } from './talk.mjs';
 import { liveChat, questions, answer } from './live.mjs';
 import { remote } from './sender.mjs';
 import { catchUp, speed, live as liveSpeed, RANGES } from './speed.mjs';
@@ -535,7 +536,7 @@ function status(asking = true) {
       else if ((m = /n_ctx_slot = (\d+)/.exec(l))) context = +m[1];
     }
   }
-  return { pc: { name: machine.name, backup: backup?.made ?? 0, answers: machine.answers === true, moves: true, awake: machine.keepAwake, context: contextOf(model.key), room: roomLeft(), threads: threadRooms() }, busy, context, ram: { usedGB: +((os.totalmem() - os.freemem()) / 2 ** 30).toFixed(1), totalGB: Math.round(os.totalmem() / 2 ** 30) }, gpu: gpu && { ...gpu, ...temps }, cpuFan, battery, model, voice: { key: hasKey(), on: settings.geminiVoice }, speed: liveSpeed(), canSend: sendReady, bionic: bionic.state, version: VERSION, ui: uiVersion() };
+  return { pc: { name: machine.name, backup: backup?.made ?? 0, answers: machine.answers === true, moves: true, awake: machine.keepAwake, context: contextOf(model.key), room: roomLeft(), threads: threadRooms() }, busy, context, ram: { usedGB: +((os.totalmem() - os.freemem()) / 2 ** 30).toFixed(1), totalGB: Math.round(os.totalmem() / 2 ** 30) }, gpu: gpu && { ...gpu, ...temps }, cpuFan, battery, model, voice: { key: hasKey(), on: settings.geminiVoice, voices: VOICES }, speed: liveSpeed(), canSend: sendReady, bionic: bionic.state, version: VERSION, ui: uiVersion() };
 }
 
 // ---- live view of one chat: the answer as it is written, sent only when something changes ----
@@ -637,7 +638,7 @@ setInterval(() => { if (outbox.anyReady()) outbox.deliverWaiting(async m => {
   const s = await liveChat(m.id); // Bionic's window knows first
   return !s?.working && !s?.ask;
 }, async m => (await sendNow(m)).body).catch(e => console.error('waiting messages', e.message)); }, 2500).unref();
-const POSTS = ['/api/addons', '/api/pc', '/api/unpair', '/api/send', '/api/stop', '/api/model', '/api/answer', '/api/chat-settings', '/api/voice', '/api/import', '/api/moved-remove', '/api/move-prepare', '/api/move-cancel', '/api/backup-code', '/api/queue', '/api/edit', '/api/fork', '/api/continue', '/api/label', '/api/upload'];
+const POSTS = ['/api/talk', '/api/speak', '/api/addons', '/api/pc', '/api/unpair', '/api/send', '/api/stop', '/api/model', '/api/answer', '/api/chat-settings', '/api/voice', '/api/import', '/api/moved-remove', '/api/move-prepare', '/api/move-cancel', '/api/backup-code', '/api/queue', '/api/edit', '/api/fork', '/api/continue', '/api/label', '/api/upload'];
 const readRaw = (req, most) => new Promise((ok, no) => { const all = []; let n = 0; req.on('data', d => { all.push(d); if ((n += d.length) > most) { no(new Error('too big')); req.destroy(); } }); req.on('end', () => ok(Buffer.concat(all))); req.on('error', no); req.on('aborted', () => no(new Error('cut off'))); });
 const seenFrom = new Set(); // addresses paired phones connected from, shown once each: useful for the firewall rule
 const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, async (req, res) => {
@@ -693,7 +694,23 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
         console.log(`${new Date().toLocaleTimeString()}  A chat arrived from ${b.from}`);
         return send(res, 200, r);
       }
-      const { room, scope, project, id, text, action, force, on, value, phone, photos = [], files = [], queue, entry, shell, name, pin, hide, inProject, key, choice, model, level, audio, type, detail = '' } = await readBody(req, ['/api/send', '/api/voice', '/api/edit'].includes(url.pathname) ? 12e6 : 40000);
+      const { room, scope, project, id, text, action, force, on, value, phone, photos = [], files = [], items, spoken, voice, queue, entry, shell, name, pin, hide, inProject, key, choice, model, level, audio, type, detail = '' } = await readBody(req, ['/api/send', '/api/voice', '/api/edit'].includes(url.pathname) ? 12e6 : url.pathname === '/api/talk' ? 2e6 : 40000);
+      if (url.pathname === '/api/talk') { // a quick exchange with the loaded model, outside Bionic
+        if (!Array.isArray(items) || !items.length || items.length > 400 || !items.every(i => i && ['you', 'qwen'].includes(i.who) && typeof i.text === 'string' && i.text.length <= 100000)) return send(res, 400, { error: 'bad' });
+        const stop = new AbortController(), say = d => res.write(`data: ${JSON.stringify(d)}\n\n`);
+        res.on('close', () => stop.abort());
+        try { for await (const t of talk(items, { spoken: spoken !== false, signal: stop.signal })) { if (!res.headersSent) res.writeHead(200, { ...headers, 'content-type': 'text/event-stream; charset=utf-8' }); say({ add: t }); } }
+        catch (e) { if (stop.signal.aborted) return; if (!res.headersSent) return send(res, 409, { error: e.code ?? 'failed' }); say({ error: e.code ?? 'failed' }); return res.end(); }
+        if (!res.headersSent) return send(res, 409, { error: 'empty' });
+        say({ end: true }); return res.end();
+      }
+      if (url.pathname === '/api/speak') {
+        if (typeof text !== 'string' || !text.trim() || text.length > 4000 || voice != null && !VOICES.includes(voice)) return send(res, 400, { error: 'bad' });
+        const stop = new AbortController(); res.on('close', () => stop.abort());
+        try { for await (const b of speech(text.trim(), voice, stop.signal)) { if (!res.headersSent) res.writeHead(200, { ...headers, 'content-type': 'audio/l16;rate=24000' }); if (!res.write(b)) await new Promise(ok => { res.once('drain', ok); res.once('close', ok); }); } }
+        catch (e) { if (stop.signal.aborted) return; if (!res.headersSent) return send(res, 409, { error: e.code ?? 'google' }); return res.destroy(); }
+        return res.headersSent ? res.end() : send(res, 409, { error: 'silent' });
+      }
       if (url.pathname === '/api/addons') { // skills and MCP connections
         try {
           if (action === 'skill' && typeof id === 'string' && typeof on === 'boolean') { await addons.setSkill(id, on); return send(res, 200, { ok: true, ...addons.list() }); }
