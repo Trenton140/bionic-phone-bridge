@@ -37,7 +37,7 @@ node bridge\bridge.mjs
 
 The app uses port 8788, unless the QR code or the computer's answer on the network names another. You can also type it, as in `192.168.1.20:8789`. For an emulator: `adb reverse tcp:8789 tcp:8789`, then pair with the address `127.0.0.1:8789`.
 
-`node bridge\check.mjs` prints the setup check.
+`node bridge\check.mjs` prints the setup check. `node --test bridge\qr.test.mjs` tests the QR code.
 
 ## Build the installer
 
