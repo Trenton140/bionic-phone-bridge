@@ -1,43 +1,37 @@
 // The other things you can do with a chat in Bionic: go back to a message, copy the chat up to an answer, continue one that was stopped, and choose how commands are approved.
-import { withChat, SendError, boxIds, emptyChat } from './sender.mjs';
+import { withChat, SendError, boxIds, emptyChat, emptyBox } from './sender.mjs';
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 // ---- these run inside Bionic's window ----
 const inChat = (id, what, entry, last) => {
-  const box = [...document.querySelectorAll('[data-bionic-session-composer]')].find(e => e.dataset.bionicComposerSessionId === id), pane = box?.closest('[data-bionic-session-tab-pane]');
+  const box = boxOf(id), pane = box?.closest('[data-bionic-session-tab-pane]');
   if (!pane) return 'nopane';
-  if (what === 'text') return box.querySelector('[data-bionic-rich-text-input]').innerText.replace(/[\u200b\ufeff]/g, '').trim();
+  if (what === 'text') return typed(box.querySelector('[data-bionic-rich-text-input]'));
   if (what === 'count') return pane.querySelectorAll('[data-bionic-session-transcript-item-id]').length;
   if (what === 'top') { const i = pane.querySelector('[data-bionic-session-transcript-item-id]'); i?.scrollIntoView({ block: 'end' }); return i?.dataset.bionicSessionTranscriptItemId ?? ''; }
   const items = [...pane.querySelectorAll('[data-bionic-session-transcript-item-id]')].filter(e => e.dataset.bionicSessionTranscriptItemId.split(':')[0] === entry);
-  const b = what === 'continue' ? [...pane.querySelectorAll('button')].filter(b => b.innerText.trim() === 'Continue' && /Interrupted/.test(b.parentElement.innerText)).at(-1)
-    : items.map(e => e.querySelector(`button[aria-label="${what}"]`)).filter(Boolean).at(-1);
+  const b = what === 'continue' ? [...pane.querySelectorAll('button')].filter(b => is(b.innerText, 'Continue') && T.w.Interrupted.some(w => b.parentElement.innerText.includes(w))).at(-1)
+    : items.map(e => [...e.querySelectorAll('button[aria-label]')].find(b => is(b.ariaLabel, what))).filter(Boolean).at(-1);
   if (!b) return 'missing';
   b.click();
   return 'ok';
 };
 const confirmRollback = yes => {
-  const d = [...document.querySelectorAll('[role=dialog]')].find(d => /^Rollback to this message/.test(d.querySelector('h2')?.innerText ?? ''));
+  const d = [...document.querySelectorAll('[role=dialog]')].find(d => is(d.querySelector('h2')?.innerText, 'Rollback to this message?'));
   if (!d) return 'none';
-  const b = [...d.querySelectorAll('button')].find(b => b.innerText.trim() === (yes ? 'Rollback' : 'Cancel'));
+  const b = [...d.querySelectorAll('button')].find(b => is(b.innerText, yes ? 'Rollback' : 'Cancel'));
   if (!b) return 'none';
   b.click();
   return 'ok';
 };
-const clearBox = id => {
-  const i = [...document.querySelectorAll('[data-bionic-session-composer]')].find(e => e.dataset.bionicComposerSessionId === id)?.querySelector('[data-bionic-rich-text-input]');
-  if (!i) return false;
-  i.focus(); getSelection().selectAllChildren(i); return true;
-};
 const shellSpot = (id, want) => {
-  const e = want ? [...document.querySelectorAll('[role=option]')].find(o => o.innerText.trim().split('\n')[0] === want)
-    : [...document.querySelectorAll('[data-bionic-session-composer]')].find(e => e.dataset.bionicComposerSessionId === id)?.querySelector('[aria-label="Shell mode"]');
+  const e = want ? [...document.querySelectorAll('[role=option]')].find(o => is(o.innerText.trim().split('\n')[0], want)) : shellBtn(boxOf(id));
   if (!e) return null;
   e.scrollIntoView({ block: 'nearest' });
   const r = e.getBoundingClientRect();
   return r.width ? [r.x + r.width / 2, r.y + r.height / 2] : null;
 };
-const shellNow = id => [...document.querySelectorAll('[data-bionic-session-composer]')].find(e => e.dataset.bionicComposerSessionId === id)?.querySelector('[aria-label="Shell mode"]')?.textContent.trim() ?? '';
+const shellNow = id => { const t = shellBtn(boxOf(id))?.textContent.trim() ?? ''; return T.shells[t] ?? t; };
 
 // Older messages aren't drawn until you scroll up to them.
 async function pressOn(c, id, what, entry) {
@@ -61,9 +55,7 @@ export const rollBack = (project, id, entry) => withChat(project, id, async c =>
   let words = '';
   for (let i = 0; i < 30 && !words; i++) { await wait(200); words = await c.run(inChat, id, 'text'); }
   await wait(300);
-  if (await c.run(clearBox, id)) for (const type of ['keyDown', 'keyUp']) await c.cmd('Input.dispatchKeyEvent', { type, key: 'Delete', code: 'Delete', windowsVirtualKeyCode: 46 });
-  await wait(300);
-  if (await c.run(inChat, id, 'text')) throw new SendError('draft');
+  if (!await emptyBox(c, id)) throw new SendError('draft');
   return words;
 }, true);
 // A new chat that has everything up to that answer. Gives its id.

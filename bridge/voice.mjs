@@ -1,10 +1,11 @@
-// Turns a recording into text with Google's Gemini Transcribe 1. Off until you add your own key with Set-Gemini-Key.ps1.
+// Turns a recording into text with Google's Gemini Transcribe 1. Off until you add your own key in the bridge's menu next to the clock.
 // The recording goes phone -> this PC -> Google, is not saved here, and Google is asked not to store it (store: false).
 import fs from 'node:fs';
 import path from 'node:path';
+import { dataDir } from './paths.mjs';
 import { execFile } from 'node:child_process';
 
-const keyFile = path.join(import.meta.dirname, 'data', 'gemini-key.txt'); // encrypted by Windows for this account only
+const keyFile = path.join(dataDir, 'gemini-key.txt'); // encrypted by Windows for this account only
 const test = /^http:\/\/127\.0\.0\.1:\d+$/.exec(process.env.BIONIC_PHONE_GEMINI_TEST ?? '')?.[0];
 const site = test ?? 'https://generativelanguage.googleapis.com';
 let cached = null; // { at, key }

@@ -14,17 +14,18 @@ async function page() {
 const readAsk = root => {
   const g = root?.querySelector('[role=group][aria-labelledby]');
   if (!g) return null;
-  const choices = [...g.querySelectorAll('button')].filter(b => !b.ariaLabel && !b.title && b.innerText.trim() && b.innerText.trim() !== 'Submit'), body = choices[0]?.getAttribute('aria-describedby');
+  const choices = [...g.querySelectorAll('button')].filter(b => !b.ariaLabel && !b.title && b.innerText.trim() && !is(b.innerText, 'Submit')), body = choices[0]?.getAttribute('aria-describedby');
+  const text = ((body && document.getElementById(body)) || g).innerText.trim(), names = choices.map(b => b.innerText.trim()), command = fits(text, 'run');
   return {
     title: g.querySelector('h2')?.innerText.trim() ?? 'Bionic has a question',
-    text: ((body && document.getElementById(body)) || g).innerText.trim(),
+    text, ...(command ? { command } : {}),
+    yes: names.findIndex(n => is(n, 'Yes')), no: names.findIndex(n => is(n, 'No') || fits(n, 'no') != null || /^No\b/.test(n)), // which choice allows, and which refuses, in any language
     folder: g.querySelector('button[title]')?.title ?? '',
-    choices: !g.querySelector('input,textarea,select') && (body || choices.length < 6) ? choices.map(b => b.innerText.trim()).filter(Boolean) : [], // a form with fields is answered on the PC
+    choices: !g.querySelector('input,textarea,select') && (body || choices.length < 6) ? names : [], // a form with fields is answered on the PC
   };
 };
-const snap = (id, readAskSource) => {
-  const readAsk = (0, eval)(`(${readAskSource})`);
-  const box = [...document.querySelectorAll('[data-bionic-session-composer]')].find(e => e.dataset.bionicComposerSessionId === id);
+const snap = id => {
+  const box = boxOf(id);
   const pane = box?.closest('[data-bionic-session-tab-pane]');
   if (!pane) return null;
   const kids = n => [...n.childNodes].map(inline).join('');
@@ -64,42 +65,41 @@ const snap = (id, readAskSource) => {
   const label = box.querySelector('[data-bionic-composer-primary-action]')?.getAttribute('aria-label') ?? '';
   const text = draft.flatMap(e => [...e.querySelectorAll('[data-markdown=root]')]).map(e => block(e)).join('').trim();
   const saying = wait?.querySelector('span:not([aria-hidden]):not([role=status])')?.innerText.trim() || '';
-  const words = [...box.querySelector('button[aria-label^="Model"]')?.querySelectorAll('span') ?? []].filter(s => !s.querySelector('span') && s.innerText.trim()).map(s => s.innerText.trim());
+  const pick = modelBtn(box), words = leaves(pick), read = fits(saying, 'reading') ?? (fits(saying, 'readingPlain') != null ? '' : null), shell = shellBtn(box)?.textContent.trim() ?? '';
   return {
-    model: words[0] ?? '', level: words[1] ?? '',
-    working: /^(interrupt|stop)/i.test(label), text,
-    doing: text ? 'Writing' : /^Processing prompt/.test(saying) ? saying.replace('Processing prompt', 'Reading') : draft.length ? 'Thinking' : '',
+    model: words[0] ?? '', level: T.levels[words[1]] ?? words[1] ?? '', title: pick?.title ?? '',
+    working: stopping(label), text,
+    doing: text ? 'Writing' : read != null ? ('Reading ' + read).trim() : draft.length ? 'Thinking' : '',
     ask: readAsk(box),
-    shell: box.querySelector('[aria-label="Shell mode"]')?.textContent.trim() ?? '',
-    stopped: [...pane.querySelectorAll('button')].some(b => b.innerText.trim() === 'Continue' && /Interrupted/.test(b.parentElement.innerText)),
-    draft: !!box.querySelector('[data-bionic-rich-text-input]')?.innerText.replace(/[\u200b\ufeff]/g, '').trim(),
+    shell: T.shells[shell] ?? shell,
+    stopped: [...pane.querySelectorAll('button')].some(b => is(b.innerText, 'Continue') && T.w.Interrupted.some(w => b.parentElement.innerText.includes(w))),
+    draft: !!typed(box.querySelector('[data-bionic-rich-text-input]')),
   };
 };
-const allAsks = readAskSource => {
-  const readAsk = (0, eval)(`(${readAskSource})`);
-  return [...document.querySelectorAll('[data-bionic-session-composer]')].map(b => ({ id: b.dataset.bionicComposerSessionId, ask: readAsk(b) })).filter(x => x.ask);
-};
-const press = (id, expected, choice, step, readAskSource) => {
-  const readAsk = (0, eval)(`(${readAskSource})`);
-  const box = [...document.querySelectorAll('[data-bionic-session-composer]')].find(e => e.dataset.bionicComposerSessionId === id);
+const allAsks = () => [...document.querySelectorAll('[data-bionic-session-composer]')].map(b => ({ id: b.dataset.bionicComposerSessionId, ask: readAsk(b) })).filter(x => x.ask);
+const press = (id, expected, choice, step) => {
+  const box = boxOf(id);
   if (JSON.stringify(readAsk(box)) !== expected) return 'gone';
   const g = box.querySelector('[role=group][aria-labelledby]'), all = [...g.querySelectorAll('button')];
-  const submit = all.find(b => b.innerText.trim() === 'Submit'), detail = g.querySelector('[contenteditable=true]');
-  if (step === 'choose') { if (!(submit && /^No/.test(readAsk(box).choices[choice]))) all.filter(b => !b.ariaLabel && !b.title && b.innerText.trim() && b !== submit)[choice].click(); return 'ok'; }
+  const submit = all.find(b => is(b.innerText, 'Submit')), detail = g.querySelector('[contenteditable=true]');
+  if (step === 'choose') { if (!(submit && readAsk(box).no === choice)) all.filter(b => !b.ariaLabel && !b.title && b.innerText.trim() && b !== submit)[choice].click(); return 'ok'; }
   if (step === 'detail') { detail?.focus(); return detail && detail.contains(document.activeElement) ? 'ok' : 'nobox'; }
   if (submit && !submit.disabled) submit.click();
   return 'waiting';
 };
 
-const source = String(readAsk);
+// Each of these needs readAsk next to it in the page.
+const withAsk = fn => `(...a) => { const readAsk = ${readAsk}; return (${fn})(...a); }`, SNAP = withAsk(snap), ASKS = withAsk(allAsks), PRESS = withAsk(press);
 const keyOf = ask => crypto.createHash('sha256').update(JSON.stringify(ask)).digest('hex').slice(0, 32);
 const withKey = ask => ask && { ...ask, key: keyOf(ask) };
 
+let told = '';
+const oops = e => { if (e.code !== 'off' && e.message !== told) { told = e.message; console.error('reading Bionic:', e.message); } };
 export async function liveChat(id) {
-  try { const s = await (await page()).run(snap, id, source); return s && { ...s, ask: withKey(s.ask) }; } catch { return null; }
+  try { const s = await (await page()).run(SNAP, id); return s && { ...s, ask: withKey(s.ask) }; } catch (e) { oops(e); return null; }
 }
 export async function questions() {
-  try { return (await (await page()).run(allAsks, source)).map(x => ({ id: x.id, ask: withKey(x.ask) })); } catch { return []; }
+  try { return (await (await page()).run(ASKS)).map(x => ({ id: x.id, ask: withKey(x.ask) })); } catch (e) { oops(e); return []; }
 }
 // Answers only the exact question the phone was showing: the command text is part of the key.
 // If the phone lost the connection and asks again, an answer that already went through counts as done.
@@ -113,9 +113,9 @@ export async function answer(id, key, choice, detail = '') {
   catch (e) { answered.delete(key); throw e; }
 }
 async function press1(id, key, choice, detail) {
-  const c = await page(), s = await c.run(snap, id, source);
+  const c = await page(), s = await c.run(SNAP, id);
   if (!s?.ask || keyOf(s.ask) !== key || !s.ask.choices[choice]) throw new SendError('changed');
-  const expected = JSON.stringify(s.ask), go = step => c.run(press, id, expected, choice, step, source), wait = () => new Promise(r => setTimeout(r, 250));
+  const expected = JSON.stringify(s.ask), go = step => c.run(PRESS, id, expected, choice, step), wait = () => new Promise(r => setTimeout(r, 250));
   if (await go('choose') !== 'ok') throw new SendError('changed');
   await wait();
   if (detail) {

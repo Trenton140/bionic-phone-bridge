@@ -1,5 +1,6 @@
 // Shortens the older part of a chat with the model on this computer, when the whole chat won't fit on the one it moves to.
-import { isLoaded, modelState, change, look, contextOf } from './model.mjs';
+import { isLoaded, modelState, change, look, contextOf, leastThinking } from './model.mjs';
+import { lmServer } from './paths.mjs';
 import { tokens, written } from './moved.mjs';
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -13,9 +14,10 @@ const RULES = `You shorten a conversation between a user and an AI assistant so 
 async function ask(key, input, most, signal) {
   await look();
   if (!isLoaded(key)) throw new Error('unloaded'); // LM Studio would load it by itself, without the memory checks
-  const r = await fetch('http://127.0.0.1:1234/api/v1/chat', {
+  const think = await leastThinking(key); // not every model can switch thinking off
+  const r = await fetch(lmServer() + '/api/v1/chat', {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.any([signal, AbortSignal.timeout(20 * 60000)]),
-    body: JSON.stringify({ model: key, system_prompt: RULES, input, reasoning: 'off', temperature: 0.3, max_output_tokens: most, store: false }),
+    body: JSON.stringify({ model: key, system_prompt: RULES, input, ...(think ? { reasoning: think } : {}), temperature: 0.3, max_output_tokens: most, store: false }),
   });
   if (!r.ok) throw new Error(`LM Studio ${r.status} ${(await r.text()).slice(0, 200)}`);
   const text = ((await r.json()).output ?? []).filter(o => o.type === 'message').map(o => o.content).join('\n').trim();

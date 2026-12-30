@@ -1,8 +1,9 @@
 // Names, pins and hidden chats, for the phone only. Bionic's own menu for these can't be opened while the PC is locked.
 import fs from 'node:fs';
 import path from 'node:path';
+import { dataDir } from './paths.mjs';
 
-const file = path.join(import.meta.dirname, 'data', 'labels.json');
+const file = path.join(dataDir, 'labels.json');
 let all = {};
 try { all = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none yet */ }
 export const of = id => Object.hasOwn(all, id) ? all[id] : {};

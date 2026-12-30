@@ -2,82 +2,78 @@
 //   node bridge.mjs            listen on this PC only (testing)
 //   node bridge.mjs --lan      listen on the network too
 //   node bridge.mjs --unpair   forget every paired phone
+// Normally the tray program starts it (tray/Tray.cs) and talks to it through its input and output.
 import https from 'node:https';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { execFile, execFileSync } from 'node:child_process';
+import dgram from 'node:dgram';
+import { execFile } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { sendMessage, stopChat, canSend, newChat } from './sender.mjs';
-import { look, modelState, modelList, change, idleCheck, isLoaded, byLabel, contextOf, settings, setSetting, MODELS } from './model.mjs';
+import { sendMessage, stopChat, canSend, newChat, draftOf } from './sender.mjs';
+import { look, modelState, modelList, change, idleCheck, isLoaded, byLabel, contextOf, settings, setSetting, findModels, MODELS } from './model.mjs';
 import * as summary from './summary.mjs';
 import { setChat } from './choose.mjs';
 import { transcribe, hasKey } from './voice.mjs';
 import { liveChat, questions, answer } from './live.mjs';
+import { remote } from './sender.mjs';
 import { catchUp, speed, live as liveSpeed, RANGES } from './speed.mjs';
 import { findFile, listFolder, onePage, zip, typeOf } from './files.mjs';
 import * as outbox from './outbox.mjs';
 import * as uploads from './uploads.mjs';
 import * as labels from './labels.mjs';
 import { rollBack, fork, carryOn, setShell, SHELL } from './controls.mjs';
-import { machine } from './machine.mjs';
+import { machine, setMachine } from './machine.mjs';
+import { VERSION, here, dataDir, lmHome, readJson, writeJson } from './paths.mjs';
+import { identity } from './cert.mjs';
+import { qr, asText as qrText } from './qr.mjs';
+import { bionicNow, openBionic, restartBionic, bionicVersion } from './bionic.mjs';
+import { checkSetup } from './check.mjs';
 import * as moved from './moved.mjs';
-// Only on a computer that has this file: carries on by itself when a chat was cut off because it was full.
-const carry = fs.existsSync(path.join(import.meta.dirname, 'carryon.mjs')) ? await import('./carryon.mjs') : null;
 
 const PORT = Number(process.env.BIONIC_PHONE_PORT) || 8788;
-const here = import.meta.dirname;
-const dataDir = path.join(here, 'data');
-const lmHome = path.join(os.homedir(), '.lmstudio');
 const LAN = process.argv.includes('--lan');
-fs.mkdirSync(dataDir, { recursive: true });
+const TRAY = process.env.BIONIC_PHONE_TRAY === '1';
 
 // ---- identity: a certificate made on this PC, checked by the phone ----
-const keyFile = path.join(dataDir, 'key.pem');
-const certFile = path.join(dataDir, 'cert.pem');
-if (!fs.existsSync(certFile) || !fs.existsSync(keyFile)) {
-  const openssl = ['C:/Program Files/Git/mingw64/bin/openssl.exe', 'C:/Program Files/Git/usr/bin/openssl.exe', path.join(process.env.LOCALAPPDATA ?? '', 'Programs/Git/mingw64/bin/openssl.exe')].find(f => fs.existsSync(f)) ?? 'openssl';
-  try { execFileSync(openssl, ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '3650',
-    '-subj', '/CN=bionic-phone', '-keyout', keyFile, '-out', certFile], { stdio: 'ignore', env: { ...process.env, MSYS_NO_PATHCONV: '1' } }); } catch (e) {
-    console.log(e.code === 'ENOENT' ? 'OpenSSL is missing. Install Git for Windows from https://git-scm.com/download/win, then start the bridge again.' : `The bridge couldn't make its certificate: ${e.message}`);
-    process.exit(0);
-  }
-}
-const cert = fs.readFileSync(certFile);
-const fingerprint = crypto.createHash('sha256').update(new crypto.X509Certificate(cert).raw).digest('hex');
+const { key: ownKey, cert, fingerprint } = identity();
 
 // ---- paired phones: only a hash of each phone's token is stored ----
 const phonesFile = path.join(dataDir, 'phones.json');
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
 const backupFile = path.join(dataDir, 'backup-code.json');
 if (process.argv.includes('--unpair')) { fs.rmSync(phonesFile, { force: true }); fs.rmSync(backupFile, { force: true }); console.log('All phones unpaired.'); process.exit(0); }
-let phones = [];
-if (fs.existsSync(phonesFile)) try {
-  phones = JSON.parse(fs.readFileSync(phonesFile, 'utf8').replace(/^\ufeff/, ''));
-  if (!Array.isArray(phones)) throw new Error('not a list');
-} catch {
-  phones = [];
-  const kept = path.join(dataDir, `phones-damaged-${Date.now()}.json`);
-  fs.renameSync(phonesFile, kept);
-  console.log(`The list of paired phones was damaged, so your phones have to be paired again. The old file is kept as ${path.basename(kept)}.`);
+let phones = []; // { id, hash, name, added, seen }
+if (fs.existsSync(phonesFile)) {
+  phones = readJson(phonesFile, null);
+  if (!Array.isArray(phones)) {
+    phones = [];
+    const kept = path.join(dataDir, `phones-damaged-${Date.now()}.json`);
+    fs.renameSync(phonesFile, kept);
+    console.log(`The list of paired phones was damaged, so your phones have to be paired again. The old file is kept as ${path.basename(kept)}.`);
+  }
+  phones = phones.filter(p => typeof p?.hash === 'string').map(p => ({ id: p.id ?? p.hash.slice(0, 8), name: p.name ?? 'Phone', ...p }));
 }
+const savePhones = () => writeJson(phonesFile, phones, 2);
+const phoneList = me => phones.map(p => ({ id: p.id, name: p.name, added: p.added ?? null, seen: p.seen ?? null, here: p === me }));
+function unpair(id) { const n = phones.length; phones = phones.filter(p => p.id !== id); if (phones.length === n) return false; savePhones(); console.log(`${new Date().toLocaleTimeString()}  A phone was removed`); return true; }
 
 // ---- pairing: a one-time 10-character code, valid for 10 minutes ----
 const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 let pairing = null;
-function makeCode() {
-  const code = Array.from({ length: 10 }, () => alphabet[crypto.randomInt(alphabet.length)]).join(''), salt = crypto.randomBytes(16);
+function makeCode(length = 10) {
+  const code = Array.from({ length }, () => alphabet[crypto.randomInt(alphabet.length)]).join(''), salt = crypto.randomBytes(16);
   return { code, salt, key: crypto.pbkdf2Sync(code, salt, 200000, 32, 'sha256') };
 }
 function newCode() { pairing = { ...makeCode(), expires: Date.now() + 600000, tries: 0 }; }
-// ---- a backup code for when nobody can read this window: made in the app, works once, has no end date. Only what is needed to check it is kept. ----
+// ---- a backup code for when nobody can read this window: made in the app, works once, and stays valid until it is used. Only what is needed to check it is kept. ----
 let backup = null; // { salt, key, made, tries, wait }
 try { const b = JSON.parse(fs.readFileSync(backupFile, 'utf8')); backup = { salt: Buffer.from(b.salt, 'hex'), key: Buffer.from(b.key, 'hex'), made: b.made, tries: 0, wait: 0 }; } catch { /* none made */ }
 function makeBackup() {
-  const { code, salt, key } = makeCode(), made = Date.now();
-  fs.writeFileSync(backupFile, JSON.stringify({ salt: salt.toString('hex'), key: key.toString('hex'), made }));
+  const { code, salt, key } = makeCode(20), made = Date.now(); // longer than the other one, because it stays valid
+  writeJson(backupFile, { salt: salt.toString('hex'), key: key.toString('hex'), made });
   backup = { salt, key, made, tries: 0, wait: 0 };
   return code;
 }
@@ -87,15 +83,30 @@ const usable = () => pairingOpen() ? pairing : backup && Date.now() >= backup.wa
 const proof = (p, label, nonce) => crypto.createHmac('sha256', p.key).update(`${label}|${fingerprint}|${nonce}`).digest('hex');
 const same = (a, b) => typeof a === 'string' && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const pairingOpen = () => pairing && Date.now() < pairing.expires && pairing.tries < 5;
-function showCode() { newCode(); console.log(`  Pairing code: ${pairing.code.slice(0, 5)}-${pairing.code.slice(5)}   (works once, until ${new Date(pairing.expires).toLocaleTimeString()})`); }
-const addresses = () => Object.values(os.networkInterfaces()).flat().filter(a => a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.')).map(a => a.address);
+/** Everything a phone needs in one picture: the code and where this computer is. */
+function pairingInfo(fresh) {
+  if (fresh || !pairingOpen()) newCode();
+  const where = addresses();
+  return { code: pairing.code, expires: pairing.expires, name: machine.name, addresses: where, qr: qr(`BIONICPHONE:1:${pairing.code}:${where.slice(0, 4).join(',')}`) };
+}
+function showCode() {
+  const p = pairingInfo(true);
+  console.log(`\n${qrText(p.qr)}\n\n  Scan this with the Bionic Phone app, or type the code there.\n  Pairing code: ${p.code.slice(0, 5)}-${p.code.slice(5)}   (works once, until ${new Date(p.expires).toLocaleTimeString()})`);
+}
+// Real network cards first: virtual ones (Hyper-V, VirtualBox, VPNs) are rarely the way in.
+const cards = () => Object.entries(os.networkInterfaces()).flatMap(([name, l]) => l.filter(a => a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.')).map(a => ({ ...a, card: name }))).sort((a, b) => virtual(a) - virtual(b));
+const virtual = a => /vEthernet|virtual|vmware|docker|wsl|hyper-v|loopback/i.test(a.card) ? 2 : /vpn|tun|tap|wireguard|nord|tailscale|zerotier/i.test(a.card) || a.netmask === '255.255.255.255' ? 1 : 0;
+const addresses = () => cards().map(a => a.address);
+/** Where a wake-up signal has to go: the network cards' own numbers and their networks. */
+const wake = () => cards().filter(a => virtual(a) === 0 && a.mac !== '00:00:00:00:00:00').slice(0, 4).map(a => ({ mac: a.mac, to: a.address.split('.').map((x, i) => +x & +a.netmask.split('.')[i] | ~a.netmask.split('.')[i] & 255).join('.') }));
 
 // ---- reading Bionic's chats ----
 const isId = s => typeof s === 'string' && /^[\w-]{1,64}$/.test(s);
 function projects() {
   const file = path.join(lmHome, 'apps/bionic/.internal/projects-registry.json');
   if (!fs.existsSync(file)) return []; // Bionic has no projects yet
-  const reg = JSON.parse(fs.readFileSync(file, 'utf8')).json.projects;
+  let reg;
+  try { reg = JSON.parse(fs.readFileSync(file, 'utf8')).json.projects; if (!Array.isArray(reg)) throw 0; } catch { throw Object.assign(new Error("Bionic's list of projects can't be read"), { code: 'bionicdata' }); }
   return reg.map(([id, p]) => {
     let name = id === 'default-project-identifier' ? 'Workspace' : null;
     try { const j = JSON.parse(fs.readFileSync(path.join(p.path, 'project.json'), 'utf8')); name ??= j.name ?? j.json?.name; } catch {}
@@ -104,7 +115,9 @@ function projects() {
 }
 function withDb(file, fn) {
   const db = new DatabaseSync(file, { readOnly: true });
-  try { db.exec('PRAGMA busy_timeout=2000'); return fn(db); } finally { db.close(); }
+  try { db.exec('PRAGMA busy_timeout=2000'); return fn(db); }
+  catch (e) { if (/no such (table|column)/.test(e.message)) throw Object.assign(e, { code: 'bionicdata' }); throw e; } // a Bionic update changed how it stores chats
+  finally { db.close(); }
 }
 const clean = s => s.replace(/\s+/g, ' ').trim();
 const partText = parts => (parts ?? []).filter(p => p.type === 'text').map(p => p.text ?? '').join('\n').trim();
@@ -443,6 +456,8 @@ function newestLog() {
   }
   return files.sort((a, b) => b[0] - a[0])[0]?.[1];
 }
+let logAt = 0, logFile;
+function newestLogNow() { if (Date.now() - logAt > 10000 || !logFile || !fs.existsSync(logFile)) { logAt = Date.now(); logFile = newestLog(); } return logFile; }
 // The fastest GPU fan, with the share of its highest speed. null when the driver lists no fans, as on many laptops.
 function fanSpeed(v) {
   const all = [];
@@ -465,9 +480,13 @@ function fanFromFile() {
   } catch { return null; } // no helper on this computer
 }
 let gpu = null, temps = null, cpuFan = null, battery = null; // battery stays null on a computer without one
+let polling = 0;
 function pollGpu() {
+  if (polling) return;
+  polling = 2;
   // nvidia-smi has no memory temperature on these cards, so GpuTemps.exe asks NVIDIA's driver for it.
   execFile(path.join(here, 'GpuTemps.exe'), [], { windowsHide: true, timeout: 5000 }, (err, out) => {
+    polling--;
     const [hot, memory, percent, plugged, charging, ...fans] = err ? [] : out.trim().split('\n').pop().split(',').map(Number);
     battery = percent >= 0 && percent <= 100 ? { percent, plugged: !!plugged, charging: !!charging } : null;
     const real = v => v > 0 && v < 150 ? Math.round(v) : null; // a card without that sensor gives 0 or 255
@@ -478,35 +497,32 @@ function pollGpu() {
     temps = { hotSpot: real(hot), memTemp: real(memory), fan };
   });
   execFile('nvidia-smi', ['--query-gpu=power.draw,power.limit,memory.used,memory.total,utilization.gpu,temperature.gpu', '--format=csv,noheader,nounits'], { windowsHide: true, timeout: 5000 }, (err, out) => {
+    polling--;
     if (!err) { const [watts, limit, used, total, use, temp] = out.trim().split('\n')[0].split(',').map(Number); /* with several cards, the first one */ gpu = { watts: watts >= 0 ? Math.round(watts) : null, limit: Math.round(limit), usedGB: +(used / 1024).toFixed(1), totalGB: Math.round(total / 1024), use, temp: Math.round(temp) }; if (!(limit > 0)) gpu.limit = machine.gpuWatts ?? null; }
   });
 }
 const uiVersion = () => ['page.html', 'app.js', 'text.js', 'speed.js', 'net.js'].map(f => fs.statSync(path.join(here, 'ui', f)).mtimeMs).join();
 let sendReady = false;
-const checkSend = async () => { sendReady = await canSend(); };
+let bionic = { state: null, at: 0 }; // 'ready', 'closed', or 'plain' when it is open but not in phone mode
+const checkSend = async () => {
+  sendReady = await canSend();
+  if (sendReady) bionic = { state: 'ready', at: Date.now() };
+  else if (Date.now() - bionic.at > 15000 || bionic.state === 'ready') { bionic.at = Date.now(); const p = await bionicNow(); bionic.state = !p ? 'closed' : p.phone && Date.now() - startedAt < 60000 ? 'starting' : 'plain'; }
+};
+let startedAt = 0; // when Bionic was last opened from here
 let lastAsk = 0;
-setInterval(() => { if (Date.now() - lastAsk < 15000) pollGpu(); }, 2000).unref();
+setInterval(() => { if (Date.now() - lastAsk < 15000) pollGpu(); }, 4000).unref();
 setInterval(() => { if (Date.now() - lastAsk < 15000) { checkSend(); look(); } }, 5000).unref();
 // Runs whether or not the phone is connected. Anything still going on in a chat counts as use.
 const watchIdle = async () => { try { await idleCheck(status(false).busy || chats().some(c => c.working) || (await questions()).length > 0); } catch (e) { console.error('idle check', e.message); } };
 setInterval(watchIdle, Math.min(60000, (Number(process.env.BIONIC_PHONE_IDLE_MIN) || 30) * 10000)).unref();
 setInterval(async () => { if (Date.now() - lastAsk < 15000) asked = await questions(); }, 2000).unref();
-// Also without the phone: a chat that was cut off because it was full gets one message to carry on. Switched off with "carryOn": false in the settings file.
-const watchFull = async () => {
-  if (settings.carryOn === false) return;
-  try {
-    const lately = projects().flatMap(p => withDb(p.db, db => db.prepare('SELECT session_id id, committed_head_entry_id head FROM sessions WHERE is_transient = 0 AND parent_session_id IS NULL AND committed_head_entry_id IS NOT NULL AND updated_timestamp > ?').all(Date.now() - 600000)).map(r => ({ ...r, project: p.id, db: p.db })));
-    if (lately.length) await carry.check({ chats: lately, open: withDb, limits: Object.keys(MODELS).map(contextOf), asking: async id => (await questions()).some(q => q.id === id), waiting: outbox.goesOut,
-      send: (project, id, text, still) => sendMessage(project, id, text, [], shown => { const m = byLabel(shown.split('\n')[0].trim()); return still() && (!m || isLoaded(m)); }) });
-  } catch (e) { console.error('carry on', e.message); }
-};
-if (carry) setInterval(watchFull, 30000).unref();
 function status(asking = true) {
   if (asking && Date.now() - lastAsk > 15000) { pollGpu(); checkSend(); look(); }
   if (asking) lastAsk = Date.now();
   const model = modelState();
   let busy = false, context = contextOf(model.key);
-  const file = newestLog();
+  const file = newestLogNow();
   if (file) {
     const size = fs.statSync(file).size, len = Math.min(size, 200000), buf = Buffer.alloc(len);
     const fd = fs.openSync(file, 'r');
@@ -518,7 +534,7 @@ function status(asking = true) {
       else if ((m = /n_ctx_slot = (\d+)/.exec(l))) context = +m[1];
     }
   }
-  return { pc: { name: machine.name, backup: backup?.made ?? 0, answers: machine.answers !== false, moves: true, context: contextOf(model.key), room: roomLeft(), threads: threadRooms() }, busy, context, ram: { usedGB: +((os.totalmem() - os.freemem()) / 2 ** 30).toFixed(1), totalGB: Math.round(os.totalmem() / 2 ** 30) }, gpu: gpu && { ...gpu, ...temps }, cpuFan, battery, model, voice: { key: hasKey(), on: settings.geminiVoice }, speed: liveSpeed(), canSend: sendReady, ui: uiVersion() };
+  return { pc: { name: machine.name, backup: backup?.made ?? 0, answers: machine.answers === true, moves: true, awake: machine.keepAwake, context: contextOf(model.key), room: roomLeft(), threads: threadRooms() }, busy, context, ram: { usedGB: +((os.totalmem() - os.freemem()) / 2 ** 30).toFixed(1), totalGB: Math.round(os.totalmem() / 2 ** 30) }, gpu: gpu && { ...gpu, ...temps }, cpuFan, battery, model, voice: { key: hasKey(), on: settings.geminiVoice }, speed: liveSpeed(), canSend: sendReady, bionic: bionic.state, version: VERSION, ui: uiVersion() };
 }
 
 // ---- live view of one chat: the answer as it is written, sent only when something changes ----
@@ -561,30 +577,31 @@ const readBody = (req, most = 40000) => new Promise((ok, no) => {
   let b = ''; req.setEncoding('utf8'); req.on('data', d => { b += d; if (b.length > most) { no(new Error('too big')); req.destroy(); } });
   req.on('end', () => { try { ok(JSON.parse(b)); } catch (e) { no(e); } }); req.on('error', no);
 });
-const isPaired = req => {
+const whoIs = req => {
   const token = /(?:^|;\s*)bp=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie ?? '')?.[1];
-  if (!token) return false;
+  if (!token) return null;
   const h = sha(token);
-  return phones.some(p => same(p.hash, h));
+  return phones.find(p => same(p.hash, h)) ?? null;
 };
 
-let lastSend = 0;
+let lastSend = 0, lastPhone = 0, bionicData = false; // bionicData: Bionic's files don't look the way this bridge knows them
 // Sends one message, from the phone's message box or from the waiting list.
 async function sendNow({ project, id, text, photos = [], files = [], model, level, shell, inProject }) {
   const no = (error, more = {}) => ({ code: 409, body: { error, ...more } });
   await look();
-  if (!modelState().canAnswer) return no('unloaded'); // otherwise LM Studio would load it without the memory checks
+  const h = project === 'moved' ? moved.handoff(id) : moved.waitingFor(id);
+  if (project === 'moved' && !h?.waiting) return no('notlisted');
+  const isNew = id === 'new' || project === 'moved';
+  if (isNew && !modelState().canAnswer) return no('unloaded'); // otherwise LM Studio would load it without the memory check
   if (Date.now() - lastSend < 1500) await new Promise(r => setTimeout(r, 1500));
   if (!files.every(uploads.complete)) return no('nofile');
   lastSend = Date.now();
   const things = [...photos.map((data, i) => ({ name: `phone-photo-${i + 1}.jpg`, type: 'image/jpeg', data })), ...files.map(uploads.take)];
-  const h = project === 'moved' ? moved.handoff(id) : moved.waitingFor(id);
-  if (project === 'moved' && !h?.waiting) return no('notlisted');
-  const isNew = id === 'new' || project === 'moved';
   let sent = id, needs = null, home = null;
-  const allowed = shown => { needs = byLabel(shown.split('\n')[0].trim()) ?? null; return !needs || isLoaded(needs); };
+  // A chat with a model on this computer needs that model in memory. One in the cloud can always go.
+  const allowed = s => { needs = byLabel(s.model.split('\n')[0].trim(), s.title) ?? null; return !needs || isLoaded(needs); };
   try {
-    if (isNew) { sent = h?.made ?? await newChat(inProject && projects().find(p => p.id === inProject)?.name); sent = (await setChat(project, sent, { model: MODELS[MODELS[model] ? model : modelState().key].label, level })).id; /* always this computer's own model: Bionic can start a new chat with another computer's */ if (shell) sent = (await setShell(project, sent, shell)).id; /* never send under another approval setting than the one chosen */ if (h) h.made = sent; }
+    if (isNew) { sent = h?.made ?? await newChat(inProject && projects().find(p => p.id === inProject)?.name); const own = MODELS[MODELS[model] ? model : modelState().key]; if (own || level) sent = (await setChat(project, sent, { model: own?.label, quant: own?.quant, level })).id; /* always this computer's own model, when it has one: Bionic can start a new chat with another computer's */ if (shell) sent = (await setShell(project, sent, shell)).id; /* never send under another approval setting than the one chosen */ if (h) h.made = sent; }
     let words = text.trim();
     if (h) { // the earlier conversation goes first, as much of it as fits
       const root = isNew ? newHome(sent)?.folder : folderOf(project);
@@ -609,6 +626,8 @@ async function sendNow({ project, id, text, photos = [], files = [], model, leve
   if (h) moved.continued(h, home?.id ?? (isNew ? newHome(sent)?.id : project), sent);
   return { code: 200, body: { ok: true, id: sent, project: home?.id ?? inProject ?? project } };
 }
+// Whether this chat's model can answer now: it is loaded, or it runs in the cloud.
+async function canGo(id) { await look(); if (modelState().canAnswer) return true; const s = await liveChat(id); return !!s?.model && !byLabel(s.model, s.title) && !remote(s.title); }
 const workingNow = (project, id) => openSession(project, id, (db, s) => !!s.head && isWorking(db, s.head, s.t)) ?? false;
 // Messages written while the model was working go out when that chat is free again.
 setInterval(() => { if (outbox.anyReady()) outbox.deliverWaiting(async m => {
@@ -617,10 +636,10 @@ setInterval(() => { if (outbox.anyReady()) outbox.deliverWaiting(async m => {
   const s = await liveChat(m.id); // Bionic's window knows first
   return !s?.working && !s?.ask;
 }, async m => (await sendNow(m)).body).catch(e => console.error('waiting messages', e.message)); }, 2500).unref();
-const POSTS = ['/api/send', '/api/stop', '/api/model', '/api/answer', '/api/chat-settings', '/api/voice', '/api/import', '/api/moved-remove', '/api/move-prepare', '/api/move-cancel', '/api/backup-code', '/api/queue', '/api/edit', '/api/fork', '/api/continue', '/api/label', '/api/upload'];
+const POSTS = ['/api/pc', '/api/unpair', '/api/send', '/api/stop', '/api/model', '/api/answer', '/api/chat-settings', '/api/voice', '/api/import', '/api/moved-remove', '/api/move-prepare', '/api/move-cancel', '/api/backup-code', '/api/queue', '/api/edit', '/api/fork', '/api/continue', '/api/label', '/api/upload'];
 const readRaw = (req, most) => new Promise((ok, no) => { const all = []; let n = 0; req.on('data', d => { all.push(d); if ((n += d.length) > most) { no(new Error('too big')); req.destroy(); } }); req.on('end', () => ok(Buffer.concat(all))); req.on('error', no); req.on('aborted', () => no(new Error('cut off'))); });
 const seenFrom = new Set(); // addresses paired phones connected from, shown once each: useful for the firewall rule
-const server = https.createServer({ key: fs.readFileSync(keyFile), cert, minVersion: 'TLSv1.2' }, async (req, res) => {
+const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, async (req, res) => {
   try {
     const url = new URL(req.url, 'https://bridge');
     res.gzip = /\bgzip\b/.test(req.headers['accept-encoding'] ?? '');
@@ -632,26 +651,31 @@ const server = https.createServer({ key: fs.readFileSync(keyFile), cert, minVers
       return send(res, 200, { salt: p.salt.toString('hex'), proof: proof(p, 'pc', nonce) });
     }
     if (req.method === 'POST' && url.pathname === '/pair/finish') {
-      const { nonce, proof: given } = await readBody(req);
+      const { nonce, proof: given, name } = await readBody(req);
       const p = usable();
       if (!p) return send(res, 403, { error: 'closed' });
       if (++p.tries >= 5 && p === backup) { p.tries = 0; p.wait = Date.now() + 600000; }
       if (!same(given, proof(p, 'phone', String(nonce)))) return send(res, 403, { error: 'code' });
       const token = crypto.randomBytes(32).toString('hex');
-      phones.push({ hash: sha(token), added: new Date().toISOString() });
-      fs.writeFileSync(phonesFile + '.new', JSON.stringify(phones, null, 2)); fs.renameSync(phonesFile + '.new', phonesFile); // never half written
+      const called = typeof name === 'string' && name.replace(/[<>\p{Cc}]/gu, '').trim().slice(0, 40) || 'Phone';
+      phones.push({ id: crypto.randomBytes(4).toString('hex'), hash: sha(token), name: called, added: Date.now(), seen: Date.now() });
+      savePhones();
       if (p === backup) dropBackup(); else pairing = null;
-      console.log(p.made ? `${new Date().toLocaleTimeString()}  Phone paired with the backup code. That code no longer works.` : 'Phone paired.');
+      console.log(`${new Date().toLocaleTimeString()}  ${called} is paired` + (p.made ? ' with the backup code. That code no longer works.' : '.'));
+      tell({ paired: called });
       return send(res, 200, { token });
     }
-    if (!isPaired(req)) return send(res, 401, { error: 'not paired' });
+    const who = whoIs(req);
+    if (!who) return send(res, 401, { error: 'not paired' });
+    if (Date.now() - (who.seen ?? 0) > 3600000) { who.seen = Date.now(); savePhones(); }
+    lastPhone = Date.now();
     const from = String(req.socket.remoteAddress).replace(/^::ffff:/, '');
     if (!seenFrom.has(from) && seenFrom.size < 200) { seenFrom.add(from); console.log(`${new Date().toLocaleTimeString()}  Your phone connected from ${from}`); }
     if (req.method === 'POST' && POSTS.includes(url.pathname)) {
       // Only the app's own page may send: other sites can't set this origin or content type.
       // The app itself brings chats, not its page. It marks them with a header that a website can't add.
       // The same goes for an answer given from a notification.
-      const byApp = !req.headers.origin && (url.pathname === '/api/import' && req.headers['x-bionic-phone'] === 'move' || url.pathname === '/api/answer' && req.headers['x-bionic-phone'] === 'answer');
+      const byApp = !req.headers.origin && (url.pathname === '/api/import' && req.headers['x-bionic-phone'] === 'move' || ['/api/answer', '/api/unpair'].includes(url.pathname) && req.headers['x-bionic-phone'] === 'answer');
       const kind = url.pathname === '/api/upload' ? /^application\/octet-stream/ : /^application\/json/;
       if (!byApp && req.headers.origin !== `https://${req.headers.host}` || !kind.test(req.headers['content-type'] ?? '')) return send(res, 403, { error: 'origin' });
       if (url.pathname === '/api/upload') {
@@ -668,7 +692,28 @@ const server = https.createServer({ key: fs.readFileSync(keyFile), cert, minVers
         console.log(`${new Date().toLocaleTimeString()}  A chat arrived from ${b.from}`);
         return send(res, 200, r);
       }
-      const { room, scope, project, id, text, action, force, on, photos = [], files = [], queue, entry, shell, name, pin, hide, inProject, key, choice, model, level, audio, type, detail = '' } = await readBody(req, ['/api/send', '/api/voice', '/api/edit'].includes(url.pathname) ? 12e6 : 40000);
+      const { room, scope, project, id, text, action, force, on, value, phone, photos = [], files = [], queue, entry, shell, name, pin, hide, inProject, key, choice, model, level, audio, type, detail = '' } = await readBody(req, ['/api/send', '/api/voice', '/api/edit'].includes(url.pathname) ? 12e6 : 40000);
+      if (url.pathname === '/api/unpair') { const gone = phone ?? who.id; return unpair(gone) ? send(res, 200, { ok: true, me: gone === who.id }) : send(res, 404, { error: 'gone' }); } // without a phone: the one that asks
+      if (url.pathname === '/api/pc') { // putting things right on this computer, from the phone
+        if (action === 'open-bionic' || action === 'restart-bionic') {
+          const p = await bionicNow();
+          if (action === 'open-bionic' && p?.phone) return send(res, 200, { ok: true });
+          if (p && force !== true && (chats().some(c => c.working) || (await questions()).length)) return send(res, 409, { error: 'working' });
+          startedAt = Date.now(); bionic = { state: 'starting', at: Date.now() };
+          const ok = p ? await restartBionic() : await openBionic();
+          console.log(`${new Date().toLocaleTimeString()}  Bionic ${ok ? p ? 'was restarted' : 'was opened' : "couldn't be opened"} from your phone`);
+          if (!ok) { bionic.state = null; return send(res, 409, { error: 'nobionic' }); }
+          for (let i = 0; i < 40 && !await canSend(); i++) await new Promise(r => setTimeout(r, 500));
+          await checkSend();
+          return sendReady ? send(res, 200, { ok: true }) : send(res, 409, { error: 'slowbionic' });
+        }
+        if (action === 'draft' || action === 'clear-draft') { // the unsent text in a chat's message box
+          if (!isId(project) || !isId(id)) return send(res, 400, { error: 'bad' });
+          try { const d = await draftOf(project, id, action === 'clear-draft'); return send(res, 200, { ok: true, text: d.text.slice(0, 24000), files: d.files }); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
+        }
+        if (action === 'awake') { if (!['work', 'always', 'never'].includes(value)) return send(res, 400, { error: 'bad' }); setMachine('keepAwake', value); push(); return send(res, 200, { ok: true }); }
+        return send(res, 400, { error: 'bad' });
+      }
       if (url.pathname === '/api/backup-code') {
         if (action === 'remove') { dropBackup(); return send(res, 200, { ok: true }); }
         if (action !== 'make') return send(res, 400, { error: 'bad' });
@@ -688,7 +733,7 @@ const server = https.createServer({ key: fs.readFileSync(keyFile), cert, minVers
       }
       if (url.pathname === '/api/moved-remove') return isId(id) && moved.drop(id) ? send(res, 200, { ok: true }) : send(res, 404, { error: 'not found' });
       if (url.pathname === '/api/answer') {
-        if (machine.answers === false) return send(res, 403, { error: 'answersoff' });
+        if (machine.answers !== true) return send(res, 403, { error: 'answersoff' });
         if (!isId(id) || !/^[a-f0-9]{32}$/.test(key) || !Number.isInteger(choice) || choice < 0 || choice > 9 || typeof detail !== 'string' || detail.length > 4000) return send(res, 400, { error: 'bad' });
         try { await answer(id, key, choice, detail.trim()); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
         console.log(`${new Date().toLocaleTimeString()}  Question answered from your phone`);
@@ -716,8 +761,9 @@ const server = https.createServer({ key: fs.readFileSync(keyFile), cert, minVers
       const goodModel = model == null || Object.hasOwn(MODELS, model), goodLevel = level == null || (typeof level === 'string' && /^[A-Z][a-z ]{1,14}$/.test(level));
       if (url.pathname === '/api/chat-settings') {
         if (!isId(project) || !isId(id) || !goodModel || !goodLevel || (!model && !level && !shell) || shell && !SHELL.includes(shell)) return send(res, 400, { error: 'bad' });
+        if (shell === 'Allow all' && machine.answers !== true) return send(res, 403, { error: 'answersoff' }); // that would answer every question in advance
         if (shell) try { const { shell: now, id: at } = await setShell(project, id, shell); console.log(`${new Date().toLocaleTimeString()}  Command approvals set to "${now}" from your phone`); return send(res, 200, { ok: true, shell: now, id: at }); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
-        try { return send(res, 200, { ok: true, ...await setChat(project, id, { model: MODELS[model]?.label, level }) }); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
+        try { return send(res, 200, { ok: true, ...await setChat(project, id, { model: MODELS[model]?.label, quant: MODELS[model]?.quant, level }) }); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
       }
       if (url.pathname === '/api/label') {
         if (!isId(id) || name != null && typeof name !== 'string' || pin != null && typeof pin !== 'boolean' || hide != null && typeof hide !== 'boolean') return send(res, 400, { error: 'bad' });
@@ -747,8 +793,7 @@ const server = https.createServer({ key: fs.readFileSync(keyFile), cert, minVers
         const r = await outbox.once(key, async () => {
           try {
             if (url.pathname === '/api/fork') { const made = await fork(project, id, entry); let home = null; for (let i = 0; i < 20 && !(home = homeOf(made)); i++) await new Promise(r => setTimeout(r, 150)); return { code: 200, body: { ok: true, id: made, project: home?.id ?? project } }; }
-            await look();
-            if (!modelState().canAnswer) return { code: 409, body: { error: 'unloaded' } };
+            if (!await canGo(id)) return { code: 409, body: { error: 'unloaded' } };
             await carryOn(project, id);
             return { code: 200, body: { ok: true } };
           } catch (e) { return { code: 409, body: { error: e.code ?? 'failed' } }; }
@@ -763,12 +808,11 @@ const server = https.createServer({ key: fs.readFileSync(keyFile), cert, minVers
         return send(res, 200, { ok: true });
       }
       if (!isId(project) || !isId(id) || typeof text !== 'string' || text.length > 24000 || !Array.isArray(photos) || photos.length > 4 || photos.some(p => typeof p !== 'string' || !/^\/9j\/[A-Za-z0-9+/]+=*$/.test(p)) || !Array.isArray(files) || files.length > 10 || !files.every(f => f && uploads.isUpload(f.id) && Number.isInteger(f.size) && typeof f.name === 'string' && f.name.length <= 300) || !(text.trim() || photos.length || files.length) || !goodModel || !goodLevel || inProject != null && !isId(inProject) || entry != null && !isId(entry)) return send(res, 400, { error: 'bad' });
-      const message = { key: outbox.isKey(key) ? key : crypto.randomUUID(), project, id, text, photos, files: files.map(({ id, name, size, type }) => ({ id, name, size, type })), model, level, shell: SHELL.includes(shell) ? shell : undefined, inProject };
+      const message = { key: outbox.isKey(key) ? key : crypto.randomUUID(), project, id, text, photos, files: files.map(({ id, name, size, type }) => ({ id, name, size, type })), model, level, shell: SHELL.includes(shell) && (shell !== 'Allow all' || machine.answers === true) ? shell : undefined, inProject };
       if (url.pathname === '/api/edit') { // takes the chat back to that message first, then sends the new one
         if (id === 'new' || project === 'moved' || !entry) return send(res, 400, { error: 'bad' });
         const r = await outbox.once(message.key, async () => {
-          await look();
-          if (!modelState().canAnswer) return { code: 409, body: { error: 'unloaded' } }; // checked first, so nothing is removed for a message that can't be sent
+          if (!await canGo(id)) return { code: 409, body: { error: 'unloaded' } }; // checked first, so nothing is removed for a message that can't be sent
           if (!files.every(uploads.complete)) return { code: 409, body: { error: 'nofile' } };
           try { await rollBack(project, id, entry); } catch (e) { return { code: 409, body: { error: e.code ?? 'failed' } }; }
           outbox.hold(id, 'stopped');
@@ -792,7 +836,9 @@ const server = https.createServer({ key: fs.readFileSync(keyFile), cert, minVers
       res.keep = 'private, no-cache';
       return send(res, 200, body, url.pathname === '/' ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8');
     }
-    if (url.pathname === '/api/ping') return send(res, 200, { name: machine.name, host: os.hostname(), addresses: addresses() });
+    if (url.pathname === '/api/ping') return send(res, 200, { name: machine.name, host: os.hostname(), addresses: addresses(), wake: wake(), version: VERSION });
+    if (url.pathname === '/api/check') return send(res, 200, await checkSetup(checkWith()));
+    if (url.pathname === '/api/phones') return send(res, 200, phoneList(who));
     if (url.pathname === '/api/move-check') {
       const [p, s, to] = ['project', 'id', 'to'].map(k => url.searchParams.get(k));
       if (!isId(p) || !isId(s) || typeof to !== 'string' || to.length > 30) return send(res, 400, { error: 'bad' });
@@ -840,7 +886,7 @@ const server = https.createServer({ key: fs.readFileSync(keyFile), cert, minVers
       const q = await questions(), all = chats();
       const name = id => all.find(c => c.id === id)?.title ?? 'a chat', brief = c => ({ project: c.project, id: c.id, title: c.title });
       return send(res, 200, { working: all.filter(c => c.working && !q.some(x => x.id === c.id)).map(brief), recent: all.slice(0, 12).map(c => ({ ...brief(c), working: c.working, preview: c.preview })),
-        asks: q.map(x => ({ ...brief(all.find(c => c.id === x.id) ?? { id: x.id, title: name(x.id) }), key: x.ask.key, text: x.ask.text.slice(0, 1500), folder: x.ask.folder, cut: x.ask.text.length > 1500, choices: machine.answers === false ? [] : x.ask.choices })) });
+        asks: q.map(x => ({ ...brief(all.find(c => c.id === x.id) ?? { id: x.id, title: name(x.id) }), key: x.ask.key, text: x.ask.text.slice(0, 1500), folder: x.ask.folder, cut: x.ask.text.length > 1500, choices: machine.answers !== true ? [] : x.ask.choices, yes: x.ask.yes, no: x.ask.no })) });
     }
     if (url.pathname === '/api/search') {
       const q = (url.searchParams.get('q') ?? '').trim();
@@ -869,6 +915,7 @@ const server = https.createServer({ key: fs.readFileSync(keyFile), cert, minVers
       const tag = '"' + crypto.createHash('sha1').update(`${f.full}|${f.size}|${fs.statSync(f.full).mtimeMs}`).digest('hex').slice(0, 20) + '"', range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
       const about = { etag: tag, 'accept-ranges': 'bytes' }, from = range ? +range[1] : 0, to = range?.[2] ? Math.min(+range[2], f.size - 1) : f.size - 1;
       if (range && from <= to && (!req.headers['if-range'] || req.headers['if-range'] === tag)) return sendFile(res, f.name, typeOf(f.full), fs.createReadStream(f.full, { start: from, end: to }), to - from + 1, { ...about, 'content-range': `bytes ${from}-${to}/${f.size}` }, 206);
+      if (range && from >= f.size && f.size) { res.writeHead(416, { ...headers, 'content-range': `bytes */${f.size}` }); return res.end(); }
       return sendFile(res, f.name, typeOf(f.full), f.size ? fs.createReadStream(f.full) : Buffer.alloc(0), f.size, about);
     }
     if (url.pathname === '/api/photo' || url.pathname === '/api/diff') {
@@ -887,13 +934,49 @@ const server = https.createServer({ key: fs.readFileSync(keyFile), cert, minVers
     send(res, 404, { error: 'not found' });
   } catch (e) {
     console.error(new Date().toISOString(), req.method, String(req.url).split('?')[0], e.message);
-    if (!res.headersSent) send(res, 500, { error: 'error' });
+    if (e.code === 'bionicdata') bionicData = true;
+    if (!res.headersSent) send(res, e.code === 'bionicdata' ? 503 : 500, { error: e.code === 'bionicdata' ? 'bionicdata' : 'error' });
   }
 });
 server.keepAliveTimeout = 75000; // a new secure connection takes several round trips on a slow network
 server.requestTimeout = 0; server.headersTimeout = 60000; // a large upload over a slow connection may take long
 uploads.sweep(outbox.filesInUse()); setInterval(() => uploads.sweep(outbox.filesInUse()), 3600000).unref();
-server.on('error', e => { console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is in use. The bridge may already be running.` : e.message); process.exit(e.code === 'EADDRINUSE' ? 2 : 1); });
+server.on('error', e => { console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is in use. The bridge is probably already running.` : e.message); process.exit(e.code === 'EADDRINUSE' ? 2 : 1); });
+
+// ---- phones on the same network can find this computer without an address. It only says its name and which certificate it has ----
+function listenForPhones() {
+  const u = dgram.createSocket({ type: 'udp4', reuseAddr: true }), last = new Map();
+  u.on('message', (m, from) => {
+    if (m.length > 100 || m.toString() !== 'BIONICPHONE?1' || Date.now() - (last.get(from.address) ?? 0) < 200) return;
+    if (last.size > 200) last.clear();
+    last.set(from.address, Date.now());
+    u.send(JSON.stringify({ bionicphone: 1, name: machine.name, id: fingerprint.slice(0, 32), pairing: !!pairingOpen() }), from.port, from.address, () => {});
+  });
+  u.on('error', e => { console.error("Phones can't find this computer by themselves:", e.message); u.close(); });
+  u.bind(PORT);
+}
+
+// ---- the tray program: one JSON message on each line, marked with @@ ----
+const tell = d => { if (TRAY) process.stdout.write('@@' + JSON.stringify(d) + '\n'); };
+const checkWith = () => ({ port: PORT, addresses: addresses(), phones: phones.length, bionicData, lan: LAN });
+let pushed = '';
+function push() {
+  if (!TRAY) return;
+  let busy = false;
+  try { busy = chats().some(c => c.working) || outbox.anyReady(); } catch { /* shown by the setup check */ }
+  const near = Date.now() - lastPhone < 120000;
+  const now = JSON.stringify({ state: { version: VERSION, name: machine.name, phones: phoneList(), near, busy, awake: machine.keepAwake === 'always' || machine.keepAwake !== 'never' && (busy || near), keepAwake: machine.keepAwake, answers: machine.answers === true, key: hasKey(), addresses: addresses(), bionic: bionic.state } });
+  if (now !== pushed) { pushed = now; tell(JSON.parse(now)); }
+}
+async function command(c) {
+  if (c.do === 'pair') return { pair: pairingInfo(c.fresh === true) };
+  if (c.do === 'pair-done') { pairing = null; return {}; }
+  if (c.do === 'check') return { check: await checkSetup(checkWith()) };
+  if (c.do === 'unpair') { unpair(c.id); return {}; }
+  if (c.do === 'set' && ['name', 'answers', 'keepAwake'].includes(c.name)) { setMachine(c.name, c.value); return {}; }
+  if (c.do === 'open-bionic') { startedAt = Date.now(); const p = await bionicNow(); return { bionic: p ? p.phone ? true : c.force === true ? await restartBionic() : 'plain' : await openBionic(c.quiet === true) }; }
+  return {};
+}
 // A click in the window selects text, and Windows then freezes the whole bridge until the selection is gone. This turns that off for this window only.
 function clicksDontPause() {
   const code = `$t = Add-Type -PassThru -Name C -Namespace BP -MemberDefinition '[DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr p, uint c, uint f, IntPtr t); [DllImport("kernel32.dll")] public static extern bool GetConsoleMode(IntPtr h, out uint m); [DllImport("kernel32.dll")] public static extern bool SetConsoleMode(IntPtr h, uint m);'
@@ -903,9 +986,18 @@ if ($t::GetConsoleMode($h, [ref]$m)) { [void]$t::SetConsoleMode($h, ($m -band (-
   execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(code, 'utf16le').toString('base64')], { timeout: 30000 }, () => {});
 }
 server.listen(PORT, LAN ? '0.0.0.0' : '127.0.0.1', () => {
-  console.log(LAN ? 'Bionic Phone bridge is running.' : 'Bionic Phone bridge is running for this PC only (test mode).');
-  if (LAN) for (const [name, list] of Object.entries(os.networkInterfaces())) for (const a of list)
-    if (a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.')) console.log(`  Address: ${a.address}   (${name})`);
+  console.log(`Bionic Phone bridge ${VERSION} is running${LAN ? '' : ' for this PC only (test mode)'}.`);
+  if (LAN) { for (const a of cards()) console.log(`  Address: ${a.address}   (${a.card})`); listenForPhones(); }
+  findModels(0).catch(() => {});
+  if (TRAY) {
+    let rest = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', d => { rest += d; const lines = rest.split('\n'); rest = lines.pop(); for (const l of lines) { let c; try { c = JSON.parse(l); } catch { continue; } command(c).then(r => { tell({ ...r, to: c.n }); push(); }, e => tell({ error: e.message, to: c.n })); } });
+    process.stdin.on('end', () => process.exit(0)); // the tray program is gone
+    setInterval(() => { checkSend().catch(() => {}); push(); }, 5000).unref();
+    checkSend().then(push, push);
+    return;
+  }
   if (!phones.length || process.argv.includes('--pair')) showCode(); else console.log(`  ${phones.length} phone(s) paired.`);
   if (process.stdin.isTTY) {
     clicksDontPause();

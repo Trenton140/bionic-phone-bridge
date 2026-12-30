@@ -6,7 +6,7 @@ import zlib from 'node:zlib';
 const TYPES = { html: 'text/html', htm: 'text/html', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', json: 'application/json', txt: 'text/plain', md: 'text/markdown', csv: 'text/csv', xml: 'application/xml', pdf: 'application/pdf', zip: 'application/zip',
   svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', ico: 'image/x-icon', woff: 'font/woff', woff2: 'font/woff2', mp4: 'video/mp4', mp3: 'audio/mpeg', apk: 'application/vnd.android.package-archive' };
 export const typeOf = f => TYPES[path.extname(f).slice(1).toLowerCase()] ?? 'application/octet-stream';
-const inside = (root, f) => f.toLowerCase().startsWith(root.toLowerCase() + path.sep);
+const inside = (root, f) => f.toLowerCase().startsWith(root.toLowerCase().replace(/\\+$/, '') + path.sep); // a project can also be a whole drive, such as D:\
 
 // Turns a path from a chat into a real file, or null. Links that lead out of the folder are followed first, then refused.
 export function findFile(root, asked) {

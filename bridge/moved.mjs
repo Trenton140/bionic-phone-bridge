@@ -3,8 +3,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { dataDir } from './paths.mjs';
 
-const dir = path.join(import.meta.dirname, 'data', 'moved');
+const dir = path.join(dataDir, 'moved');
 const threadsFile = path.join(dir, 'threads.json');
 fs.mkdirSync(dir, { recursive: true });
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
@@ -63,6 +64,8 @@ export const waitingFor = id => waiting().find(h => h.local?.id === id) ?? null;
 function keep(h) { known.set(h.id, h); writeJson(fileOf(h.id), h); waitingIds = null; }
 export function drop(id) { const h = handoff(id); if (!h?.waiting) return false; fs.rmSync(fileOf(id), { force: true }); fs.rmSync(path.join(dir, id), { recursive: true, force: true }); known.delete(id); waitingIds = null; return true; }
 
+// Older bridges only accept simple names.
+export const goodName = n => String(n).replace(/[^\p{L}\p{N} ._'-]+/gu, ' ').trim().slice(0, 30) || 'Computer';
 // ---- leaving this computer ----
 // Which messages the other computer already has: those it sent, and those it was sent before.
 const from = (id, name) => new Set([...threads[threadOf(id)]?.gave?.[name] ?? [], ...fs.readdirSync(dir).filter(f => /^m-[\w-]+\.json$/.test(f)).map(f => handoff(f.slice(0, -5))).filter(h => h && h.from === name && threads[h.thread]?.id === id).flatMap(h => h.items.map(uid))]);
@@ -85,14 +88,14 @@ export function pack({ name, project, id, title, items, files, to, summary }) {
   for (const i of items.toReversed()) { size += i.text.length; if (size > 3e6 || last.length >= 3000) break; last.push(i); }
   last.reverse();
   if (to) { threads[t].gave = { ...threads[t].gave, [to]: last.map(uid) }; save(); }
-  return { v: 1, thread: t, title: threads[t].title ?? title, from: name, items: last, files: out, skipped, ...(summary ? { summary } : {}) };
+  return { v: 1, thread: t, title: threads[t].title ?? title, from: goodName(name), items: last, files: out, skipped, ...(summary ? { summary } : {}) };
 }
 
 // ---- arriving here ----
 const goodPath = p => typeof p === 'string' && p.length > 0 && p.length < 400 && !/[\0-\x1f<>:"|?*\\]/.test(p) && p.split('/').every(s => s && s !== '..' && s !== '.' && !/[. ]$/.test(s) && !/^(\.git|\.internal|con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(s));
 export function check(b) {
   const text = (s, most) => typeof s === 'string' && s.length <= most;
-  return !!b && b.v === 1 && isId(b.thread) && text(b.title, 300) && text(b.from, 30) && /^[\p{L}\p{N} ._'-]+$/u.test(b.from) && Array.isArray(b.items) && b.items.length <= 3000 && Array.isArray(b.files) && b.files.length <= COUNT_MOST && Array.isArray(b.skipped) && b.skipped.length <= 5000 && b.skipped.every(s => text(s, 1000))
+  return !!b && b.v === 1 && isId(b.thread) && text(b.title, 300) && text(b.from, 30) && !/[<>"&\p{Cc}]/u.test(b.from) && Array.isArray(b.items) && b.items.length <= 3000 && Array.isArray(b.files) && b.files.length <= COUNT_MOST && Array.isArray(b.skipped) && b.skipped.length <= 5000 && b.skipped.every(s => text(s, 1000))
     && b.items.every(i => i && ['you', 'qwen', 'steps'].includes(i.who) && text(i.text, 1e6) && (i.at == null || Number.isFinite(i.at)))
     && (b.summary == null || text(b.summary.text, 60000) && /^[a-f0-9]{16}$/.test(b.summary.upto))
     && b.files.every(f => f && goodPath(f.path) && typeof f.data === 'string' && /^[A-Za-z0-9+/]*=*$/.test(f.data));
@@ -120,13 +123,13 @@ export function arrive(b, exists, itemsOf, roomIn = () => Infinity) {
 
 // Puts the files into the chat's work folder. A file that was changed here too is never replaced: the other copy goes into its own folder.
 function placeFiles(h, root) {
-  const t = threads[h.thread], placed = [], base = fs.realpathSync.native(root);
+  const t = threads[h.thread], placed = [], base = fs.realpathSync.native(root), under = base.toLowerCase().replace(/\\+$/, '') + path.sep;
   const put = (rel, body) => {
     const full = path.resolve(base, rel);
     let up = path.dirname(full);
     while (!fs.existsSync(up)) up = path.dirname(up);
     const real = fs.realpathSync.native(up).toLowerCase(); // a link in the way must not lead out of the folder
-    if (!full.toLowerCase().startsWith(base.toLowerCase() + path.sep) || (real !== base.toLowerCase() && !real.startsWith(base.toLowerCase() + path.sep))) return false;
+    if (!full.toLowerCase().startsWith(under) || (real !== base.toLowerCase() && !real.startsWith(under))) return false;
     if (fs.existsSync(full) && !(fs.lstatSync(full).isFile())) return false;
     fs.mkdirSync(path.dirname(full), { recursive: true });
     fs.writeFileSync(full, body);

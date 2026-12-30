@@ -1,8 +1,9 @@
 // Files on their way from the phone. They arrive in pieces, so a slow or dropped connection goes on where it stopped.
 import fs from 'node:fs';
 import path from 'node:path';
+import { dataDir } from './paths.mjs';
 
-const dir = path.join(import.meta.dirname, 'data', 'uploads');
+const dir = path.join(dataDir, 'uploads');
 export const MOST = 30e6, PIECE = 1e6;
 const at = id => path.join(dir, id);
 export const isUpload = id => typeof id === 'string' && /^u-[\w-]{8,60}$/.test(id);

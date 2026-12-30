@@ -2,8 +2,9 @@
 // Every message from the phone has its own key. When the phone asks again after losing the connection, it gets the first answer instead of sending twice.
 import fs from 'node:fs';
 import path from 'node:path';
+import { dataDir as dir } from './paths.mjs';
 
-const dir = path.join(import.meta.dirname, 'data'), file = path.join(dir, 'outbox.json'), doneFile = path.join(dir, 'sent.json');
+const file = path.join(dir, 'outbox.json'), doneFile = path.join(dir, 'sent.json');
 const read = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
 const write = (f, v) => { fs.writeFileSync(f + '.new', JSON.stringify(v)); fs.renameSync(f + '.new', f); };
 let list = read(file, []).map(m => ({ ...m, sending: false, problem: m.sending ? 'unsure' : m.problem })); // cut off halfway: only the person can tell whether it arrived

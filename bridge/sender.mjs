@@ -1,16 +1,34 @@
 // Sends a message through Bionic's own window, using the debug port that "Bionic for phone" opens on this PC only.
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
+import { lmHome, readJson } from './paths.mjs';
+import { localesDir } from './bionic.mjs';
+import { translations } from './lang.mjs';
 
 const portFile = path.join(process.env.APPDATA, 'Bionic', 'DevToolsActivePort');
 const wait = ms => new Promise(r => setTimeout(r, ms));
 export class SendError extends Error { constructor(code) { super(code); this.code = code; } }
 
-// Bionic also offers the models of your other computers. It marks those on the model button with " · COMPUTER", or with a long id while that computer is away.
-export const remote = aria => /lmstudio:[0-9a-f]{32}:/.test(aria ?? '') || / · (?!via )[^·]+$/.test(aria ?? '');
+// Bionic also offers the models of your other computers (LM Link). It marks those on the model button with " · COMPUTER", or with a long id while that computer is away.
 // This computer can be in that list too, under its own name. That is still this computer.
-const elsewhere = aria => remote(aria) && !(aria.split(' · ').at(-1).trim().toLowerCase() === os.hostname().toLowerCase());
+let link = { at: 0 };
+function linked() {
+  if (Date.now() - link.at < 60000) return link;
+  link = { at: Date.now(), others: new Set(), own: new Set() };
+  for (const dir of ['apps/bionic/.internal', '.internal']) {
+    const me = readJson(path.join(lmHome, dir, 'lm-link-config.json'), null)?.json, all = readJson(path.join(lmHome, dir, 'lm-link-resume-cache.json'), null);
+    for (const n of [me?.deviceName, me?.deviceIdentifier]) if (n) link.own.add(String(n).toLowerCase());
+    for (const net of all?.networks ?? []) for (const p of net.info?.peers ?? []) for (const n of [p.deviceName, p.hostname, p.deviceIdentifier]) if (n) link.others.add(String(n).toLowerCase());
+  }
+  return link;
+}
+/** Whether that model button names a computer: null, 'own' or 'other'. Models in the cloud and on this computer give null. */
+export function remote(aria) {
+  const { others, own } = linked(), id = /lmstudio:([0-9a-f]{32}):/.exec(aria ?? '')?.[1];
+  if (id) return own.has(id) ? 'own' : 'other';
+  const name = / · ([^·]+)$/.exec(aria ?? '')?.[1].trim().toLowerCase();
+  return !name ? null : own.has(name) ? 'own' : others.has(name) ? 'other' : null;
+}
 
 async function findPage() {
   let port;
@@ -42,29 +60,50 @@ export async function connect() {
     ws.send(JSON.stringify({ id, method, params }));
     setTimeout(() => no(new Error('timeout')), 20000).unref();
   });
+  let T = null;
+  // T holds the words of Bionic's window in its own language. LIB has small helpers that every script in the page can use.
   const run = async (fn, ...args) => {
-    const r = await cmd('Runtime.evaluate', { expression: `(${fn})(...${JSON.stringify(args)})`, returnByValue: true });
-    if (r.exceptionDetails) throw new Error('page script failed');
-    return r.result.value;
+    for (let again = 0; ; again++) {
+      const body = T ? `if ((document.documentElement.lang || 'en') !== T.lang) return { otherLanguage: document.documentElement.lang || 'en' }; ${LIB}; return (${fn})(...${JSON.stringify(args)});` : "return { otherLanguage: document.documentElement.lang || 'en' };";
+      const r = await cmd('Runtime.evaluate', { expression: `((T) => { ${body} })(${JSON.stringify(T)})`, returnByValue: true });
+      if (r.exceptionDetails) throw new Error('page script failed: ' + String(r.exceptionDetails.exception?.description ?? '').slice(0, 200));
+      const v = r.result.value;
+      if (!v?.otherLanguage) return v;
+      if (again > 2) throw new Error('language');
+      T = await words(v.otherLanguage);
+    }
   };
-  return { cmd, run, close: () => ws.close(), closed: () => ws.readyState > 1 };
+  return { cmd, run, words: () => T, close: () => ws.close(), closed: () => ws.readyState > 1 };
 }
+
+const known = new Map();
+const words = async lang => { if (!known.has(lang)) known.set(lang, translations(await localesDir(), lang)); return known.get(lang); };
+const LIB = `
+  const is = (t, ...w) => { const x = (t ?? '').trim(); return w.some(k => T.w[k].includes(x)); };
+  const starts = (t, ...w) => { const x = (t ?? '').trim().toLowerCase(); return w.some(k => T.w[k].some(s => x.startsWith(s.toLowerCase()))); };
+  const fits = (t, line) => { const m = new RegExp(T.re[line]).exec((t ?? '').trim()); return m && (m.slice(1).find(x => x != null) ?? ''); };
+  const seen = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && e.checkVisibility({ visibilityProperty: true, opacityProperty: true }); }; // chats in the background keep their size but are invisible
+  const boxOf = id => [...document.querySelectorAll('[data-bionic-session-composer]')].find(e => e.dataset.bionicComposerSessionId === id);
+  const modelBtn = box => [...box?.querySelectorAll('button[aria-label]') ?? []].find(b => starts(b.ariaLabel, 'Model') && b.getAttribute('aria-haspopup'));
+  const shellBtn = box => [...box?.querySelectorAll('[aria-label]') ?? []].find(e => is(e.ariaLabel, 'Shell mode'));
+  const leaves = b => [...b?.querySelectorAll('span') ?? []].filter(s => !s.querySelector('span') && s.textContent.trim()).map(s => s.textContent.trim());
+  const typed = e => (e?.innerText ?? '').replace(/[\\u200b\\ufeff]/g, '').trim();
+  const stopping = l => starts(l, 'Interrupt', 'Stop');
+`;
 
 // Runs inside Bionic's window. Only ever looks at the message box labelled with this chat's id.
 const box = (id, action) => {
-  // background chats keep their size but are invisible
-  const seen = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && e.checkVisibility({ visibilityProperty: true, opacityProperty: true }); };
   const all = [...document.querySelectorAll('[data-bionic-session-composer]')].filter(e => e.dataset.bionicComposerSessionId === id && seen(e));
   if (all.length !== 1) return { found: all.length };
   const input = all[0].querySelector('[data-bionic-rich-text-input]'), button = all[0].querySelector('[data-bionic-composer-primary-action]');
   if (!input || !button) return { found: 0 };
-  const label = button.getAttribute('aria-label'), ready = label === 'Send' && button.dataset.interaction === 'enabled';
+  const said = button.getAttribute('aria-label'), label = is(said, 'Send') ? 'Send' : stopping(said) ? 'Stop' : said, ready = label === 'Send' && button.dataset.interaction === 'enabled';
   if (action === 'focus') input.focus();
   if (action === 'send' && ready) button.click();
-  if (action === 'stop' && /^(interrupt|stop)/i.test(label ?? '')) button.click();
+  if (action === 'stop' && label === 'Stop') button.click();
   // In a narrow window Bionic hides the model's name, but it is still there to read.
-  const pick = all[0].querySelector('button[aria-label^="Model"]'), model = pick?.innerText.trim() || [...pick?.querySelectorAll('span') ?? []].filter(s => !s.querySelector('span') && s.textContent.trim()).map(s => s.textContent.trim()).join('\n');
-  return { found: 1, model, aria: pick?.ariaLabel ?? '', photos: all[0].querySelectorAll('button[aria-label^="Remove image"],button[aria-label^="Remove file"]').length, text: input.innerText.replace(/\u200b|\ufeff/g, '').trim(), focused: input.contains(document.activeElement), label, ready };
+  const pick = modelBtn(all[0]);
+  return { found: 1, model: leaves(pick).join('\n'), title: pick?.title ?? '', aria: pick?.ariaLabel ?? '', photos: [...all[0].querySelectorAll('button[aria-label]')].filter(b => starts(b.ariaLabel, 'Remove image', 'Remove file')).length, text: typed(input), focused: input.contains(document.activeElement), label, ready };
 };
 const openChat = (project, id) => {
   const b = [...document.querySelectorAll('button[data-bionic-session-id]')].find(e => e.dataset.bionicSessionLocation === `local:${project}:${id}`);
@@ -74,26 +113,44 @@ const openChat = (project, id) => {
 export const boxIds = () => [...document.querySelectorAll('[data-bionic-session-composer]')].map(e => e.dataset.bionicComposerSessionId);
 // The one empty chat in view, or null. With an id: whether that chat is empty. With alone: only when no other chat is beside it.
 export const emptyChat = (id, alone) => {
-  const seen = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && e.checkVisibility({ visibilityProperty: true, opacityProperty: true }); };
   const all = [...document.querySelectorAll('[data-bionic-session-composer]')].filter(e => seen(e) && (!id || e.dataset.bionicComposerSessionId === id));
-  const b = all.filter(e => { const pane = e.closest('[data-bionic-session-tab-pane]'); return pane && !pane.querySelector('[data-bionic-session-transcript-item-id]') && !e.querySelector('[data-bionic-rich-text-input]')?.innerText.replace(/[\u200b\ufeff]/g, '').trim(); });
+  const b = all.filter(e => { const pane = e.closest('[data-bionic-session-tab-pane]'); return pane && !pane.querySelector('[data-bionic-session-transcript-item-id]') && !typed(e.querySelector('[data-bionic-rich-text-input]')); });
   return b.length === 1 && (!alone || all.length === 1) ? b[0].dataset.bionicComposerSessionId : null;
 };
 // With a project's name, the chat starts in that project.
-const clickNew = name => { const b = name ? [...document.querySelectorAll('button')].find(b => b.ariaLabel === 'Create session in ' + name) : document.querySelector('button[aria-label="New Chat"]'); if (b) b.click(); return !!b; };
+const clickNew = name => { const b = [...document.querySelectorAll('button[aria-label]')].find(b => name ? fits(b.ariaLabel, 'create') === name : is(b.ariaLabel, 'New Chat')); if (b) b.click(); return !!b; };
 // Files are handed to the page in pieces, then pasted like files copied on the PC.
 const piece = (part, first) => { window.__phoneFile = (first ? '' : window.__phoneFile ?? '') + part; };
 const keepPiece = (name, type) => { (window.__phoneFiles ??= []).push(new File([Uint8Array.from(atob(window.__phoneFile), c => c.charCodeAt(0))], name, { type })); delete window.__phoneFile; };
 const dropPieces = () => { delete window.__phoneFile; delete window.__phoneFiles; };
 const paste = id => {
-  const input = [...document.querySelectorAll('[data-bionic-session-composer]')].find(e => e.dataset.bionicComposerSessionId === id).querySelector('[data-bionic-rich-text-input]');
-  const data = new DataTransfer();
+  const input = boxOf(id).querySelector('[data-bionic-rich-text-input]'), data = new DataTransfer();
   for (const f of window.__phoneFiles ?? []) data.items.add(f);
   delete window.__phoneFiles;
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
 };
 const tight = s => s.replace(/\s+/g, '');
-const showMore = () => { const b = [...document.querySelectorAll('aside[aria-label="Projects and chats"] button')].filter(b => b.innerText.trim() === 'Show more'); b.forEach(x => x.click()); return b.length; };
+const showMore = () => { const b = [...document.querySelectorAll('aside button')].filter(b => is(b.innerText, 'Show more')); b.forEach(x => x.click()); return b.length; };
+// Takes everything out of a chat's message box.
+const removeFiles = id => { const b = [...boxOf(id)?.querySelectorAll('button[aria-label]') ?? []].filter(b => starts(b.ariaLabel, 'Remove image', 'Remove file')); b[0]?.click(); return b.length; };
+const selectAll = id => { const i = boxOf(id)?.querySelector('[data-bionic-rich-text-input]'); if (!i) return false; i.focus(); getSelection().selectAllChildren(i); return true; };
+export async function emptyBox(c, id) {
+  for (let i = 0; i < 40 && await c.run(removeFiles, id); i++) await wait(120);
+  for (let i = 0; i < 3; i++) {
+    const s = await c.run(box, id);
+    if (s.found !== 1 || !s.text && !s.photos) return s.found === 1;
+    if (await c.run(selectAll, id)) for (const type of ['keyDown', 'keyUp']) await c.cmd('Input.dispatchKeyEvent', { type, key: 'Delete', code: 'Delete', windowsVirtualKeyCode: 46 });
+    await wait(300);
+  }
+  const s = await c.run(box, id);
+  return s.found === 1 && !s.text && !s.photos;
+}
+/** The unsent text in a chat's message box on this computer. With "clear" it is removed. */
+export const draftOf = (project, id, clear) => withChat(project, id, async c => {
+  const s = await c.run(box, id), was = { text: s.text ?? '', files: s.photos ?? 0 };
+  if (clear && (was.text || was.files) && !await emptyBox(c, id)) throw new SendError('failed');
+  return was;
+}, true);
 
 let queue = Promise.resolve();
 // allowed(model text) says whether that chat's model is the one in memory
@@ -132,7 +189,7 @@ export function withChat(project, id, work, whileWorking = false) {
     try {
       await c.cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
       const s = await reveal(c, project, id);
-      if (!whileWorking && /^(interrupt|stop)/i.test(s.label ?? '')) throw new SendError('busy');
+      if (!whileWorking && s.label === 'Stop') throw new SendError('busy');
       return await work(c, id);
     } finally {
       await c.cmd('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
@@ -144,7 +201,7 @@ export async function stopChat(project, id) {
   const c = await connect();
   try {
     const s = await reveal(c, project, id);
-    if (!/^(interrupt|stop)/i.test(s.label ?? '')) throw new SendError('notrunning');
+    if (s.label !== 'Stop') throw new SendError('notrunning');
     await c.run(box, id, 'stop');
     for (let i = 0; i < 25; i++) { await wait(200); if ((await c.run(box, id)).label === 'Send') return true; }
     throw new SendError('unsure');
@@ -153,17 +210,18 @@ export async function stopChat(project, id) {
 
 async function deliver(project, id, text, photos, allowed) {
   const c = await connect();
+  let mine = false; // the bridge typed something that hasn't gone out yet
   try {
-    if (id === 'new') { id = await openNew(c); await wait(500); }
     await c.cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
     let s = await reveal(c, project, id);
     if (s.label !== 'Send') throw new SendError('busy');
-    if (elsewhere(s.aria)) throw new SendError('elsewhere'); // it would load a model on another computer
-    if (!allowed(s.model)) throw new SendError('othermodel');
+    if (remote(s.aria) === 'other') throw new SendError('elsewhere'); // it would load a model on another computer
+    if (!allowed(s)) throw new SendError('othermodel');
     if (s.text || s.photos) throw new SendError('draft'); // never overwrite something typed on the PC
     s = await c.run(box, id, 'focus');
     if (!s.focused) throw new SendError('notopen');
     let label = ''; // Bionic shows each photo as a small name inside the message
+    mine = true;
     if (photos.length) {
       const SLICE = 3e6;
       await c.run(dropPieces);
@@ -179,11 +237,18 @@ async function deliver(project, id, text, photos, allowed) {
     }
     if (text) await c.cmd('Input.insertText', { text });
     for (let i = 0; i < 20 && !(s.ready && tight(s.text) === tight(label + text)); i++) { await wait(150); s = await c.run(box, id); }
-    if (tight(s.text ?? '') !== tight(label + text)) throw new SendError('mismatch'); // leave it for the person to look at
+    if (tight(s.text ?? '') !== tight(label + text)) throw new SendError('mismatch');
     if (!s.ready) throw new SendError('busy');
     await c.run(box, id, 'send');
-    for (let i = 0; i < 25; i++) { await wait(200); s = await c.run(box, id); if (s.found === 1 && !s.text && !s.photos) return id; }
+    for (let i = 0; i < 25; i++) { await wait(200); s = await c.run(box, id); if (s.found === 1 && !s.text && !s.photos) { mine = false; return id; } }
+    // Everything is still in the box and the button still says Send: it certainly didn't go out.
+    if (s.found === 1 && s.label === 'Send' && tight(s.text) === tight(label + text) && s.photos === photos.length) throw new SendError('failed');
+    mine = false;
     throw new SendError('unsure');
+  } catch (e) {
+    // The box was empty before, so what is in it now came from here. Left behind, it would block every later message.
+    if (mine) await emptyBox(c, id).catch(() => {});
+    throw e;
   } finally {
     await c.cmd('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
     c.close();

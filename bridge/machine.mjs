@@ -1,21 +1,16 @@
-// What is different about this computer: its name, its models and how they are loaded. Kept in data/machine.json, which Setup.ps1 writes.
-// docs/MODELS.md explains every setting.
-import fs from 'node:fs';
+// What you chose for this computer: its name, and what paired phones may do. Kept in machine.json in the data folder. docs/SETTINGS.md explains every setting.
 import os from 'node:os';
 import path from 'node:path';
+import { dataDir, readJson, writeJson } from './paths.mjs';
 
-const file = path.join(import.meta.dirname, 'data', 'machine.json');
+const file = path.join(dataDir, 'machine.json');
 const usual = {
   name: os.hostname(),
-  answers: false, // may a paired phone answer Bionic's questions, such as allowing a command?
-  launcher: path.join(import.meta.dirname, '..', 'Load-Model.ps1'), // a model can have its own "launcher", run without settings
-  models: {},
+  answers: false,    // may a paired phone answer Bionic's questions, such as allowing a command?
+  keepAwake: 'work', // 'work': while the model works or a phone is connected, 'always', or 'never'
+  models: {},        // your own names and limits for models. The models themselves are found by the bridge
 };
-let own = {};
-if (fs.existsSync(file)) own = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\ufeff/, '')); // a broken file should stop the bridge, not be ignored
-export const machine = { ...usual, ...own };
-machine.name = String(machine.name).slice(0, 30);
-if (!Object.keys(machine.models).length) {
-  console.log('No models are set up yet. Download a model in LM Studio, then run Setup.ps1.');
-  process.exit(0);
-}
+export const machine = { ...usual, ...readJson(file, {}) };
+machine.name = String(machine.name || os.hostname()).slice(0, 30);
+if (!machine.models || typeof machine.models !== 'object') machine.models = {};
+export function setMachine(name, value) { machine[name] = value; writeJson(file, { ...readJson(file, {}), [name]: value }, 2); }
