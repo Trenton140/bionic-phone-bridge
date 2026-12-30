@@ -68,9 +68,19 @@ sealed class Setup : Form {
         }
         if (Directory.Exists(dir)) {
             if (!File.Exists(Path.Combine(dir, "installed.txt")) && Directory.EnumerateFileSystemEntries(dir).Any()) throw new IOException("The folder " + dir + " has other files in it.");
-            for (int n = 0; ; n++) try { Directory.Delete(dir, true); break; } catch (Exception x) { if (n > 12 || !(x is IOException || x is UnauthorizedAccessException)) throw; Thread.Sleep(400); }
-        }
-        Directory.Move(fresh, dir); File.WriteAllText(Path.Combine(dir, "installed.txt"), "Made by the installer. Everything in this folder belongs to " + Title + ".\r\n");
+            // The old version steps aside whole, so it is never half gone. When a window or a terminal keeps its folder open, the new files go into it instead.
+            string old = dir + ".old"; bool aside = false; if (Directory.Exists(old)) Directory.Delete(old, true);
+            for (int n = 0; n < 8 && !aside; n++) try { Directory.Move(dir, old); aside = true; } catch (Exception x) { if (!(x is IOException || x is UnauthorizedAccessException)) throw; Thread.Sleep(400); }
+            if (aside) { try { Directory.Move(fresh, dir); } catch (Exception) { Directory.Move(old, dir); throw; } try { Directory.Delete(old, true); } catch (Exception x) { if (!(x is IOException || x is UnauthorizedAccessException)) throw; } }
+            else { Into(fresh, dir); Directory.Delete(fresh, true); }
+        } else Directory.Move(fresh, dir);
+        File.WriteAllText(Path.Combine(dir, "installed.txt"), "Made by the installer. Everything in this folder belongs to " + Title + ".\r\n");
+    }
+    static void Into(string from, string to) {
+        Directory.CreateDirectory(to);
+        foreach (var f in Directory.GetFiles(from)) for (int n = 0; ; n++) try { File.Copy(f, Path.Combine(to, Path.GetFileName(f)), true); break; } catch (Exception x) { if (n > 12 || !(x is IOException || x is UnauthorizedAccessException)) throw; Thread.Sleep(400); }
+        foreach (var f in Directory.GetFiles(to)) if (!File.Exists(Path.Combine(from, Path.GetFileName(f)))) File.Delete(f);
+        foreach (var d in Directory.GetDirectories(from)) Into(d, Path.Combine(to, Path.GetFileName(d)));
     }
     static bool Running() { return Process.GetProcessesByName("BionicPhoneBridge").Any(p => { try { return p.MainModule.FileName.StartsWith(dir, StringComparison.OrdinalIgnoreCase); } catch (Exception) { return false; } }); }
     static void Register(bool autostart) {
