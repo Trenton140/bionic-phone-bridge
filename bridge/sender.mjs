@@ -197,6 +197,15 @@ export function withChat(project, id, work, whileWorking = false) {
     }
   }));
 }
+/** Runs something in Bionic's window while nothing else does, then brings the window back to where it was. */
+export function exclusive(work) {
+  return (queue = queue.catch(() => {}).then(async () => {
+    const c = await connect();
+    let was = '#/agent';
+    try { was = await c.run(() => location.hash) || was; return await work(c); }
+    finally { await c.run(h => { if (location.hash !== h) location.hash = h; }, was).catch(() => {}); await wait(500); c.close(); }
+  }));
+}
 export async function stopChat(project, id) {
   const c = await connect();
   try {

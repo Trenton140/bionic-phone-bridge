@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 // Buttons and labels, by their English words.
-export const WORDS = ['Send', 'New Chat', 'Show more', 'Rollback and Edit', 'Rollback', 'Fork', 'Continue', 'Interrupted', 'Interrupt', 'Stop', 'Shell mode', 'Ask every time', 'Auto Review', 'Allow all', 'Off', 'On', 'Low', 'Medium', 'High', 'Extra high', 'Submit', 'Yes', 'No', 'Cancel', 'Choose a model', 'Model', 'Local', 'Remote', 'Remove image', 'Remove file', 'Remove file attachment', 'Rollback to this message?', 'Projects and chats'];
+export const WORDS = ['Send', 'New Chat', 'Show more', 'Rollback and Edit', 'Rollback', 'Fork', 'Continue', 'Interrupted', 'Interrupt', 'Stop', 'Shell mode', 'Ask every time', 'Auto Review', 'Allow all', 'Off', 'On', 'Low', 'Medium', 'High', 'Extra high', 'Submit', 'Yes', 'No', 'Cancel', 'Choose a model', 'Model', 'Local', 'Remote', 'Remove image', 'Remove file', 'Remove file attachment', 'Rollback to this message?', 'Projects and chats', 'Enable this skill', 'Web address', 'Add MCP', 'Remove MCP', 'Remove'];
 // Sentences with something filled in. {} stands for that part.
-const LINES = { create: 'Create session in {}', reading: 'Processing prompt {}', readingPlain: 'Processing prompt', run: 'Do you want to run {}?', model: 'Model: {}', no: 'No, tell the agent to do something else' };
+const LINES = { create: 'Create session in {}', reading: 'Processing prompt {}', readingPlain: 'Processing prompt', run: 'Do you want to run {}?', model: 'Model: {}', no: 'No, tell the agent to do something else', more: 'More actions for {}', turnOn: 'Turn on {}', turnOff: 'Turn off {}' };
 const LEVELS = ['Off', 'On', 'Low', 'Medium', 'High', 'Extra high'], SHELL = ['Off', 'Ask every time', 'Auto Review', 'Allow all'];
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const whole = m => Array.isArray(m) ? m.map(p => typeof p?.value !== 'string' ? null : p.type === 0 || p.type === 'literal' || p.type == null ? p.value : '{}') : typeof m === 'string' ? [m] : [null];
@@ -25,7 +25,7 @@ export function translations(dir, lang) {
     const byWords = new Map();
     for (const [id, m] of Object.entries(en)) { const t = text(m); if (t == null) continue; const k = t.trim(); byWords.has(k) ? byWords.get(k).push(id) : byWords.set(k, [id]); }
     const get = t => [...new Set((byWords.get(t) ?? []).map(id => text(own[id])?.trim()).filter(Boolean))];
-    for (const w of WORDS) { const l = get(w); if (l.length) T.w[w] = [...new Set([...l, w])]; else if (w !== 'No' && w !== 'Interrupt') T.known = false; }
+    for (const w of WORDS) { const l = get(w); if (l.length) T.w[w] = [...new Set([...l, w])]; else if (['Send', 'New Chat', 'Shell mode', 'Choose a model'].includes(w)) T.known = false; }
     for (const [k, t] of Object.entries(LINES)) lines[k] = [...new Set([...get(t), t])];
   } else if (!plain) T.known = false;
   for (const [k, list] of Object.entries(lines)) T.re[k] = '^(?:' + list.map(t => esc(t).replaceAll('\\{\\}', '([\\s\\S]*)')).join('|') + ')$';

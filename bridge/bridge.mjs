@@ -32,6 +32,7 @@ import { qr, asText as qrText } from './qr.mjs';
 import { bionicNow, openBionic, restartBionic, bionicVersion } from './bionic.mjs';
 import { checkSetup } from './check.mjs';
 import * as moved from './moved.mjs';
+import * as addons from './addons.mjs';
 
 const PORT = Number(process.env.BIONIC_PHONE_PORT) || 8788;
 const LAN = process.argv.includes('--lan');
@@ -636,7 +637,7 @@ setInterval(() => { if (outbox.anyReady()) outbox.deliverWaiting(async m => {
   const s = await liveChat(m.id); // Bionic's window knows first
   return !s?.working && !s?.ask;
 }, async m => (await sendNow(m)).body).catch(e => console.error('waiting messages', e.message)); }, 2500).unref();
-const POSTS = ['/api/pc', '/api/unpair', '/api/send', '/api/stop', '/api/model', '/api/answer', '/api/chat-settings', '/api/voice', '/api/import', '/api/moved-remove', '/api/move-prepare', '/api/move-cancel', '/api/backup-code', '/api/queue', '/api/edit', '/api/fork', '/api/continue', '/api/label', '/api/upload'];
+const POSTS = ['/api/addons', '/api/pc', '/api/unpair', '/api/send', '/api/stop', '/api/model', '/api/answer', '/api/chat-settings', '/api/voice', '/api/import', '/api/moved-remove', '/api/move-prepare', '/api/move-cancel', '/api/backup-code', '/api/queue', '/api/edit', '/api/fork', '/api/continue', '/api/label', '/api/upload'];
 const readRaw = (req, most) => new Promise((ok, no) => { const all = []; let n = 0; req.on('data', d => { all.push(d); if ((n += d.length) > most) { no(new Error('too big')); req.destroy(); } }); req.on('end', () => ok(Buffer.concat(all))); req.on('error', no); req.on('aborted', () => no(new Error('cut off'))); });
 const seenFrom = new Set(); // addresses paired phones connected from, shown once each: useful for the firewall rule
 const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, async (req, res) => {
@@ -693,6 +694,15 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
         return send(res, 200, r);
       }
       const { room, scope, project, id, text, action, force, on, value, phone, photos = [], files = [], queue, entry, shell, name, pin, hide, inProject, key, choice, model, level, audio, type, detail = '' } = await readBody(req, ['/api/send', '/api/voice', '/api/edit'].includes(url.pathname) ? 12e6 : 40000);
+      if (url.pathname === '/api/addons') { // skills and MCP connections
+        try {
+          if (action === 'skill' && typeof id === 'string' && typeof on === 'boolean') { await addons.setSkill(id, on); return send(res, 200, { ok: true, ...addons.list() }); }
+          if (action === 'mcp' && typeof id === 'string' && typeof on === 'boolean') { const said = await addons.setConnection(id, on); return send(res, 200, { ok: true, said, ...addons.list() }); }
+          if (action === 'add-mcp' && typeof name === 'string' && name.trim() && name.length <= 60 && typeof value === 'string' && value.length <= 500 && /^https?:\/\/[^\s"<>]+$/i.test(value)) { const r = await addons.addConnection(name.trim(), value.trim()); console.log(`${new Date().toLocaleTimeString()}  An MCP connection was added from your phone`); return send(res, 200, { ok: true, said: r.said, ...addons.list() }); }
+          if (action === 'remove-mcp' && typeof id === 'string') { await addons.removeConnection(id); return send(res, 200, { ok: true, ...addons.list() }); }
+        } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
+        return send(res, 400, { error: 'bad' });
+      }
       if (url.pathname === '/api/unpair') { const gone = phone ?? who.id; return unpair(gone) ? send(res, 200, { ok: true, me: gone === who.id }) : send(res, 404, { error: 'gone' }); } // without a phone: the one that asks
       if (url.pathname === '/api/pc') { // putting things right on this computer, from the phone
         if (action === 'open-bionic' || action === 'restart-bionic') {
@@ -838,6 +848,7 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
     }
     if (url.pathname === '/api/ping') return send(res, 200, { name: machine.name, host: os.hostname(), addresses: addresses(), wake: wake(), version: VERSION });
     if (url.pathname === '/api/check') return send(res, 200, await checkSetup(checkWith()));
+    if (url.pathname === '/api/addons') return send(res, 200, addons.list());
     if (url.pathname === '/api/phones') return send(res, 200, phoneList(who));
     if (url.pathname === '/api/move-check') {
       const [p, s, to] = ['project', 'id', 'to'].map(k => url.searchParams.get(k));
