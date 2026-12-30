@@ -52,7 +52,7 @@ function startTalk() {
 function endTalk() {
   const t = talking; if (!t) return;
   if (t.turn) cutOff(t);
-  talking = null; clearTimeout(t.idle); phone.converse?.(false); phone.stopListening(); hush(); phone.awake?.(false); $('talkbox').hidden = true;
+  talking = null; clearTimeout(t.idle); hush(); phone.converse?.(false); phone.stopListening(); phone.awake?.(false); $('talkbox').hidden = true;
   const said = t.chat.items.filter(m => !m.before);
   if (!said.length || t.saved && !t.changed) return;
   if (!t.saved) { t.chat.title ||= said[0].text.slice(0, 60); phoneChats.unshift(t.chat); }
@@ -66,10 +66,19 @@ function hear() {
 }
 /** Opens the microphone for the whole conversation. Phones that can't do that listen sentence by sentence. */
 function earsOpen(t) {
-  if (!t.single && phone.converse(true)) { clearTimeout(t.idle); t.idle = setTimeout(() => { if (talking === t && t.state === 'listening') takeBreak(t); }, 120000); return; } // nobody is there anymore
+  const wait = () => { clearTimeout(t.idle); t.idle = setTimeout(() => { if (talking === t && t.state === 'listening') takeBreak(t); }, 120000); }; // nobody is there anymore
+  if (t.micOff) return wait();
+  if (!t.single && phone.converse(true)) return wait();
   t.single = true; if (t.state === 'listening') phone.listen();
 }
 function takeBreak(t) { t.muted = true; t.state = 'paused'; clearTimeout(t.idle); phone.converse?.(false); phone.stopListening(); drawTalk(); }
+/** Your microphone off or on. Off means closed: nothing you say is heard, and the answer just goes on. */
+function muteTalk() {
+  const t = talking; if (!t || t.state === 'paused') return;
+  buzz('tap'); t.micOff = !t.micOff;
+  if (t.micOff) { phone.converse?.(false); phone.stopListening(); glow.you = 0; $('orb').style.setProperty('--loud', 0); if (t.state === 'listening') t.words = ''; }
+  earsOpen(t); drawTalk();
+}
 /** Ends the answer that is going on. Only what you really heard of it stays in the conversation. */
 function cutOff(t) {
   t.turn = null; t.stop?.(); t.doing = '';
@@ -137,15 +146,19 @@ async function pcAnswers(list, spoken, add, signal) {
 /** One tap in the middle: pause, interrupt, or go on. */
 function tapTalk() {
   const t = talking; if (!t) return; buzz('tap');
+  if (t.state === 'listening' && t.micOff) return muteTalk();
   if (t.state === 'listening') return t.single ? phone.stopListening(true) : takeBreak(t);
   if (t.turn) { cutOff(t); hush(); return hear(); }
+  if (t.state === 'paused') t.micOff = false; // "go on" means you want to talk
   t.muted = false; hear();
 }
 function drawTalk() {
   const t = talking; if (!t) return;
-  const say = t.doing && t.state !== 'listening' ? t.doing : { starting: 'One moment', listening: t.single ? 'Listening' : t.words ? 'Listening' : 'Listening. Just talk', loading: `Loading the model${status?.model?.seconds ? `, ${status.model.seconds} s` : ''}`, thinking: 'Thinking', speaking: t.single ? 'Speaking. Tap to interrupt' : 'Speaking. Talk or tap to interrupt', problem: t.why, paused: 'Paused. Tap to go on' }[t.state];
+  const say = t.doing && t.state !== 'listening' ? t.doing : { starting: 'One moment', listening: t.micOff ? 'Your microphone is off' : t.single ? 'Listening' : t.words ? 'Listening' : 'Listening. Just talk', loading: `Loading the model${status?.model?.seconds ? `, ${status.model.seconds} s` : ''}`, thinking: 'Thinking', speaking: t.single || t.micOff ? 'Speaking. Tap to interrupt' : 'Speaking. Talk or tap to interrupt', problem: t.why, paused: 'Paused. Tap to go on' }[t.state];
   if ($('talkState').textContent !== say) $('talkState').textContent = say;
-  $('orb').className = t.state + (glow.gl ? ' drawn' : ''); $('orb').setAttribute('aria-label', { listening: t.single ? 'Answer now' : 'Pause', thinking: 'Interrupt', speaking: 'Interrupt' }[t.state] ?? 'Talk');
+  $('orb').className = t.state + (glow.gl ? ' drawn' : ''); $('orb').setAttribute('aria-label', { listening: t.micOff ? 'Turn your microphone on' : t.single ? 'Answer now' : 'Pause', thinking: 'Interrupt', speaking: 'Interrupt' }[t.state] ?? 'Talk');
+  const m = $('talkMute'), k = String(!!t.micOff); m.style.visibility = t.state === 'paused' ? 'hidden' : '';
+  if (m.dataset.off !== k) { m.dataset.off = k; m.classList.toggle('off', !!t.micOff); m.children[0].replaceChildren(icon(t.micOff ? 'micOff' : 'mic')); m.children[1].textContent = t.micOff ? 'Unmute' : 'Mute'; }
   $('talkYou').textContent = t.words; $('talkIt').textContent = plain(t.told ?? '').replace(/[ \t]+/g, ' ');
   if (t.sources.length) { const p = el('p', 'sources'); for (const l of t.sources.slice(0, 3)) { const a = el('a', '', hostOf(l.url)); a.href = l.url; a.title = l.title; a.target = '_blank'; a.rel = 'noreferrer'; p.append(a); } $('talkIt').append(p); }
   $('talkWho').textContent = online && !unpaired ? `${status?.model?.name ?? 'The model'} on ${thisPc()}` : 'Gemini';
@@ -157,19 +170,19 @@ function fromPhone2(kind, data) {
   const t = talking;
   if (kind === 'gemini') { const a = asking2.get(data.id); if (a) data.add ? a.add(data.add) : data.error ? a.fail(data.error) : a.end(); return true; }
   if (kind === 'key') { if (sheet.open && sheetDraw === drawVoice) drawVoice(); drawSend(); return true; }
-  if (kind === 'loud') { if (t) { $('orb').style.setProperty('--loud', data); glow.you = Number(data); } return true; }
+  if (kind === 'loud') { if (t && !t.micOff) { $('orb').style.setProperty('--loud', data); glow.you = Number(data); } return true; }
   if (kind === 'voice') { glow.it = Number(data); glow.told = performance.now(); return true; }
   if (kind === 'speech') { if (t && data) { clearTimeout(t.idle); t.began = performance.now(); } else if (t?.state === 'listening') earsOpen(t); return true; }
-  if (kind === 'hearing') { if (t && !t.muted && (t.state === 'listening' || t.state === 'problem')) { t.state = 'listening'; t.words = data; drawTalk(); } return true; }
+  if (kind === 'hearing') { if (t && !t.muted && !t.micOff && (t.state === 'listening' || t.state === 'problem')) { t.state = 'listening'; t.words = data; drawTalk(); } return true; }
   if (kind === 'interrupted') { if (t?.turn) { cutOff(t); hear(); } return true; }
   if (kind === 'heardYou') {
-    if (!t || t.muted) return true; const said = data.trim();
+    if (!t || t.muted || t.micOff) return true; const said = data.trim();
     if (t.state === 'listening' || t.state === 'problem') said ? reply(said) : quiet();
     else if (t.turn && said && !nod.test(said)) reply(said); // you added something before it began to speak
     return true;
   }
   if (kind === 'sound') { heardSound(t, data); return true; }
-  if (kind === 'notHeard') { if (t && !t.muted) { if (data === 'quiet') { if (t.state === 'listening') quiet(); } else if (!t.turn) { t.state = 'problem'; t.why = data; drawTalk(); } } return true; }
+  if (kind === 'notHeard') { if (t && !t.muted && !t.micOff) { if (data === 'quiet') { if (t.state === 'listening') quiet(); } else if (!t.turn) { t.state = 'problem'; t.why = data; drawTalk(); } } return true; }
   if (kind === 'back') { if (t && !t.muted && !t.single) { if (t.state === 'listening') hear(); else earsOpen(t); } return true; }
   if (kind === 'saying') { if (t?.turn && /^t\d/.test(data)) t.at = Number(data.slice(1)) - 1; return true; }
   if (kind === 'said') {
@@ -182,9 +195,9 @@ function fromPhone2(kind, data) {
 }
 /** This phone's own recognition can't work from the open microphone. The PC's voice typing can, or else the phone listens sentence by sentence. */
 async function heardSound(t, audio) {
-  if (!t || t.muted) return;
+  if (!t || t.muted || t.micOff) return;
   if (online && status?.voice?.key) { const r = await post('/api/voice', { audio, type: 'audio/wav' }, { quiet: true }); if (talking !== t) return; if (r?.text?.trim()) return fromPhone2('heardYou', r.text); if (r?.text === '') return; }
-  if (talking !== t) return;
+  if (talking !== t || t.micOff) return;
   t.single = true; phone.converse(false); if (!t.turn) hear();
 }
 function quiet() { const t = talking; if (!t) return; if (!t.single) return; if (++t.fails < 3) return hear(); t.fails = 0; t.state = 'paused'; drawTalk(); } // nobody says anything: don't listen forever

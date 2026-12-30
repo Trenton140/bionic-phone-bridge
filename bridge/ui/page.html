@@ -140,7 +140,6 @@ summary b{font-weight:600;flex:none}summary .d{overflow:hidden;text-overflow:ell
 .box{background:var(--card);border-radius:28px;padding:6px}
 textarea{display:block;width:100%;border:0;outline:0;resize:none;background:none;padding:10px 14px 4px;max-height:34vh;line-height:1.45;-webkit-user-select:text;user-select:text}
 .tools{display:flex;align-items:center}.tools .gap{flex:1}
-#mute{background:var(--tint);color:var(--onTint)}#mute.muted{background:var(--ink);color:var(--bg)}#mic.muted{opacity:.35}
 #go{width:46px;height:46px;border-radius:23px;background:var(--accent);color:var(--onAccent);display:grid;place-items:center;transition:border-radius .18s,opacity .18s;margin:1px}
 #go:disabled{opacity:.35}#go.stop{border-radius:15px}#go.stop svg{fill:currentColor;width:18px;height:18px}
 .pick{display:flex;align-items:center;gap:6px;min-height:44px;padding:0 6px 0 12px;border-radius:22px;font-size:15px;color:var(--soft);white-space:nowrap;overflow:hidden;min-width:0}.pick b{font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis}.pick svg{width:18px;height:18px}
@@ -189,6 +188,8 @@ dl{display:grid;grid-template-columns:1fr auto;gap:9px 16px;margin:0;padding:12p
 #talkState { padding: 0 28px 14px; color: var(--soft); text-align: center; }
 #talkIt .sources { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 16px; margin: 10px 0 0; font-size: 14px; } #talkIt .sources a { color: var(--accent); padding: 8px 0; }
 #talkIt { align-self: stretch; height: 30%; overflow: auto; padding: 14px 28px 28px; font-size: 18px; line-height: 1.5; text-align: center; }
+#talkMute { display: flex; align-items: center; gap: 10px; min-height: 60px; padding: 0 28px; margin: 4px 0 20px; border-radius: 30px; background: var(--tint); color: var(--onTint); font-weight: 600; flex: none; }
+#talkMute.off { background: var(--ink); color: var(--bg); } #talkMute i { display: grid; }
 .state { width: 10px; height: 10px; border-radius: 50%; flex: none; margin: 7px 14px 0 22px; background: var(--accent); }
 .state.warn { background: #c98a1b; } .state.bad { background: #c2453a; } .state.info { background: var(--soft); }
 .found { display: flex; align-items: flex-start; padding: 9px 22px 9px 0; }
@@ -219,7 +220,7 @@ dl{display:grid;grid-template-columns:1fr auto;gap:9px 16px;margin:0;padding:12p
     <div class="hint" id="editing" hidden><span>Editing. Sending removes every message after this one.</span><button class="icon" id="stopEdit" aria-label="Stop editing"></button></div>
     <div class="box"><div id="clips"></div><div class="pics" id="pics" hidden></div><textarea id="text" rows="1" maxlength="24000" aria-label="Message to the model"></textarea>
       <div id="rec" hidden></div>
-      <div class="tools" id="tools"><button class="icon" id="addPhoto" aria-label="Add a photo" hidden></button><span class="gap"></span><button class="pick tap" id="pick" hidden></button><button class="icon" id="mute" aria-label="Mute microphone" role="switch" aria-checked="false" hidden></button><button class="icon" id="mic" aria-label="Speak your message" hidden></button><button class="icon" id="talk" aria-label="Talk with the model" hidden></button><button id="go" aria-label="Send" disabled></button></div></div>
+      <div class="tools" id="tools"><button class="icon" id="addPhoto" aria-label="Add a photo" hidden></button><span class="gap"></span><button class="pick tap" id="pick" hidden></button><button class="icon" id="mic" aria-label="Speak your message" hidden></button><button class="icon" id="talk" aria-label="Talk with the model" hidden></button><button id="go" aria-label="Send" disabled></button></div></div>
   </div>
 </div>
 <div class="screen" id="speed" hidden>
@@ -232,6 +233,7 @@ dl{display:grid;grid-template-columns:1fr auto;gap:9px 16px;margin:0;padding:12p
   <button id="orb" aria-label="Talk"><canvas id="glow" aria-hidden="true"></canvas><i></i></button>
   <div id="talkState" role="status"></div>
   <div id="talkIt"></div>
+  <button id="talkMute" class="tap"><i></i><span></span></button>
 </div>
 <input type="file" id="file" accept="image/*" multiple hidden><input type="file" id="anyfile" multiple hidden><input type="file" id="camera" accept="image/*" capture="environment" hidden>
 <div id="saving" role="status" hidden></div>
