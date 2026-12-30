@@ -2,7 +2,7 @@
 
 ## Talk with your model
 
-In a chat, tap the button with the sound waves. Then just talk. The microphone stays open, so you can also talk while it is speaking: it stops and listens. Tap the picture in the middle to interrupt or to pause. After two minutes without a word, it pauses by itself.
+In a chat, tap the button with the sound waves. Then just talk. The microphone stays open, so you can also talk while it is speaking: it stops and listens. Tap the picture in the middle to interrupt or to pause. **Mute** turns your microphone off, so you can talk to someone else while the answer goes on. After two minutes without a word, it pauses by itself.
 
 On Android 12 and older, the phone listens sentence by sentence instead. There it beeps each time, and you interrupt with a tap.
 

@@ -1,5 +1,17 @@
 # What changed
 
+## 4.3
+
+**New**
+- Mute your microphone during a conversation. You can talk to someone else, and the answer goes on.
+- The bridge can use another port than 8788. The QR code tells the phone, or type it after the address, as in `192.168.1.20:8789`.
+
+**Better**
+- Tapping the microphone in a chat stops reading aloud first, so voice typing doesn't write down what the phone says.
+- The microphone always closes when you leave the conversation screen.
+- The bridge also starts when a setting is damaged, and says what is wrong with a port that can't be used.
+- A message about a chat can no longer replace the one about running work.
+
 ## 4.2
 
 **New**
