@@ -3,10 +3,12 @@
 
 // ---- the voice that reads aloud: the phone's own, or one of Gemini's ----
 let talking = null; // the conversation on screen: { chat, state, text, stop, muted }
-const voiceSet = () => ({ voice: '', read: false, ...own.get('voice', {}) }); // voice '': the phone's own
-const setVoice = v => own.set('voice', { ...voiceSet(), ...v });
+const canGemini = () => !!status?.voice?.key || !!phone?.hasKey?.();
+const voiceSet = () => { const v = { voice: '', read: false, ...own.get('voice', {}) }; return v.picked || v.voice ? v : { ...v, voice: canGemini() ? 'Aoede' : '' }; }; // voice '': the phone's own. Until you pick one, the most natural one there is
+const setVoice = v => own.set('voice', { read: false, ...own.get('voice', {}), ...v });
+let googleRests = 0; // until when Google said to wait
 /** Where a Gemini voice can come from now: the computer's key, or the phone's. Without either, the phone's own voice reads. */
-const voiceFrom = () => !voiceSet().voice ? '' : online && status?.voice?.key ? 'pc' : phone?.hasKey?.() ? 'phone' : '';
+const voiceFrom = () => !voiceSet().voice || Date.now() < googleRests ? '' : online && status?.voice?.key ? 'pc' : phone?.hasKey?.() ? 'phone' : '';
 function sayPart(id, t) { const from = voiceFrom(); if (phone?.say) phone.say(id, t, from ? voiceSet().voice : '', from); else phone?.speak?.(t); }
 function sayAll(t) { sayPart('all', t.slice(0, 12000)); }
 function hush() { phone?.hush ? phone.hush() : phone?.stopSpeaking?.(); }
@@ -19,15 +21,15 @@ function readNew(c) {
 }
 const voiceSheet = () => openSheet(drawVoice);
 function drawVoice() {
-  const now = voiceSet(), can = !!status?.voice?.key || !!phone?.hasKey?.(), g = el('div'); g.setAttribute('role', 'radiogroup'); g.setAttribute('aria-label', 'Voice');
+  const now = voiceSet(), can = canGemini(), g = el('div'); g.setAttribute('role', 'radiogroup'); g.setAttribute('aria-label', 'Voice');
   const row = (v, name, about) => {
     const b = el('button', 'do choice tap'), s = el('span'); s.append(el('b', '', name), el('small', '', about)); b.append(s);
     if (now.voice === v) { const t = icon('check'); t.classList.add('tick'); b.append(t); }
     b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(now.voice === v)); b.disabled = !!v && !can;
-    b.onclick = () => { setVoice({ voice: v }); buzz('tap'); drawVoice(); hush(); sayPart('try', 'Hi! This is how I sound.'); };
+    b.onclick = () => { setVoice({ voice: v, picked: true }); googleRests = 0; buzz('tap'); drawVoice(); hush(); sayPart('try', "Hey! So, this is how I sound. What do you think?"); };
     return b;
   };
-  g.append(row('', "This phone's voice", 'Works everywhere and stays on your phone'), ...[['Kore', 'Clear and warm'], ['Puck', 'Lively'], ['Aoede', 'Light and easy'], ['Charon', 'Calm and low']].map(([v, about]) => row(v, `Gemini, ${v}`, about)));
+  g.append(row('', "This phone's voice", 'Works everywhere and stays on your phone'), ...[['Aoede', 'Light and easy'], ['Kore', 'Clear and warm'], ['Puck', 'Lively'], ['Charon', 'Calm and low']].map(([v, about]) => row(v, `Gemini, ${v}`, about)));
   const read = el('button', 'do tap' + (now.read ? ' on' : '')); read.setAttribute('role', 'switch'); read.setAttribute('aria-checked', String(now.read));
   read.append(el('span', '', 'Read new answers aloud by itself'), el('i', 'switch')); read.onclick = () => { setVoice({ read: !now.read }); buzz('tap'); drawVoice(); };
   fillSheet('Voice', g, el('div', 'split'), read, el('p', 'about', can ? 'With a Gemini voice, the text that is read aloud goes to Google.' : 'The Gemini voices sound more natural. They need your own Gemini key, on your PC or on this phone.'),
@@ -35,7 +37,7 @@ function drawVoice() {
 }
 
 // ---- conversation ----
-// Listen, answer, speak, listen again. Short answers come straight from the model on the PC; without the PC, from Gemini when you added a key.
+// The microphone stays open, so you can just talk, also while it is speaking. Answers come straight from the model on the PC, which can search the web; without the PC, from Gemini when you added a key.
 function startTalk() {
   if (talking) return;
   if (!phone?.listen) return toast('Conversations need the newest Bionic Phone app');
@@ -43,13 +45,14 @@ function startTalk() {
   hush(); speaking = false; onPhone();
   const from = open?.project === 'phone' ? phoneChat(open.id) : null;
   const chat = from ?? { id: 'p-' + newKey(), title: '', items: open && open.id !== 'new' ? items.filter(m => m.who === 'you' || m.who === 'qwen').slice(-12).map(m => ({ who: m.who, text: m.text.slice(0, 4000), at: m.at, before: true })) : [], updated: Date.now(), waits: false };
-  talking = { chat, saved: !!from, state: 'starting', words: '', told: '', parts: 0, fails: 0 };
-  history.pushState({ ...history.state, over: undefined, talk: true }, ''); $('talkbox').hidden = false; roots(); phone.awake?.(true); drawTalk(); hear();
+  talking = { chat, saved: !!from, state: 'starting', words: '', told: '', fails: 0, parts: [], at: -1, queue: 0, sources: [], single: !phone.converse };
+  history.pushState({ ...history.state, over: undefined, talk: true }, ''); $('talkbox').hidden = false; roots(); phone.awake?.(true); drawTalk(); glow.start(); hear();
   if (online && canAnswer()) post('/api/talk', { action: 'warm' }, { quiet: true });
 }
 function endTalk() {
   const t = talking; if (!t) return;
-  talking = null; t.turn = null; t.stop?.(); phone.stopListening(); hush(); phone.awake?.(false); $('talkbox').hidden = true;
+  if (t.turn) cutOff(t);
+  talking = null; clearTimeout(t.idle); phone.converse?.(false); phone.stopListening(); hush(); phone.awake?.(false); $('talkbox').hidden = true;
   const said = t.chat.items.filter(m => !m.before);
   if (!said.length || t.saved && !t.changed) return;
   if (!t.saved) { t.chat.title ||= said[0].text.slice(0, 60); phoneChats.unshift(t.chat); }
@@ -59,26 +62,51 @@ function endTalk() {
 }
 function hear() {
   const t = talking; if (!t || t.muted) return;
-  t.state = 'listening'; t.words = ''; t.turn = null; drawTalk(); phone.listen();
+  t.state = 'listening'; t.words = ''; t.turn = null; drawTalk(); earsOpen(t);
 }
-const talkWhy = { unloaded: "The model couldn't be loaded.", nolink: "Your PC can't be reached.", nokey: "Your PC can't be reached. With a Gemini key on this phone, you can talk without it." };
+/** Opens the microphone for the whole conversation. Phones that can't do that listen sentence by sentence. */
+function earsOpen(t) {
+  if (!t.single && phone.converse(true)) { clearTimeout(t.idle); t.idle = setTimeout(() => { if (talking === t && t.state === 'listening') takeBreak(t); }, 120000); return; } // nobody is there anymore
+  t.single = true; if (t.state === 'listening') phone.listen();
+}
+function takeBreak(t) { t.muted = true; t.state = 'paused'; clearTimeout(t.idle); phone.converse?.(false); phone.stopListening(); drawTalk(); }
+/** Ends the answer that is going on. Only what you really heard of it stays in the conversation. */
+function cutOff(t) {
+  t.turn = null; t.stop?.(); t.doing = '';
+  const heard = t.parts.slice(0, t.at + 1).join(' ').trim();
+  if (heard && t.chat.items.at(-1)?.who === 'you') t.chat.items.push({ who: 'qwen', text: heard + (t.done && t.at >= t.parts.length - 1 ? '' : ' …'), at: Date.now() });
+  t.parts = []; t.at = -1; t.queue = 0;
+}
+const talkWhy = { unloaded: "The model couldn't be loaded.", nolink: "Your PC can't be reached.", oldpc: 'The program on your PC is too old for conversations. Update Bionic Phone Bridge there.', nokey: "Your PC can't be reached. With a Gemini key on this phone, you can talk without it." };
 async function reply(words) {
   const t = talking; if (!t) return;
-  t.chat.items.push({ who: 'you', text: words, at: Date.now() }); t.changed = true;
-  t.state = 'thinking'; t.told = ''; t.words = words; t.queue = 0; t.done = false; const turn = t.turn = {}; drawTalk();
-  let all = '', spoken = 0, n = 0;
+  if (t.turn) { cutOff(t); hush(); }
+  clearTimeout(t.idle);
+  const last = t.chat.items.at(-1);
+  if (last?.who === 'you' && !last.before) { last.text += ' ' + words; words = last.text; } else t.chat.items.push({ who: 'you', text: words, at: Date.now() }); // you went on with what you were saying
+  t.changed = true; t.state = 'thinking'; t.told = ''; t.words = words; t.queue = 0; t.parts = []; t.at = -1; t.sources = []; t.doing = ''; t.done = false; const turn = t.turn = {}; drawTalk();
+  let all = '', spoken = 0;
   const live = () => talking === t && t.turn === turn;
-  const speakUp = end => { // whole sentences, so it sounds natural and starts early
-    for (;;) {
-      const rest = all.slice(spoken), m = /^[\s\S]*?[.!?…。！？](?=\s|$|[^\s\d.])/.exec(rest);
-      let piece = m && (end || m[0].length < rest.length) ? m[0] : end ? rest : null;
-      if (piece != null && !end && piece.trim().length < 12 && n === 0 && rest.length < 60) piece = null;
-      if (!piece) break;
-      spoken += piece.length; const s = plain(piece).trim(); if (s) { t.queue++; t.state = 'speaking'; sayPart(`t${++n}`, s); }
-      if (spoken >= all.length) break;
-    }
+  // The first sentence is spoken at once. After that as much as there is, in one go: a voice sounds more natural when it can see where the text is going.
+  const pump = t.pump = end => {
+    if (!live()) return;
+    const left = all.slice(spoken); let piece = '';
+    if (end) piece = left;
+    else if (!t.parts.length) { const m = /^[\s\S]*?[.!?…。！？]+["”')]*(?=\s)/.exec(left); if (m && m[0].trim().length >= 12) piece = m[0]; else if (m) piece = /^[\s\S]*?[.!?…。！？]+\s+[\s\S]*?[.!?…。！？]+["”')]*(?=\s)/.exec(left)?.[0] ?? ''; }
+    else if (t.queue <= 1) { const m = /^[\s\S]*[.!?…。！？]["”')]*(?=\s)/.exec(left); if (m && (m[0].length > 100 || !t.queue)) piece = m[0]; }
+    if (!piece) return;
+    spoken += piece.length; const s = plain(piece).trim(); if (!s) return;
+    t.queue++; t.parts.push(s); if (t.state !== 'speaking') { t.state = 'speaking'; drawTalk(); } sayPart(`t${t.parts.length}`, s);
   };
-  const add = x => { if (!live()) return; all += x; t.told = all; speakUp(false); drawTalk(); };
+  const add = x => {
+    if (!live()) return;
+    if (typeof x === 'object') {
+      if (x.doing) { pump(true); t.doing = { web_search: `Searching the web${x.about ? ` for “${x.about}”` : ''}`, read_page: 'Reading a page', weather: 'Checking the weather' }[x.doing] ?? ''; }
+      if (x.sources) for (const l of x.sources) if (!t.sources.some(o => o.url === l.url)) t.sources.push(l);
+      if (x.timer) phone.timer ? phone.timer(x.timer.seconds, x.timer.label) : toast('Timers need the newest Bionic Phone app');
+    } else { all += x; t.told = all; if (x.trim()) t.doing = ''; pump(false); }
+    drawTalk();
+  };
   try {
     if (online && !unpaired && !status?.model?.none) {
       if (!canAnswer()) { t.state = 'loading'; drawTalk(); if (!await ready()) throw new Error(online ? 'unloaded' : 'nolink'); if (!live()) return; t.state = 'thinking'; drawTalk(); }
@@ -87,50 +115,159 @@ async function reply(words) {
     } else if (phone.hasKey?.()) { const a = geminiAsk(t.chat.items, true, add); t.stop = a.stop; await a.done; } else throw new Error('nokey');
     if (!live()) return; // you interrupted it
     if (!all.trim()) throw new Error('empty');
-    speakUp(true); t.done = true; t.fails = 0; t.chat.items.push({ who: 'qwen', text: all.trim(), at: Date.now() });
-    if (!t.queue) hear();
+    t.doing = ''; pump(true); t.done = true; t.fails = 0; turn.text = all.replace(/[ \t]+/g, ' ').trim();
+    if (!t.queue) finished(t); else drawTalk();
   } catch (e) {
     if (!live()) return;
     if (all.trim()) t.chat.items.push({ who: 'qwen', text: all.trim(), at: Date.now() }); else t.chat.items.pop();
-    t.state = 'problem'; t.why = talkWhy[e.message] ?? geminiWhy[e.message]?.replace(/ The message waits for your PC\./, '') ?? why[e.message] ?? 'Something went wrong. Tap to try again.'; buzz('error'); drawTalk();
+    t.turn = null; t.state = 'problem'; t.why = talkWhy[e.message] ?? geminiWhy[e.message]?.replace(/ The message waits for your PC\./, '') ?? why[e.message] ?? 'Something went wrong. Tap to try again.'; buzz('error'); drawTalk();
   }
 }
+/** All of it was spoken: your turn. */
+function finished(t) { t.chat.items.push({ who: 'qwen', text: t.turn.text, at: Date.now(), ...(t.sources.length ? { sources: t.sources } : {}) }); t.parts = []; t.at = -1; hear(); }
 async function pcAnswers(list, spoken, add, signal) {
   let r;
   try { r = await fetch('/api/talk', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: list.map(({ who, text }) => ({ who, text })), spoken }), signal }); } catch (e) { if (signal.aborted) return; throw new Error('nolink'); }
+  if (r.status === 404 || r.status === 405) throw new Error('oldpc');
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? 'failed');
   const read = r.body.getReader(), d = new TextDecoder(); let rest = '';
-  try { for (;;) { const { done, value } = await read.read(); if (done) break; rest += d.decode(value, { stream: true }); const l = rest.split('\n'); rest = l.pop(); for (const x of l) if (x.startsWith('data: ')) { const m = JSON.parse(x.slice(6)); if (m.add) add(m.add); if (m.error) throw new Error(m.error); } } } catch (e) { if (!signal.aborted) throw e; }
+  try { for (;;) { const { done, value } = await read.read(); if (done) break; rest += d.decode(value, { stream: true }); const l = rest.split('\n'); rest = l.pop(); for (const x of l) if (x.startsWith('data: ')) { const m = JSON.parse(x.slice(6)); if (m.error) throw new Error(m.error); if (m.add) add(m.add); else if (spoken && (m.doing || m.sources || m.timer)) add(m); } } } catch (e) { if (!signal.aborted) throw e; }
 }
-/** One tap in the middle: stop listening and answer, interrupt, or go on. */
+/** One tap in the middle: pause, interrupt, or go on. */
 function tapTalk() {
   const t = talking; if (!t) return; buzz('tap');
-  if (t.state === 'listening') return phone.stopListening(true);
-  if (t.state === 'speaking' || t.state === 'thinking') { const had = t.told; t.turn = null; t.stop?.(); hush(); if (t.chat.items.at(-1)?.who === 'you' && had.trim()) t.chat.items.push({ who: 'qwen', text: had.trim(), at: Date.now() }); return hear(); }
+  if (t.state === 'listening') return t.single ? phone.stopListening(true) : takeBreak(t);
+  if (t.turn) { cutOff(t); hush(); return hear(); }
   t.muted = false; hear();
 }
 function drawTalk() {
   const t = talking; if (!t) return;
-  const say = { starting: 'One moment', listening: 'Listening', loading: `Loading the model${status?.model?.seconds ? `, ${status.model.seconds} s` : ''}`, thinking: 'Thinking', speaking: 'Speaking. Tap to interrupt', problem: t.why, paused: 'Paused. Tap to go on' }[t.state];
-  $('talkState').textContent = say; $('orb').className = t.state; $('orb').setAttribute('aria-label', { listening: 'Answer now', thinking: 'Interrupt', speaking: 'Interrupt' }[t.state] ?? 'Talk');
-  $('talkYou').textContent = t.words; $('talkIt').textContent = plain(t.told ?? '');
+  const say = t.doing && t.state !== 'listening' ? t.doing : { starting: 'One moment', listening: t.single ? 'Listening' : t.words ? 'Listening' : 'Listening. Just talk', loading: `Loading the model${status?.model?.seconds ? `, ${status.model.seconds} s` : ''}`, thinking: 'Thinking', speaking: t.single ? 'Speaking. Tap to interrupt' : 'Speaking. Talk or tap to interrupt', problem: t.why, paused: 'Paused. Tap to go on' }[t.state];
+  if ($('talkState').textContent !== say) $('talkState').textContent = say;
+  $('orb').className = t.state + (glow.gl ? ' drawn' : ''); $('orb').setAttribute('aria-label', { listening: t.single ? 'Answer now' : 'Pause', thinking: 'Interrupt', speaking: 'Interrupt' }[t.state] ?? 'Talk');
+  $('talkYou').textContent = t.words; $('talkIt').textContent = plain(t.told ?? '').replace(/[ \t]+/g, ' ');
+  if (t.sources.length) { const p = el('p', 'sources'); for (const l of t.sources.slice(0, 3)) { const a = el('a', '', hostOf(l.url)); a.href = l.url; a.title = l.title; a.target = '_blank'; a.rel = 'noreferrer'; p.append(a); } $('talkIt').append(p); }
   $('talkWho').textContent = online && !unpaired ? `${status?.model?.name ?? 'The model'} on ${thisPc()}` : 'Gemini';
 }
+const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
+const nod = /^\W*(uh[ -]?huh|m+h?m+|hm+|yeah|yep|ok(ay)?|right|cool|nice|wow|oh)\W*$/i;
 /** What Android tells the page about listening and speaking. Gives true when it was for here. */
 function fromPhone2(kind, data) {
   const t = talking;
   if (kind === 'gemini') { const a = asking2.get(data.id); if (a) data.add ? a.add(data.add) : data.error ? a.fail(data.error) : a.end(); return true; }
   if (kind === 'key') { if (sheet.open && sheetDraw === drawVoice) drawVoice(); drawSend(); return true; }
-  if (kind === 'loud') { if (t) $('orb').style.setProperty('--loud', data); return true; }
-  if (kind === 'hearing') { if (t?.state === 'listening') { t.words = data; $('talkYou').textContent = data; } return true; }
-  if (kind === 'heardYou') { if (t?.state === 'listening') data.trim() ? reply(data.trim()) : quiet(); return true; }
-  if (kind === 'notHeard') { if (t?.state === 'listening') { if (data === 'quiet') quiet(); else { t.state = 'problem'; t.why = data; drawTalk(); } } return true; }
-  if (kind === 'said') {
-    if (!t) { if (data === 'all' && speaking) { speaking = false; views.clear(); draw(); } return true; }
-    if (/^t\d/.test(data) && t.turn) { t.queue--; if (t.queue <= 0 && t.done) hear(); }
+  if (kind === 'loud') { if (t) { $('orb').style.setProperty('--loud', data); glow.you = Number(data); } return true; }
+  if (kind === 'voice') { glow.it = Number(data); glow.told = performance.now(); return true; }
+  if (kind === 'speech') { if (t && data) clearTimeout(t.idle); else if (t?.state === 'listening') earsOpen(t); return true; }
+  if (kind === 'hearing') { if (t && !t.muted && (t.state === 'listening' || t.state === 'problem')) { t.state = 'listening'; t.words = data; drawTalk(); } return true; }
+  if (kind === 'interrupted') { if (t?.turn) { cutOff(t); hear(); } return true; }
+  if (kind === 'heardYou') {
+    if (!t || t.muted) return true; const said = data.trim();
+    if (t.state === 'listening' || t.state === 'problem') said ? reply(said) : quiet();
+    else if (t.turn && said && !nod.test(said)) reply(said); // you added something before it began to speak
     return true;
   }
-  if (kind === 'voiceProblem') { toast({ limit: "You've reached Google's limit for now, so the phone's voice reads.", badkey: 'Google refused the Gemini key.' }[data] ?? "Gemini's voice didn't answer, so the phone's voice reads."); return true; }
+  if (kind === 'sound') { heardSound(t, data); return true; }
+  if (kind === 'notHeard') { if (t && !t.muted) { if (data === 'quiet') { if (t.state === 'listening') quiet(); } else if (!t.turn) { t.state = 'problem'; t.why = data; drawTalk(); } } return true; }
+  if (kind === 'back') { if (t && !t.muted && !t.single) { if (t.state === 'listening') hear(); else earsOpen(t); } return true; }
+  if (kind === 'saying') { if (t?.turn && /^t\d/.test(data)) t.at = Number(data.slice(1)) - 1; return true; }
+  if (kind === 'said') {
+    if (!t) { if (data === 'all' && speaking) { speaking = false; views.clear(); draw(); } return true; }
+    if (/^t\d/.test(data) && t.turn) { t.queue--; if (t.done) { if (t.queue <= 0) finished(t); } else { t.pump(false); if (t.queue <= 0) { t.state = 'thinking'; drawTalk(); } } }
+    return true;
+  }
+  if (kind === 'voiceProblem') { googleRests = Date.now() + (data === 'google' ? 60e3 : 10 * 60e3); toast({ limit: "You've reached Google's limit for now, so the phone's voice reads.", badkey: 'Google refused the Gemini key.' }[data] ?? "Gemini's voice didn't answer, so the phone's voice reads."); return true; }
   return false;
 }
-function quiet() { const t = talking; if (!t) return; if (++t.fails < 3) return hear(); t.fails = 0; t.state = 'paused'; drawTalk(); } // nobody says anything: don't listen forever
+/** This phone's own recognition can't work from the open microphone. The PC's voice typing can, or else the phone listens sentence by sentence. */
+async function heardSound(t, audio) {
+  if (!t || t.muted) return;
+  if (online && status?.voice?.key) { const r = await post('/api/voice', { audio, type: 'audio/wav' }, { quiet: true }); if (talking !== t) return; if (r?.text?.trim()) return fromPhone2('heardYou', r.text); if (r?.text === '') return; }
+  if (talking !== t) return;
+  t.single = true; phone.converse(false); if (!t.turn) hear();
+}
+function quiet() { const t = talking; if (!t) return; if (!t.single) return; if (++t.fails < 3) return hear(); t.fails = 0; t.state = 'paused'; drawTalk(); } // nobody says anything: don't listen forever
+
+// ---- the moving picture of a conversation ----
+// You are a band of light: your voice starts in the middle and travels outwards. The model is a ball of liquid light that its own voice pushes from inside. One turns into the other.
+const glow = {
+  you: 0, it: 0, told: 0, on: false, gl: null,
+  start() {
+    if (this.on) return;
+    if (this.gl === null) try { this.gl = this.make($('glow')); } catch { this.gl = false; } // without it, the plain circle stays
+    $('orb').classList.toggle('drawn', !!this.gl); if (!this.gl) return;
+    this.on = true; const calm = matchMedia('(prefers-reduced-motion: reduce)'), dark = matchMedia('(prefers-color-scheme: dark)'), g = this.gl, past = new Float32Array(24), its = new Float32Array(24), now = { ball: 0, busy: 0, dim: 1, you: 0, it: 0 };
+    let last = 0, step = 0, t = Math.random() * 50, turn = 0;
+    const frame = ms => {
+      const c = talking; if (!c) { this.on = false; this.you = this.it = 0; return; }
+      requestAnimationFrame(frame); if (document.hidden) return;
+      const dt = Math.min(.05, (ms - last) / 1000 || 0); if (c.state === 'paused' && ms - last < 60) return; last = ms;
+      const to = (k, v, up, down = up) => { now[k] += (v - now[k]) * (1 - Math.exp(-dt / (v > now[k] ? up : down))); };
+      const talks = c.state === 'speaking', busy = ['thinking', 'loading', 'starting'].includes(c.state) || !!c.doing && !talks;
+      const own = ms - this.told < 400 ? this.it : talks && !phone.converse ? .45 + .3 * Math.sin(ms / 130) * Math.sin(ms / 47) : 0; // older apps don't tell how loud it is
+      to('ball', talks || busy ? 1 : 0, .22, .3); to('busy', busy ? 1 : 0, .3); to('dim', c.state === 'paused' ? .3 : c.state === 'problem' ? .4 : 1, .3);
+      to('you', talks || busy || c.state !== 'listening' ? 0 : this.you, .05, .2); to('it', talks ? own : 0, .05, .16);
+      for (step += dt; step > .022; step -= .022) { past.copyWithin(1, 0); past[0] = past[0] * .55 + now.you * .45; its.copyWithin(1, 0); its[0] = its[0] * .5 + now.it * .5; }
+      const slow = calm.matches ? .25 : 1; t += dt * slow * (1 + now.you * .8 + now.it * .8); turn += dt * slow * (.35 + now.busy * 2.2 + now.it * 1.3);
+      g.draw(t, turn, now, past, its, dark.matches, calm.matches ? .4 : 1);
+    };
+    requestAnimationFrame(frame);
+  },
+  make(canvas) {
+    const gl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false, powerPreference: 'low-power' }); if (!gl) return false;
+    const part = (type, code) => { const s = gl.createShader(type); gl.shaderSource(s, code); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+    const p = gl.createProgram();
+    gl.attachShader(p, part(gl.VERTEX_SHADER, 'attribute vec2 a; void main() { gl_Position = vec4(a, 0., 1.); }'));
+    gl.attachShader(p, part(gl.FRAGMENT_SHADER, `precision highp float;
+uniform vec2 size; uniform float t, turn, ball, busy, dim, you, it, dark, calm; uniform float past[24]; uniform float its[24];
+float at(float x, float which) { x = clamp(x, 0., 22.); float r = 0.; for (int i = 0; i < 23; i++) { float f = float(i); float w = max(0., 1. - abs(x - f)); w = w * w * (3. - 2. * w); r += w * (which < .5 ? past[i] : its[i]); } return r; }
+float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
+float clouds(vec2 p) { return noise(p) * .55 + noise(p * 2.03 + 7.1) * .3 + noise(p * 4.1 + 3.7) * .15; }
+vec3 mine(float k) { return mix(mix(vec3(.05, .78, .62), vec3(.10, .55, .98), smoothstep(0., .55, k)), vec3(.42, .92, .55), smoothstep(.55, 1., k)); }
+vec3 its3(float k) { return mix(mix(vec3(.43, .33, .98), vec3(.98, .33, .56), smoothstep(.15, .6, k)), vec3(1., .70, .30), smoothstep(.6, .95, k)); }
+void main() {
+  float s = min(size.x, size.y * 1.25); vec2 p = (gl_FragCoord.xy * 2. - size) / s; float wide = size.x / s, high = size.y / s;
+  vec3 col = vec3(0.); float a = 0.;
+  float band = 1. - ball;
+  if (band > .01) { // you
+    float x = p.x / wide, taper = pow(max(0., 1. - x * x), 1.6), v = at(abs(p.x) * 13., 0.);
+    for (int i = 0; i < 6; i++) {
+      float f = float(i), k = f / 5.;
+      float y = sin(p.x * (2.1 + k * 1.7) + t * (1.1 + k * .9) + f * 1.3) * .55 + sin(p.x * (4.3 - k * 1.1) - t * (1.7 - k * .5) + f * 2.1) * .3;
+      y *= taper * (.07 + v * (.34 + .16 * k) * calm) * mix(1., .25, ball);
+      float d = abs(p.y - y), thin = .0055 + .006 * v, line = thin / (d + thin * .55), soft = exp(-d * d / (.004 + .03 * v)) * (.10 + .22 * v);
+      float w = (min(line, 1.5) * .62 * smoothstep(.34, 0., d) + soft) * taper * band * mix(1., .55, k);
+      col += mine(fract(k * .8 + x * .22 + .1 + t * .03)) * w; a += w;
+    }
+  }
+  if (ball > .01) { // the model
+    float r = length(p), an = atan(p.y, p.x); vec2 dir = r > 0. ? p / r : vec2(1., 0.);
+    float bump = noise(dir * 1.2 + vec2(turn * .7, -turn * .5)) - .5, fine = noise(dir * 2.3 - vec2(turn * .9, turn * .4)) - .5;
+    float R = mix(.12, .47, ball) * (1. - .16 * busy) * (1. + it * .20) + (bump * (.07 + .30 * it) + fine * .11 * it) * calm * ball;
+    float rn = r / max(R, .01), in1 = smoothstep(R + .012, R - .012, r);
+    vec2 q = p / max(R, .01); float c = cos(turn * .6), sn = sin(turn * .6); q = mat2(c, -sn, sn, c) * q; q += 1.1 * vec2(noise(q * 1.1 + turn * .5), noise(q * 1.1 - turn * .45 + 9.)); q += .5 * vec2(noise(q * 1.7 - turn * .3 + 4.), noise(q * 1.7 + turn * .35 + 13.));
+    float flow = noise(q * 1.15 + vec2(turn * .35, 0.)) * .8 + noise(q * 2.4 - turn * .2) * .2, k = clamp((flow - .16) * 1.3 + it * .14, 0., 1.);
+    float light = .72 + .5 * smoothstep(.45, .8, flow) + .35 * it * (1. - rn * .6), rim = pow(clamp(rn, 0., 1.), 5.) * .45;
+    vec3 body = its3(k) * light + rim * mix(vec3(.5, .4, 1.), vec3(1., .6, .5), .5 + .5 * sin(an + turn)) + pow(max(0., 1. - length(p / max(R, .01) - vec2(-.32, .38)) * 1.5), 2.) * .35;
+    float out1 = max(0., r - R), v = at(out1 * 34., 1.), halo = exp(-out1 * 7.) * (.20 + .45 * it) + v * exp(-out1 * 4.2) * .34 * (.6 + .4 * sin(out1 * 44. - turn * 5.));
+    halo *= (1. - in1) * smoothstep(high, high * .72, abs(p.y)) * smoothstep(wide, wide * .7, abs(p.x));
+    float A = max(in1 * .96, halo) * ball; vec3 C = mix(its3(clamp(.5 + .5 * sin(an + turn * .7), 0., 1.)), body, in1);
+    col += C * A; a = a + A * (1. - min(a, 1.));
+  }
+  a = clamp(a, 0., 1.); col = min(col, vec3(1.35));
+  if (dark < .5) col = min(col, vec3(a)); // on a light page, keep the colors full instead of washed out
+  gl_FragColor = vec4(min(col, vec3(1.)), a) * dim;
+}`));
+    gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    gl.useProgram(p); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.bindAttribLocation(p, 0, 'a'); gl.vertexAttribPointer(gl.getAttribLocation(p, 'a'), 2, gl.FLOAT, false, 0, 0);
+    const u = {}; for (const n of ['size', 't', 'turn', 'ball', 'busy', 'dim', 'you', 'it', 'dark', 'calm', 'past', 'its']) u[n] = gl.getUniformLocation(p, n);
+    canvas.addEventListener('webglcontextlost', () => { this.gl = null; this.on = false; $('orb').classList.remove('drawn'); });
+    let sharp = Math.min(devicePixelRatio || 1, 1.5), slow = 0, before = 0;
+    return { draw(t, turn, n, past, its, dark, calm) {
+      const at = performance.now(); if (before && at - before > 40 && at - before < 300) { if (++slow > 40 && sharp > .6) { sharp *= .7; slow = 0; } } else if (slow > 0) slow -= .5; before = at; // a slow phone gets fewer dots, so it stays smooth
+      const w = Math.round(canvas.clientWidth * sharp), h = Math.round(canvas.clientHeight * sharp); if (!w || !h) return; if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; gl.viewport(0, 0, w, h); }
+      gl.uniform2f(u.size, w, h); gl.uniform1f(u.t, t); gl.uniform1f(u.turn, turn); for (const k of ['ball', 'busy', 'dim', 'you', 'it']) if (u[k]) gl.uniform1f(u[k], n[k]); gl.uniform1f(u.dark, dark ? 1 : 0); gl.uniform1f(u.calm, calm); gl.uniform1fv(u.past, past); gl.uniform1fv(u.its, its); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    } };
+  },
+};

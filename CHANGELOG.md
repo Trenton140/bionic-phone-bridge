@@ -1,5 +1,18 @@
 # What changed
 
+## 4.1
+
+**New**
+- In a conversation, the model can search the web, read a page it found, look up the weather and set a timer on your phone.
+- Interrupt it by talking. A cough or an "mm-hm" doesn't stop it: it pauses, notices, and goes on.
+- A moving picture that follows your voice and the model's.
+
+**Better**
+- The microphone stays open during a conversation, so nothing beeps between sentences (Android 13 and newer).
+- More natural: a Gemini voice by default when you added a key, the best voice on your phone otherwise, longer stretches in one go, and a more relaxed way of talking.
+- It waits longer when your sentence isn't finished, and what you add before it answers counts too.
+- After an interruption, the model remembers only what you really heard.
+
 ## 4.0
 
 **New**

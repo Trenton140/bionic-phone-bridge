@@ -60,7 +60,7 @@ final class Gemini {
     }
     /** Sound: 16-bit samples, 24,000 a second. */
     static void speak(SharedPreferences p, String id, String text, String voice, Piece each) throws IOException, JSONException {
-        JSONObject words = new JSONObject().put("type", "text").put("text", text).put("annotations", new JSONArray().put(new JSONObject().put("type", "speech_metadata").put("style", "warm, natural and conversational")));
+        JSONObject words = new JSONObject().put("type", "text").put("text", text).put("annotations", new JSONArray().put(new JSONObject().put("type", "speech_metadata").put("style", "relaxed and natural, like chatting with a friend on the phone, at an easy everyday pace, not like reading aloud")));
         send(p, id, new JSONObject().put("model", "gemini-3.8-flash-lite-tts").put("input", new JSONArray().put(step("user_input", words))).put("response_format", new JSONObject().put("type", "audio"))
             .put("generation_config", new JSONObject().put("speech_config", new JSONArray().put(new JSONObject().put("voice", voice)))), each);
     }

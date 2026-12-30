@@ -34,8 +34,8 @@ public class MainActivity extends Activity {
     private volatile int looking; // so only the newest search for computers goes on
     static volatile boolean showing; // the app is on screen
     private Scan scan;
-    private static final int PICK = 1, SPEECH = 2, NOTIFY = 3, MICROPHONE = 4, CAMERA = 5, SCANNER = 6, LISTEN = 7, SHOOT = 8;
-    static final String VERSION = "4.0";
+    private static final int PICK = 1, SPEECH = 2, NOTIFY = 3, MICROPHONE = 4, CAMERA = 5, SCANNER = 6, LISTEN = 7, SHOOT = 8, CONVERSE = 9;
+    static final String VERSION = "4.1";
     private Uri shot; // where the camera app puts a new photo
     private final java.util.Set<String> stopped = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
     private static int downloads;
@@ -127,6 +127,15 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void say(String id, String t, String v, String from) { voice.say(id, t, from.isEmpty() ? "" : v, mine, "pc".equals(from)); }
         @JavascriptInterface public void hush() { voice.hush(); }
         @JavascriptInterface public void listen() { runOnUiThread(() -> { if (checkSelfPermission("android.permission.RECORD_AUDIO") == android.content.pm.PackageManager.PERMISSION_GRANTED) voice.listen(); else requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, LISTEN); }); }
+        /** Keeps the microphone open for a conversation. Gives false on a phone that can only listen sentence by sentence. */
+        @JavascriptInterface public boolean converse(boolean on) {
+            if (on && !Ears.can(MainActivity.this)) return false;
+            runOnUiThread(() -> { if (on && checkSelfPermission("android.permission.RECORD_AUDIO") != android.content.pm.PackageManager.PERMISSION_GRANTED) requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, CONVERSE); else voice.converse(on, null); });
+            return true;
+        }
+        /** Only in a test build: a recording instead of the microphone. */
+        @JavascriptInterface public void hearFile(String path) { if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) runOnUiThread(() -> { try { voice.converse(false, null); voice.converse(true, new java.io.FileInputStream(path)); } catch (java.io.IOException e) { tell("toast", org.json.JSONObject.quote(e.toString())); } }); }
+        @JavascriptInterface public void timer(int seconds, String label) { runOnUiThread(() -> { try { startActivity(new Intent(android.provider.AlarmClock.ACTION_SET_TIMER).putExtra(android.provider.AlarmClock.EXTRA_LENGTH, seconds).putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, label).putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)); } catch (ActivityNotFoundException | SecurityException e) { tell("toast", "\"This phone's clock app can't set timers for other apps\""); } }); }
         @JavascriptInterface public void stopListening() { voice.stopListening(false); }
         @JavascriptInterface public void stopListening(boolean answer) { voice.stopListening(answer); }
         @JavascriptInterface public void awake(boolean on) { runOnUiThread(() -> { if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); }); }
@@ -272,6 +281,7 @@ public class MainActivity extends Activity {
         boolean yes = given.length > 0 && given[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
         if (code == SCANNER) { if (yes) showScan(); else android.widget.Toast.makeText(this, "Allow the camera in Android's settings, or type the code", android.widget.Toast.LENGTH_LONG).show(); }
         if (code == SHOOT) { if (yes) takePhoto(); else { if (picking != null) picking.onReceiveValue(null); picking = null; tell("toast", "\"Allow the camera in Android's settings to take photos\""); } }
+        if (code == CONVERSE) { if (yes) voice.converse(true, null); else tell("notHeard", "\"Allow the microphone in Android's settings, then tap to try again.\""); }
         if (code == LISTEN) { if (yes) voice.listen(); else tell("notHeard", "\"Allow the microphone in Android's settings, then tap to try again.\""); }
         if (code != MICROPHONE) return;
         if (yes) startRecording();
@@ -658,8 +668,8 @@ public class MainActivity extends Activity {
         super.onStop();
     }
     @Override protected void onStart() { super.onStart(); showing = true; WatchService.stop(this); if (!visible) { visible = true; keepUp(); } }
-    @Override protected void onPause() { if (recorder != null) endRecording(false, "Recording stopped because you left the app"); super.onPause(); voice.stopListening(false); if (web != null) web.onPause(); }
-    @Override protected void onResume() { super.onResume(); getSystemService(android.app.NotificationManager.class).cancelAll(); if (web != null) web.onResume(); }
+    @Override protected void onPause() { if (recorder != null) endRecording(false, "Recording stopped because you left the app"); super.onPause(); voice.stopListening(false); voice.converse(false, null); if (web != null) web.onPause(); }
+    @Override protected void onResume() { super.onResume(); getSystemService(android.app.NotificationManager.class).cancelAll(); if (web != null) { web.onResume(); tell("back", "null"); } }
     @Override protected void onDestroy() { voice.close(); if (scan != null) scan.close(); looking++; closeWeb(); super.onDestroy(); }
     @SuppressWarnings("deprecation") @Override public void onBackPressed() { if (backTo != null) backTo.run(); else if (web != null && pageBack) web.evaluateJavascript("history.back()", null); else super.onBackPressed(); }
 

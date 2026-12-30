@@ -701,7 +701,7 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
         if (!Array.isArray(items) || !items.length || items.length > 400 || !items.every(i => i && ['you', 'qwen'].includes(i.who) && typeof i.text === 'string' && i.text.length <= 100000)) return send(res, 400, { error: 'bad' });
         const stop = new AbortController(), say = d => res.write(`data: ${JSON.stringify(d)}\n\n`);
         res.on('close', () => stop.abort());
-        try { for await (const t of talk(items, { spoken: spoken !== false, signal: stop.signal })) { if (!res.headersSent) res.writeHead(200, { ...headers, 'content-type': 'text/event-stream; charset=utf-8' }); say({ add: t }); } }
+        try { for await (const t of talk(items, { spoken: spoken !== false, signal: stop.signal })) { if (!res.headersSent) res.writeHead(200, { ...headers, 'content-type': 'text/event-stream; charset=utf-8' }); say(typeof t === 'string' ? { add: t } : t); } }
         catch (e) { if (stop.signal.aborted) return; if (!res.headersSent) return send(res, 409, { error: e.code ?? 'failed' }); say({ error: e.code ?? 'failed' }); return res.end(); }
         if (!res.headersSent) return send(res, 409, { error: 'empty' });
         say({ end: true }); return res.end();

@@ -2,9 +2,19 @@
 
 ## Talk with your model
 
-In a chat, tap the button with the sound waves. The app listens, answers out loud, and listens again. Tap the circle to interrupt or to answer right away. When nobody says anything for a while, it pauses.
+In a chat, tap the button with the sound waves. Then just talk. The microphone stays open, so you can also talk while it is speaking: it stops and listens. Tap the picture in the middle to interrupt or to pause. After two minutes without a word, it pauses by itself.
 
-These conversations go straight to the model that is loaded on your PC, without Bionic's tools in between. That makes them quick, but the model can't open files or run commands in them. Afterwards the conversation is saved as a chat. Write something in it, and it continues in Bionic with everything you said.
+On Android 12 and older, the phone listens sentence by sentence instead. There it beeps each time, and you interrupt with a tap.
+
+### What it can do
+
+- Search the web, and read a page it found
+- Look up the weather
+- Set a timer on your phone
+
+The search goes through [Exa](https://exa.ai), which is free without an account up to a limit. When you reach it, the model looks in Wikipedia or says so. To raise the limit, make a key at Exa and save it as `web-search-key.txt` in `%LOCALAPPDATA%\Bionic Phone Bridge\data`.
+
+These conversations go straight to the model that is loaded on your PC, without Bionic in between. That makes them quick, but the model can't open your files or run commands in them. Afterwards the conversation is saved as a chat. Write something in it, and it continues in Bionic with everything you said.
 
 Your phone turns your speech into text with its own speech recognition, usually Google's.
 
@@ -24,7 +34,7 @@ Models with "A3B", "A4B" or similar in their name answer quickly for their size.
 Tap the speaker under an answer. Under **Settings > Voice** you can have new answers read by themselves, and choose a voice:
 
 - **This phone's voice** works everywhere, also without internet, and stays on your phone.
-- **Gemini voices** sound more natural. They need your own key from [Google AI Studio](https://aistudio.google.com/apikey), and the text goes to Google. When Google doesn't answer, the phone's voice reads instead.
+- **Gemini voices** sound more natural, and are used by default once you added a key. They need your own key from [Google AI Studio](https://aistudio.google.com/apikey), and the text goes to Google. When Google doesn't answer, the phone's voice reads instead.
 
 ## Your own Gemini key
 

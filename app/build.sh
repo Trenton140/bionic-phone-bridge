@@ -7,6 +7,9 @@ cd "$(dirname "$0")"
 SDK="${ANDROID_HOME:-$LOCALAPPDATA/Android/Sdk}"; BT="$SDK/build-tools/${BUILD_TOOLS:-36.1.0}"; JAR="$SDK/platforms/android-36/android.jar"
 : "${JAVA_HOME:?Set JAVA_HOME to your JDK folder}"; export JAVA_HOME; J="$JAVA_HOME/bin"
 rm -rf build && mkdir -p build/gen build/classes build/dex build/assets && cp ../bridge/ui/* build/assets/
+# the page's files share their names, so a name that is used twice would break the app
+(cd ../bridge/ui && cat text.js net.js speed.js more.js talk.js extras.js app.js) > build/all.js && { ! command -v node >/dev/null || node --check build/all.js || exit 1; }
+#
 "$BT/aapt2.exe" compile --dir res -o build/res.zip
 "$BT/aapt2.exe" link ${DEBUG:+--debug-mode} -I "$JAR" -A build/assets --manifest AndroidManifest.xml --java build/gen -o build/base.apk build/res.zip
 "$J/javac.exe" -nowarn --release 17 -classpath "$JAR" -d build/classes build/gen/app/bionicphone/R.java src/app/bionicphone/*.java

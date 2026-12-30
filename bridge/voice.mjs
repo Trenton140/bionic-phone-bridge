@@ -55,7 +55,7 @@ export async function* speech(text, voice, signal) {
   try {
     r = await fetch(site + '/v1beta/interactions', {
       method: 'POST', signal: AbortSignal.any([AbortSignal.timeout(120000), ...(signal ? [signal] : [])]), headers: { 'content-type': 'application/json', 'x-goog-api-key': k },
-      body: JSON.stringify({ model: 'gemini-3.8-flash-lite-tts', store: false, stream: true, input: [{ type: 'user_input', content: [{ type: 'text', text, annotations: [{ type: 'speech_metadata', style: 'warm, natural and conversational' }] }] }], response_format: { type: 'audio' }, generation_config: { speech_config: [{ voice: VOICES.includes(voice) ? voice : VOICES[0] }] } }),
+      body: JSON.stringify({ model: 'gemini-3.8-flash-lite-tts', store: false, stream: true, input: [{ type: 'user_input', content: [{ type: 'text', text, annotations: [{ type: 'speech_metadata', style: 'relaxed and natural, like chatting with a friend on the phone, at an easy everyday pace, not like reading aloud' }] }] }], response_format: { type: 'audio' }, generation_config: { speech_config: [{ voice: VOICES.includes(voice) ? voice : VOICES[0] }] } }),
     });
   } catch { throw fail('google'); }
   if (!r.ok) {
