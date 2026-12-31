@@ -65,7 +65,15 @@ if (fs.existsSync(phonesFile)) {
 }
 const savePhones = () => writeJson(phonesFile, phones, 2);
 const phoneList = me => phones.map(p => ({ id: p.id, name: p.name, added: p.added ?? null, seen: p.seen ?? null, here: p === me }));
-function unpair(id) { const n = phones.length; phones = phones.filter(p => p.id !== id); if (phones.length === n) return false; savePhones(); tunnel?.syncPhones(); console.log(`${new Date().toLocaleTimeString()}  A phone was removed`); return true; }
+function unpair(id) {
+  const n = phones.length; phones = phones.filter(p => p.id !== id);
+  if (phones.length === n) return false;
+  savePhones(); tunnel?.syncPhones();
+  const dropped = outbox.dropPhone(id), hadBackup = !!backup; if (hadBackup) dropBackup(); // a removed phone must not keep a queued message or a way back in
+  const extra = hadBackup ? (dropped ? `, cleared ${dropped} queued and the backup code` : ', cleared the backup code') : (dropped ? `, cleared ${dropped} queued` : '');
+  console.log(`${new Date().toLocaleTimeString()}  A phone was removed` + extra);
+  return true;
+}
 
 // ---- pairing: a one-time 10-character code, valid for 10 minutes ----
 const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -600,6 +608,7 @@ function follow(req, res, project, id) {
   res.on('close', () => { open = false; });
   (async () => {
     while (open) {
+      if (!whoIs(req)) { open = false; break; } // a removed phone's stream stops at once
       const s = await liveChat(id), out = {};
       if (n++ % 3 === 0) { const v = openSession(project, id, (db, x) => { compacting = isCompacting(db, id, x.t); return `${x.head}.${x.t}.${moved.waitingFor(id)?.id ?? ''}${queueMark(id)}`; }) ?? ''; if (v !== version) out.version = version = v; }
       if (s?.working && compacting && !s.ask) { if (n % 8 === 0) catchUp(logDirs); s.doing = compactingWords(); }
@@ -648,13 +657,15 @@ const whoIs = req => {
 
 let lastSend = 0, lastPhone = 0, bionicData = false, sendingCount = 0; // bionicData: Bionic's files don't look the way this bridge knows them
 // Sends one message, from the phone's message box or from the waiting list.
-async function sendNow({ project, id, text, photos = [], files = [], model, level, shell, inProject }) {
+async function sendNow({ project, id, text, photos = [], files = [], model, level, shell, inProject, viaTunnel }) {
   const no = (error, more = {}) => ({ code: 409, body: { error, ...more } });
   await look();
   const h = project === 'moved' ? moved.handoff(id) : moved.waitingFor(id);
   if (project === 'moved' && !h?.waiting) return no('notlisted');
   const isNew = id === 'new' || project === 'moved';
   if (isNew && !modelState().canAnswer) return no('unloaded'); // otherwise LM Studio would load it without the memory check
+  // From away, without the remote-approval switch, don't feed a chat that is already set to auto-approve: that would run commands with no approval.
+  if (!isNew && viaTunnel && !mayApprove(viaTunnel) && !(shell && autoApproves(shell))) { const cur = await liveChat(id); if (cur && autoApproves(cur.shell)) return { code: 403, body: { error: 'answersoff' } }; }
   if (Date.now() - lastSend < 1500) await new Promise(r => setTimeout(r, 1500));
   if (!files.every(uploads.complete)) return no('nofile');
   lastSend = Date.now();
@@ -710,21 +721,20 @@ const readRaw = (req, most, timeoutMs = 60000) => new Promise((ok, no) => {
   req.on('error', e => finish(no, e));
   req.on('aborted', () => finish(no, new Error('cut off')));
 });
-const TUNNEL_SECRET = crypto.randomBytes(32).toString('hex');
+let tunnelPort = 0;
 const PC_RELAY_SECRET = crypto.createHmac('sha256', ownKey).update('bionic-relay-pc-v1|' + fingerprint).digest('hex');
 let tunnel = null, relayState = 'off';
 function dispatchTunneled(reqMeta, phone, sink) {
   const fwdHeaders = {};
   for (const [k, v] of Object.entries(reqMeta.headers)) {
-    if (['host', 'connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'sec-websocket-key', 'x-bionic-tunnel', 'x-bionic-phone-id'].includes(k)) continue;
+    if (['host', 'connection', 'keep-alive', 'transfer-encoding', 'content-length', 'expect', 'te', 'trailer', 'upgrade', 'sec-websocket-key', 'x-bionic-tunnel', 'x-bionic-phone-id'].includes(k)) continue;
     fwdHeaders[k] = v;
   }
-  fwdHeaders.host = `127.0.0.1:${PORT}`;
-  fwdHeaders['x-bionic-tunnel'] = TUNNEL_SECRET;
+  fwdHeaders.host = `127.0.0.1:${tunnelPort}`;
   fwdHeaders['x-bionic-phone-id'] = phone.id;
   const r = https.request({
     hostname: '127.0.0.1',
-    port: PORT,
+    port: tunnelPort,
     path: reqMeta.path,
     method: reqMeta.method,
     headers: fwdHeaders,
@@ -752,12 +762,13 @@ function dispatchTunneled(reqMeta, phone, sink) {
       sink.end();
     }
   });
+  const sendBody = !['GET', 'HEAD'].includes((reqMeta.method || 'GET').toUpperCase());
   (async () => {
     for (;;) {
       const chunk = await reqMeta.readBodyChunk();
       if (sink.aborted) break;
       if (chunk === null) { r.end(); break; }
-      if (chunk.length) r.write(chunk);
+      if (sendBody && chunk.length) r.write(chunk);
     }
   })().catch(() => r.destroy());
 }
@@ -776,13 +787,14 @@ function startTunnel() {
 }
 /** Whether this request may answer Bionic's questions. Over the relay that needs its own switch as well. */
 const mayApprove = viaTunnel => machine.answers === true && (!viaTunnel || machine.remoteAnswers === true);
+// "Auto Review" and "Allow all" run commands without a per-command approval, so from away they need the same remote-approval switch.
+const autoApproves = shell => shell === 'Allow all' || shell === 'Auto Review';
 const pairNonces = new Map();
 const seenFrom = new Set(); // addresses paired phones connected from, shown once each: useful for the firewall rule
-const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, async (req, res) => {
+const tlsOpts = { key: ownKey, cert, minVersion: 'TLSv1.2' };
+const handleRequest = async (req, res, viaTunnel) => {
   try {
     const url = new URL(req.url, 'https://bridge');
-    const localIp = req.socket.remoteAddress === '127.0.0.1' || req.socket.remoteAddress === '::ffff:127.0.0.1';
-    const viaTunnel = localIp && same(req.headers['x-bionic-tunnel'], TUNNEL_SECRET);
     res.gzip = /\bgzip\b/.test(req.headers['accept-encoding'] ?? '');
     if (req.method === 'POST' && url.pathname === '/pair/start') {
       if (viaTunnel) return send(res, 403, { error: 'closed' });
@@ -941,7 +953,7 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
       const goodModel = model == null || Object.hasOwn(MODELS, model), goodLevel = level == null || (typeof level === 'string' && /^[A-Z][a-z ]{1,14}$/.test(level));
       if (url.pathname === '/api/chat-settings') {
         if (!isId(project) || !isId(id) || !goodModel || !goodLevel || (!model && !level && !shell) || shell && !SHELL.includes(shell)) return send(res, 400, { error: 'bad' });
-        if (shell === 'Allow all' && !mayApprove(viaTunnel)) return send(res, 403, { error: 'answersoff' }); // that would answer every question in advance
+        if (shell && autoApproves(shell) && !mayApprove(viaTunnel)) return send(res, 403, { error: 'answersoff' }); // an auto-approving mode answers every question in advance
         if (shell) try { const { shell: now, id: at } = await setShell(project, id, shell); console.log(`${new Date().toLocaleTimeString()}  Command approvals set to "${now}" from your phone`); return send(res, 200, { ok: true, shell: now, id: at }); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
         try { return send(res, 200, { ok: true, ...await setChat(project, id, { model: MODELS[model]?.label, quant: MODELS[model]?.quant, level }) }); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
       }
@@ -983,8 +995,8 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
         return send(res, 200, { ok: true });
       }
       if (!isId(project) || !isId(id) || typeof text !== 'string' || text.length > 24000 || !Array.isArray(photos) || photos.length > 4 || photos.some(p => typeof p !== 'string' || !/^\/9j\/[A-Za-z0-9+/]+=*$/.test(p)) || !Array.isArray(files) || files.length > 10 || !files.every(f => f && uploads.isUpload(f.id) && Number.isInteger(f.size) && typeof f.name === 'string' && f.name.length <= 300) || !(text.trim() || photos.length || files.length) || !goodModel || !goodLevel || inProject != null && !isId(inProject) || entry != null && !isId(entry)) return send(res, 400, { error: 'bad' });
-      if (shell === 'Allow all' && !mayApprove(viaTunnel)) return send(res, 403, { error: 'answersoff' }); // that would answer every question in advance
-      const message = { key: outbox.isKey(key) ? key : crypto.randomUUID(), project, id, text, photos, files: files.map(({ id, name, size, type }) => ({ id, name, size, type })), model, level, shell: SHELL.includes(shell) ? shell : undefined, inProject };
+      if (shell && autoApproves(shell) && !mayApprove(viaTunnel)) return send(res, 403, { error: 'answersoff' }); // an auto-approving mode answers every question in advance
+      const message = { key: outbox.isKey(key) ? key : crypto.randomUUID(), project, id, text, photos, files: files.map(({ id, name, size, type }) => ({ id, name, size, type })), model, level, shell: SHELL.includes(shell) ? shell : undefined, inProject, viaTunnel, by: who.id };
       if (url.pathname === '/api/edit') { // takes the chat back to that message first, then sends the new one
         if (id === 'new' || project === 'moved' || !entry) return send(res, 400, { error: 'bad' });
         const r = await outbox.once(message.key, async () => {
@@ -1115,7 +1127,12 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
     if (e.code === 'bionicdata') bionicData = true;
     if (!res.headersSent) send(res, e.code === 'bionicdata' ? 503 : 500, { error: e.code === 'bionicdata' ? 'bionicdata' : 'error' });
   }
-});
+};
+// Two listeners share one handler. The LAN/direct one is never trusted as the relay; the loopback one only the tunnel reaches, so the relay flag can't be forged by a smuggled request.
+const server = https.createServer(tlsOpts, (req, res) => handleRequest(req, res, false));
+const tunnelServer = https.createServer(tlsOpts, (req, res) => handleRequest(req, res, true));
+tunnelServer.on('error', e => console.error('tunnel listener', e.message));
+tunnelServer.keepAliveTimeout = 75000; tunnelServer.requestTimeout = 0; tunnelServer.headersTimeout = 60000;
 server.keepAliveTimeout = 75000; // a new secure connection takes several round trips on a slow network
 server.requestTimeout = 0; server.headersTimeout = 60000; // a large upload over a slow connection may take long
 uploads.sweep(outbox.filesInUse()); setInterval(() => uploads.sweep(outbox.filesInUse()), 3600000).unref();
@@ -1177,7 +1194,7 @@ server.listen(PORT, LAN ? '0.0.0.0' : '127.0.0.1', () => {
   console.log(`Bionic Phone bridge ${VERSION} is running${LAN ? '' : ' for this PC only (test mode)'}.`);
   if (LAN) { for (const a of cards()) console.log(`  Address: ${a.address}   (${a.card})`); listenForPhones(); }
   findModels(0).catch(() => {});
-  startTunnel();
+  tunnelServer.listen(0, '127.0.0.1', () => { tunnelPort = tunnelServer.address().port; startTunnel(); });
   if (TRAY) {
     let rest = '';
     process.stdin.setEncoding('utf8');
