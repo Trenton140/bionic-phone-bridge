@@ -66,8 +66,8 @@ public class TalkService extends Service {
                 .setAutoCancel(true).setColor(c.getColor(R.color.accent)).setContentIntent(PendingIntent.getActivity(c, ID + 10, set, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)).build());
     }
     static void channels(Context c) {
-        NotificationChannel w = new NotificationChannel("talk", "A conversation in progress", NotificationManager.IMPORTANCE_LOW);
-        w.setShowBadge(false);
+        NotificationChannel w = new NotificationChannel("conversation", "A conversation in progress", NotificationManager.IMPORTANCE_DEFAULT); // lower ones are tucked away under "Silent"
+        w.setShowBadge(false); w.setSound(null, null); w.enableVibration(false);
         c.getSystemService(NotificationManager.class).createNotificationChannel(w);
     }
 
@@ -84,14 +84,15 @@ public class TalkService extends Service {
     }
 
     private Notification build() {
-        PendingIntent mute = PendingIntent.getBroadcast(this, ID + 1, new Intent(ACTION_MUTE).setPackage(getPackageName()), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        PendingIntent end = PendingIntent.getBroadcast(this, ID + 2, new Intent(ACTION_END).setPackage(getPackageName()), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        Notification.Builder b = new Notification.Builder(this, "talk").setSmallIcon(R.drawable.note).setContentTitle("Talking with the model")
-                .setContentText(lastText).setStyle(new Notification.BigTextStyle().bigText(lastText))
+        PendingIntent mute = PendingIntent.getBroadcast(this, ID + 1, new Intent(this, TalkReceiver.class).setAction(ACTION_MUTE), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent end = PendingIntent.getBroadcast(this, ID + 2, new Intent(this, TalkReceiver.class).setAction(ACTION_END), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification.Builder b = new Notification.Builder(this, "conversation").setSmallIcon(R.drawable.note).setContentText(lastText).setCategory(Notification.CATEGORY_CALL)
                 .setOngoing(true).setOnlyAlertOnce(true).setColor(getColor(R.color.accent))
                 .setContentIntent(PendingIntent.getActivity(this, ID, new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
         if (canMute) b.addAction(new Notification.Action.Builder(null, muted ? "Unmute" : "Mute", mute).build()); // the button on screen is hidden while paused, so is this one
-        b.addAction(new Notification.Action.Builder(null, "End", end).build());
+        // Like a phone call: it stays on top, with its buttons in view.
+        if (Build.VERSION.SDK_INT >= 31) b.setStyle(Notification.CallStyle.forOngoingCall(new Person.Builder().setName("Talking with the model").setImportant(true).build(), end));
+        else b.setContentTitle("Talking with the model").addAction(new Notification.Action.Builder(null, "End", end).build());
         return b.build();
     }
 
