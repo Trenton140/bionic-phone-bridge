@@ -63,8 +63,16 @@ export class Mailbox {
       }
       phones++;
     }
-    if (pending > 0) { await this.state.storage.setAlarm(now + AUTH_TIMEOUT_MS); return; }
-    if (phones === 0 && this.state.getWebSockets('pc').length === 0) { try { await this.state.storage.deleteAll(); } catch { /* ignore */ } }
+    let pcPending = 0, pcs = 0;
+    for (const w of this.state.getWebSockets('pc')) {
+      const a = w.deserializeAttachment();
+      if (a && !a.registered) {
+        if (now - (a.at || 0) >= AUTH_TIMEOUT_MS) { try { w.close(4408, 'register timeout'); } catch { /* ignore */ } continue; }
+        pcPending++;
+      } else if (a?.registered) pcs++;
+    }
+    if (pending > 0 || pcPending > 0) { await this.state.storage.setAlarm(now + AUTH_TIMEOUT_MS); return; }
+    if (phones === 0 && pcs === 0) { try { await this.state.storage.deleteAll(); } catch { /* ignore */ } } // only a registered pc or an authed phone keeps the mailbox
   }
 
   getPcSocket() {
@@ -89,21 +97,30 @@ export class Mailbox {
     if (!m) return new Response('not found', { status: 404 });
     const role = m[1];
 
+    if (role === 'pc') { // an unregistered pc socket is swept like a pending phone; cap how many may wait
+      let pcPending = 0, oldest = null, oldestAt = Infinity;
+      for (const w of this.state.getWebSockets('pc')) { const a = w.deserializeAttachment(); if (a && !a.registered) { pcPending++; if ((a.at || 0) < oldestAt) { oldest = w; oldestAt = a.at || 0; } } }
+      if (pcPending >= 4) { try { oldest?.close(4429, 'replaced by a newer connection'); } catch { /* ignore */ } }
+    }
     if (role === 'phone') {
       if (!this.getPcSocket()) return new Response('pc offline', { status: 503 });
       let authed = 0, pending = 0;
       for (const w of this.state.getWebSockets('phone')) { const a = w.deserializeAttachment(); if (a?.authed) authed++; else pending++; }
       // Only authenticated phones count toward the limit, so idle unauthenticated sockets can't lock the real phone out.
       if (authed >= MAX_PHONES) return new Response('too many connections', { status: 429 });
-      if (pending >= MAX_PENDING) return new Response('too many pending connections', { status: 429 });
+      if (pending >= MAX_PENDING) { // a real phone authenticates within a second, so drop the oldest waiting socket rather than lock the newcomer out
+        let oldest = null, oldestAt = Infinity;
+        for (const w of this.state.getWebSockets('phone')) { const a = w.deserializeAttachment(); if (a && !a.authed && (a.at || 0) < oldestAt) { oldest = w; oldestAt = a.at || 0; } }
+        try { oldest?.close(4429, 'replaced by a newer connection'); } catch { /* ignore */ }
+      }
     }
 
     const [client, server] = Object.values(new WebSocketPair());
     this.state.acceptWebSocket(server, [role]);
     server.serializeAttachment(role === 'pc'
-      ? { role: 'pc', registered: false }
+      ? { role: 'pc', registered: false, at: Date.now() }
       : { role: 'phone', authed: false, connId: 0, authHash: '', at: Date.now() });
-    if (role === 'phone') await this.armSweep(AUTH_TIMEOUT_MS);
+    await this.armSweep(AUTH_TIMEOUT_MS); // both a pending phone and an unregistered pc get the register/auth timeout
 
     return new Response(null, { status: 101, webSocket: client });
   }

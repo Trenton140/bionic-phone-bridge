@@ -5,6 +5,10 @@ compatibility_date = "2026-04-01"
 [observability]
 enabled = true
 
+[observability.logs]
+enabled = true
+invocation_logs = false   # don't log request URLs (mailbox ids) or headers (client IPs)
+
 [observability.traces]
 enabled = false   # don't keep per-request traces (mailbox ids, IPs)
 

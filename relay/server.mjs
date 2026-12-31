@@ -124,6 +124,7 @@ function makeWsConn(socket, headBuf, maxFrame, onMessage, onClose) {
     drain();
   });
   socket.on('error', () => close(1011));
+  socket.on('end', () => close(1000)); // a phone that hangs up without a WebSocket goodbye half-closes; free the slot instead of leaving it taken
   socket.on('close', () => {
     if (!closed) { closed = true; onClose?.(); }
   });
