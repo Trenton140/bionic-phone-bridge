@@ -819,14 +819,14 @@ function startTunnel() {
     });
   }
 }
-// The install arms the watchdog (bridge/watchdog.mjs) and sets BIONIC_PHONE_UPGRADE_BACKUP to the backup folder.
+// The install arms the watchdog (bridge/watchdog.mjs) just before the upgrade, leaving a pointer in our data folder.
 // A phone reaching us through the new relay is the proof the new version works, so tell the watchdog to stand down.
+// confirm() finds the backup through that pointer, so it needs only our data folder, not an environment variable (S8).
 let watchdogDone = false;
 function confirmWatchdog() {
   if (watchdogDone) return;
-  const dir = process.env.BIONIC_PHONE_UPGRADE_BACKUP;
-  if (!dir) { watchdogDone = true; return; }
-  watchdogDone = watchdog.confirm(dir);
+  watchdogDone = true;            // confirmed at most once per run; afterwards there is nothing to do
+  watchdog.confirm(dataDir);      // marks a pending upgrade as proven; a no-op when no change-over is pending
 }
 // Which paired phones are still to be seen on the new relay. The old relay must keep serving until EACH paired phone
 // has turned up on the new one, or a phone that is away would be cut off. A phone that never comes back keeps the old

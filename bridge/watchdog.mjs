@@ -1,29 +1,38 @@
-// B1 change-over watchdog: an unattended upgrade is only kept if the new version proves itself. Before the swap we
-// back up the whole data folder (key.pem and cert.pem included, so the relay secret and mailbox survive a rollback)
-// and the old program folder, and write a pending marker with a deadline. The new bridge calls confirm() once a phone
-// has reached it through the new relay. A separate supervisor (set up by the install, so it survives the bridge
-// restarting or failing to start) runs check() at the deadline: if still unconfirmed, it restores the backup.
+// B1 change-over watchdog: an unattended upgrade is kept only if the new version proves itself. Before the swap the
+// installer backs up the OLD program folder and records the OLD relay address, then arms a deadline. The new bridge
+// calls confirm() once a phone has reached it through the new relay. A supervisor (a one-shot scheduled task the install
+// sets up, so it survives the bridge restarting or failing to start) runs check() at the deadline: if still unconfirmed,
+// it rolls back.
 //
-// This module does the file-level backup/confirm/restore, which is the same on every OS and is what the rehearsal
-// exercises. Starting the supervisor on a schedule, and restarting the service after a restore, are the OS-specific
-// steps the install plan sets up (on Windows, a one-shot Task Scheduler task at the deadline).
+// A rollback restores only the program and the relay address, never the chats, outbox, sent list or paired phones
+// (S9): the old version reads the data the new one left, so a message isn't sent twice and a removed phone isn't paired
+// again. key.pem and cert.pem never change, so the relay secret and mailbox survive a rollback untouched; they are not
+// copied into the backup, so the backup holds no private key, phone list or chats (S5/S6).
+//
+// This module does the OS-independent file work and decides when to roll back. Stopping the running tray and bridge,
+// and the final program-folder swap across a locked node.exe, are Windows steps the supervisor passes in as callbacks
+// (stop, swapProgram, restart); without them it falls back to a plain copy, which is what the rehearsal exercises on a
+// system where nothing is locked.
 import fs from 'node:fs';
 import path from 'node:path';
+import url from 'node:url';
 
 const PENDING = 'pending.json';
+const POINTER = '.upgrade.json'; // written inside dataDir so the bridge finds its backup without an environment variable (S8)
 
 function copyTree(from, to) {
   fs.mkdirSync(to, { recursive: true });
   for (const name of fs.readdirSync(from)) {
     const s = path.join(from, name), d = path.join(to, name);
-    const st = fs.statSync(s);
+    const st = fs.lstatSync(s);
     if (st.isDirectory()) copyTree(s, d);
-    else { fs.copyFileSync(s, d); fs.chmodSync(d, st.mode & 0o777); } // keep key.pem's 0600
+    else if (st.isSymbolicLink()) { /* skip links: a backup is plain files */ }
+    else { fs.copyFileSync(s, d); try { fs.chmodSync(d, st.mode & 0o777); } catch { /* Windows */ } }
   }
 }
 
-// Make `to` an exact copy of `from`: copy everything over, then remove anything in `to` that `from` no longer has.
-// Used for a rollback, so files the new version added don't linger and confuse the restored old version.
+// Make `to` an exact copy of `from`, removing anything in `to` that `from` no longer has. Used only for the program
+// folder on a rollback, so files the new version added don't linger beside the restored old binary.
 function mirrorTree(from, to) {
   copyTree(from, to);
   const keep = new Set(fs.readdirSync(from));
@@ -33,60 +42,118 @@ function mirrorTree(from, to) {
   }
 }
 
-/** Back up the data (and, if given, the program) folder and arm the deadline. Call this just before the upgrade. */
-export function armUpgrade({ dataDir, programDir = '', backupDir, deadlineMs = 10 * 60 * 1000, prevVersion = '', now = Date.now() }) {
+const within = (parent, child) => { // is child inside parent (or the same)? used to refuse a backup inside data/program
+  const rel = path.relative(path.resolve(parent), path.resolve(child));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+
+const readJson = f => JSON.parse(fs.readFileSync(f, 'utf8'));
+
+/**
+ * Back up the OLD program folder and record the OLD relay address, then arm the deadline. Call just before the upgrade,
+ * while machine.json still holds the old relay.
+ * S7: refuses a backup folder inside the data or program folder, or one that already holds a marker, so it can't nest
+ *     endlessly or clobber a good backup when the installer is run twice.
+ * S5/S6: the data folder must hold key.pem (so a stray path can't be restored over), and the backup is made 0700.
+ */
+export function armUpgrade({ dataDir, programDir, backupDir, deadlineMs = 10 * 60 * 1000, prevVersion = '', now = Date.now() }) {
+  if (!dataDir || !programDir || !backupDir) throw new Error('armUpgrade needs dataDir, programDir and backupDir');
+  if (!fs.existsSync(path.join(dataDir, 'key.pem'))) throw new Error('refusing to arm: dataDir has no key.pem');
+  if (within(dataDir, backupDir) || within(programDir, backupDir)) throw new Error('refusing a backup folder inside the data or program folder');
+  if (fs.existsSync(path.join(backupDir, PENDING)) || fs.existsSync(path.join(backupDir, 'program'))) {
+    throw new Error('refusing to overwrite an existing backup; confirm or clear it first');
+  }
   fs.mkdirSync(backupDir, { recursive: true });
-  copyTree(dataDir, path.join(backupDir, 'data'));
-  if (programDir) copyTree(programDir, path.join(backupDir, 'program'));
-  const marker = { at: now, deadline: now + deadlineMs, confirmed: false, prevVersion, dataDir, programDir };
+  try { fs.chmodSync(backupDir, 0o700); } catch { /* Windows: the install places the backup inside the user profile */ }
+  mirrorTree(programDir, path.join(backupDir, 'program'));
+  let relay = '';
+  try { relay = String(readJson(path.join(dataDir, 'machine.json')).relay || ''); } catch { /* no machine.json yet: relay was off */ }
+  const marker = { at: now, deadline: now + deadlineMs, confirmed: false, prevVersion, dataDir, programDir, relay };
   fs.writeFileSync(path.join(backupDir, PENDING), JSON.stringify(marker, null, 2));
+  fs.writeFileSync(path.join(dataDir, POINTER), JSON.stringify({ backupDir }, null, 2)); // so confirm(dataDir) can find it
   return marker;
 }
 
-/** The new version proved itself (a phone reached it through the new relay). Persist it so the supervisor stands down. */
-export function confirm(backupDir) {
+/**
+ * The new version proved itself (a phone reached it through the new relay). The bridge calls this with its OWN data
+ * folder; the backup is found through the pointer written at arm time, so no environment variable is needed (S8).
+ */
+export function confirm(dataDir) {
   try {
+    const { backupDir } = readJson(path.join(dataDir, POINTER));
     const f = path.join(backupDir, PENDING);
-    const m = JSON.parse(fs.readFileSync(f, 'utf8'));
-    if (m.confirmed) return true;
-    m.confirmed = true; m.confirmedAt = Date.now();
-    fs.writeFileSync(f, JSON.stringify(m, null, 2));
+    const m = readJson(f);
+    if (!m.confirmed) { m.confirmed = true; m.confirmedAt = Date.now(); fs.writeFileSync(f, JSON.stringify(m, null, 2)); }
     return true;
-  } catch { return false; } // nothing pending (no change-over in progress) is fine
+  } catch { return false; } // no change-over in progress is fine
 }
 
-/** True while an upgrade is still waiting to be confirmed. */
-export function pending(backupDir) {
-  try { return !JSON.parse(fs.readFileSync(path.join(backupDir, PENDING), 'utf8')).confirmed; } catch { return false; }
+/** True while an upgrade armed for this data folder is still waiting to be confirmed. */
+export function pending(dataDir) {
+  try {
+    const { backupDir } = readJson(path.join(dataDir, POINTER));
+    return !readJson(path.join(backupDir, PENDING)).confirmed;
+  } catch { return false; }
+}
+
+// Restore the old relay address into the current machine.json, changing ONLY that field so the new version's chats,
+// outbox, sent list and paired phones are left exactly as they are (S9). Refuses a data folder with no key.pem (S5).
+function restoreRelay(dataDir, relay) {
+  if (!fs.existsSync(path.join(dataDir, 'key.pem'))) throw new Error('refusing to restore into a data folder with no key.pem');
+  const f = path.join(dataDir, 'machine.json');
+  let m = {};
+  try { m = readJson(f); } catch { /* start from empty if unreadable */ }
+  m.relay = relay;
+  fs.writeFileSync(f, JSON.stringify(m, null, 2));
 }
 
 /**
- * Run by the supervisor at (or after) the deadline. If the upgrade is still unconfirmed, restore the backed-up data
- * (and program, if it was backed up) and return { restored: true }. Otherwise clear the marker and return
- * { restored: false }. `restart` is an optional callback for the OS step of relaunching the restored bridge.
+ * Run by the supervisor at or after the deadline: `node watchdog.mjs check <backupDir>`.
+ * - confirmed  -> stand down, delete the backup (no private key or chats are left lying around, S6), exit 0.
+ * - unconfirmed, past the deadline -> roll back: stop the services, restore the old relay line and the old program,
+ *   restart. The marker and backup are kept until the rollback fully succeeds, so a run interrupted by a locked file
+ *   (S4) can be finished by the next run; a half-finished rollback returns restored:false with reason 'incomplete'.
+ * stop(), swapProgram(fromDir, toDir) and restart() are OS steps the supervisor supplies; without swapProgram the
+ * program is mirrored in place (fine where nothing is locked, e.g. the rehearsal).
  */
-export function check({ backupDir, now = Date.now(), restart = null } = {}) {
+export function check({ backupDir, now = Date.now(), stop = null, swapProgram = null, restart = null } = {}) {
   const f = path.join(backupDir, PENDING);
   let m;
-  try { m = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return { restored: false, reason: 'nothing pending' }; }
-  if (m.confirmed) { fs.rmSync(f, { force: true }); return { restored: false, reason: 'confirmed' }; }
-  if (now < m.deadline) return { restored: false, reason: 'still within the deadline' };
-  // Unconfirmed past the deadline: roll back. A rollback would otherwise clobber any chats, settings or pairings the
-  // new version wrote after the backup, so set the current data aside first (recoverable), never silently destroyed.
-  // Then mirror the backup so the data (key.pem/cert.pem included) and program match the old version exactly.
-  const supersededTo = path.join(backupDir, 'superseded-' + now);
-  copyTree(m.dataDir, path.join(supersededTo, 'data'));
-  mirrorTree(path.join(backupDir, 'data'), m.dataDir);
-  if (m.programDir && fs.existsSync(path.join(backupDir, 'program'))) mirrorTree(path.join(backupDir, 'program'), m.programDir);
-  fs.rmSync(f, { force: true });
-  if (restart) try { restart(m); } catch { /* the supervisor logs its own failure */ }
-  // supersededTo holds whatever the new version wrote after the backup; the supervisor reports it so nothing is lost silently.
-  return { restored: true, reason: 'unconfirmed past the deadline', prevVersion: m.prevVersion, supersededTo };
+  try { m = readJson(f); } catch { return { restored: false, reason: 'nothing pending' }; }
+  if (m.confirmed) { fs.rmSync(backupDir, { recursive: true, force: true }); try { fs.rmSync(path.join(m.dataDir, POINTER), { force: true }); } catch { /* ignore */ } return { restored: false, reason: 'confirmed' }; }
+  if (now < m.deadline) return { restored: false, reason: 'within the deadline' };
+
+  // Unconfirmed past the deadline: roll back.
+  if (stop) try { stop(m); } catch { return { restored: false, reason: 'incomplete', step: 'stop' }; } // services must be gone before files move
+  try { restoreRelay(m.dataDir, m.relay); } catch (e) { return { restored: false, reason: 'incomplete', step: 'relay', error: String(e.message || e) }; }
+  const backupProgram = path.join(backupDir, 'program');
+  if (fs.existsSync(backupProgram) && m.programDir) {
+    try {
+      if (swapProgram) swapProgram(backupProgram, m.programDir); // OS handles a locked node.exe by rename/retry
+      else mirrorTree(backupProgram, m.programDir);
+    } catch (e) { return { restored: false, reason: 'incomplete', step: 'program', error: String(e.message || e) }; }
+  }
+  // Only now that every step has succeeded do we clear the marker and backup, so an interrupted run can be retried.
+  fs.rmSync(backupDir, { recursive: true, force: true });
+  try { fs.rmSync(path.join(m.dataDir, POINTER), { force: true }); } catch { /* ignore */ }
+  if (restart) try { restart(m); } catch { /* the supervisor logs its own restart failure */ }
+  return { restored: true, reason: 'unconfirmed past the deadline', prevVersion: m.prevVersion };
 }
 
-// Supervisor entry point: `node watchdog.mjs check <backupDir>` — what the scheduled task runs at the deadline.
-if (process.argv[1] && import.meta.url === `file://${process.argv[1]}` && process.argv[2] === 'check') {
-  const r = check({ backupDir: process.argv[3] });
+// Supervisor entry point. Distinct exit codes let the scheduled task tell the cases apart, and it never exits 0 in
+// silence when it did nothing (S2): 10 rolled back, 0 stood down (confirmed or too early), 3 no marker, 11 incomplete.
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return fs.realpathSync(process.argv[1]) === url.fileURLToPath(import.meta.url); } // works with spaces and on Windows, unlike a file:// string compare
+  catch { return false; }
+}
+if (isMain() && process.argv[2] === 'check') {
+  const backupDir = process.argv[3];
+  if (!backupDir) { console.error('usage: node watchdog.mjs check <backupDir>'); process.exit(2); }
+  const r = check({ backupDir });
   console.log(JSON.stringify(r));
-  process.exit(r.restored ? 10 : 0); // exit 10 lets the scheduled task's next step relaunch the restored service
+  if (r.restored) process.exit(10);
+  if (r.reason === 'nothing pending') { console.error('watchdog: no upgrade marker at ' + backupDir); process.exit(3); }
+  if (r.reason === 'incomplete') process.exit(11);
+  process.exit(0);
 }
