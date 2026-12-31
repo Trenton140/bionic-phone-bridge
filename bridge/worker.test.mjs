@@ -3,7 +3,9 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { test } from 'node:test';
-import { mailboxOf, relayAuthHash, relayKeyOf } from './e2ee.mjs';
+import { mailboxV2Of, relayAuthHash, relayKeyOf } from './e2ee.mjs';
+
+const newSecret = () => crypto.randomBytes(32).toString('hex');
 
 class Sock {
   constructor() { this.closed = 0; this.att = null; this.sent = []; }
@@ -32,10 +34,11 @@ function box() {
 test('only authenticated phones count toward the connection limit', async () => {
   const { Mailbox } = await load();
   const b = box(), mb = new Mailbox(b.state);
+  const secret = newSecret(), mbox = mailboxV2Of(secret);
   const pcId = crypto.randomBytes(32).toString('hex'), hash = crypto.randomBytes(32).toString('hex');
-  const accept = async role => { const r = await mb.fetch({ url: `https://r/v1/${role}/${mailboxOf(pcId)}`, headers: { get: () => 'websocket' } }); return r.status; };
+  const accept = async role => { const r = await mb.fetch({ url: `https://r/v1/${role}/${mbox}`, headers: { get: () => 'websocket' } }); return r.status; };
   await accept('pc');
-  await mb.webSocketMessage(b.socks.at(-1), JSON.stringify({ t: 'register', secret: crypto.randomBytes(32).toString('hex'), allow: [relayAuthHash(hash, pcId)] }));
+  await mb.webSocketMessage(b.socks.at(-1), JSON.stringify({ t: 'register', secret, allow: [relayAuthHash(hash, pcId)] }));
   // Many unauthenticated phone sockets must not use up the 8 authenticated slots.
   for (let i = 0; i < 8; i++) assert.equal(await accept('phone'), 101);
   assert.equal(await accept('phone'), 101, 'the real phone can still connect past idle sockets');
@@ -44,10 +47,10 @@ test('only authenticated phones count toward the connection limit', async () => 
 test('waiting sockets are capped by dropping the oldest, and timed out', async () => {
   const { Mailbox } = await load();
   const b = box(), mb = new Mailbox(b.state);
-  const pcId = crypto.randomBytes(32).toString('hex');
-  const accept = async role => { const r = await mb.fetch({ url: `https://r/v1/${role}/${mailboxOf(pcId)}`, headers: { get: () => 'websocket' } }); return r.status; };
+  const secret = newSecret(), mbox = mailboxV2Of(secret);
+  const accept = async role => { const r = await mb.fetch({ url: `https://r/v1/${role}/${mbox}`, headers: { get: () => 'websocket' } }); return r.status; };
   await accept('pc');
-  await mb.webSocketMessage(b.socks.at(-1), JSON.stringify({ t: 'register', secret: crypto.randomBytes(32).toString('hex'), allow: [] }));
+  await mb.webSocketMessage(b.socks.at(-1), JSON.stringify({ t: 'register', secret, allow: [] }));
   let maxLivePending = 0;
   for (let i = 0; i < 40; i++) {
     assert.equal(await accept('phone'), 101, 'a newcomer always gets in'); // B2: drop the oldest waiting socket, never refuse the newcomer
@@ -63,30 +66,54 @@ test('waiting sockets are capped by dropping the oldest, and timed out', async (
 test('B3: an unregistered pc socket is timed out and does not keep the mailbox', async () => {
   const { Mailbox } = await load();
   const b = box(), mb = new Mailbox(b.state);
-  const pcId = crypto.randomBytes(32).toString('hex');
-  await mb.fetch({ url: `https://r/v1/pc/${mailboxOf(pcId)}`, headers: { get: () => 'websocket' } }); // connects but never registers
+  const mbox = mailboxV2Of(newSecret());
+  await mb.fetch({ url: `https://r/v1/pc/${mbox}`, headers: { get: () => 'websocket' } }); // connects but never registers
   const pc = b.socks.at(-1); const a = pc.att; a.at = Date.now() - 60000; pc.att = a;
   await mb.alarm();
   assert.ok(pc.closed, 'the unregistered pc socket is closed after the register timeout');
 });
 
-test('an idle mailbox has its stored secret swept', async () => {
+test('B1: only the holder of the secret can register; knowing the address is not enough to take the mailbox', async () => {
   const { Mailbox } = await load();
   const b = box(), mb = new Mailbox(b.state);
-  const pcId = crypto.randomBytes(32).toString('hex');
-  const r = await mb.fetch({ url: `https://r/v1/pc/${mailboxOf(pcId)}`, headers: { get: () => 'websocket' } });
-  await mb.webSocketMessage(b.socks.at(-1), JSON.stringify({ t: 'register', secret: crypto.randomBytes(32).toString('hex'), allow: [] }));
-  assert.ok(await b.state.storage.get('secret'));
-  for (const s of b.socks) s.close(1000);
-  await mb.alarm();
-  assert.equal(await b.state.storage.get('secret'), undefined);
+  const secret = newSecret(), mbox = mailboxV2Of(secret);
+  // A stranger who knows the mailbox address — e.g. the PC went offline and the idle socket was swept — but not the secret.
+  await mb.fetch({ url: `https://r/v1/pc/${mbox}`, headers: { get: () => 'websocket' } });
+  await mb.webSocketMessage(b.socks.at(-1), JSON.stringify({ t: 'register', secret: newSecret(), allow: [] }));
+  assert.equal(b.socks.at(-1).closed, 4403, 'a wrong secret is refused: the mailbox cannot be taken over');
+  // The real PC, holding the secret, registers fine — the takeover window is closed without blocking the owner.
+  await mb.fetch({ url: `https://r/v1/pc/${mbox}`, headers: { get: () => 'websocket' } });
+  await mb.webSocketMessage(b.socks.at(-1), JSON.stringify({ t: 'register', secret, allow: [] }));
+  assert.equal(b.socks.at(-1).closed, 0, 'the holder of the secret registers');
+  assert.ok(b.socks.at(-1).sent.some(s => String(s).includes('ready')), 'the real PC gets ready');
+  // The secret is never written to storage, so there is nothing for a sweep to leave behind.
+  assert.equal(await b.state.storage.get('secret'), undefined, 'ownership is proven, not stored');
+});
+
+test('finding 2: one phone is capped to PER_PHONE connections so it cannot use up the others\' slots', async () => {
+  const { Mailbox } = await load();
+  const b = box(), mb = new Mailbox(b.state);
+  const secret = newSecret(), mbox = mailboxV2Of(secret);
+  const pcId = crypto.randomBytes(32).toString('hex'), hash = crypto.randomBytes(32).toString('hex');
+  const key = relayKeyOf(hash, pcId), authHash = relayAuthHash(hash, pcId);
+  await mb.fetch({ url: `https://r/v1/pc/${mbox}`, headers: { get: () => 'websocket' } });
+  await mb.webSocketMessage(b.socks.at(-1), JSON.stringify({ t: 'register', secret, allow: [authHash] }));
+  const phoneSocks = [];
+  for (let i = 0; i < 6; i++) { // the same phone opens six connections
+    await mb.fetch({ url: `https://r/v1/phone/${mbox}`, headers: { get: () => 'websocket' } });
+    const s = b.socks.at(-1); phoneSocks.push(s);
+    await mb.webSocketMessage(s, JSON.stringify({ t: 'auth', key }));
+  }
+  const authedLive = b.socks.filter(s => s.tag === 'phone' && s.att?.authed && !s.closed).length;
+  assert.ok(authedLive <= 3, `one phone holds at most PER_PHONE connections, not ${authedLive}`);
+  assert.ok(phoneSocks.slice(0, 3).some(s => s.closed === 4429), 'the phone\'s oldest connections are evicted as newer ones arrive');
 });
 
 test('A2: a null first message closes the socket cleanly instead of throwing', async () => {
   const { Mailbox } = await load();
   const b = box(), mb = new Mailbox(b.state);
-  const pcId = crypto.randomBytes(32).toString('hex');
-  await mb.fetch({ url: `https://r/v1/pc/${mailboxOf(pcId)}`, headers: { get: () => 'websocket' } });
+  const mbox = mailboxV2Of(newSecret());
+  await mb.fetch({ url: `https://r/v1/pc/${mbox}`, headers: { get: () => 'websocket' } });
   const pc = b.socks.at(-1);
   await assert.doesNotReject(() => mb.webSocketMessage(pc, 'null')); // valid JSON null must not throw on msg.t
   assert.equal(pc.closed, 4400);

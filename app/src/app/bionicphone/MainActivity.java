@@ -917,6 +917,7 @@ public class MainActivity extends Activity {
             try {
                 if (isRelay) {
                     String lan = Pc.cellularOnly ? null : Pc.reachLanQuick(prefs, using);
+                    if (lan == null) Pc.tryRelay(prefs, using); // the computer may be moving to another relay: this is how a phone that is away hears of it
                     now = lan != null ? lan : "relay";
                 } else {
                     now = Pc.reach(prefs, using);

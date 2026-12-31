@@ -9,6 +9,7 @@ import {
   encodeMux,
   finishPhoneHandshake,
   mailboxOf,
+  mailboxV2Of,
   relayAuthHash,
   relayKeyOf,
 } from './e2ee.mjs';
@@ -20,6 +21,7 @@ const sha256 = s => crypto.createHash('sha256').update(s).digest('hex');
 
 const PC_ID = sha256('test-pc-certificate');
 const PC_SECRET = crypto.randomBytes(32).toString('hex');
+const MAILBOX = mailboxV2Of(PC_SECRET); // B1: the relay address the PC registers at and the phone learns from /api/ping
 const PHONE_TOKEN = crypto.randomBytes(32).toString('hex');
 const PHONE_HASH = sha256(PHONE_TOKEN);
 const OTHER_TOKEN = crypto.randomBytes(32).toString('hex');
@@ -74,15 +76,16 @@ test('E2EE handshake, AES-256-GCM roundtrip, tamper and replay protection', () =
   assert.equal(dec.payload.toString('utf8'), '{"method":"GET"}');
 
   // Relay capability derivation is deterministic and distinct per phone
-  assert.match(mailboxOf(PC_ID), /^[a-f0-9]{64}$/);
+  assert.match(MAILBOX, /^[a-f0-9]{64}$/);
+  assert.notEqual(MAILBOX, mailboxOf(PC_ID), 'B1: the mailbox is derived from the secret, not the public fingerprint');
   assert.notEqual(relayKeyOf(PHONE_HASH, PC_ID), relayKeyOf(OTHER_HASH, PC_ID));
   assert.notEqual(relayAuthHash(PHONE_HASH, PC_ID), relayKeyOf(PHONE_HASH, PC_ID));
 });
 
 // Helper: simulated phone E2EE client over WebSocket to the blind relay
-function connectPhoneClient(relayUrl, pcId, tokenHash, token) {
+function connectPhoneClient(relayUrl, pcId, tokenHash, token, mailbox = MAILBOX) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`${relayUrl}/v1/phone/${mailboxOf(pcId)}`);
+    const ws = new WebSocket(`${relayUrl}/v1/phone/${mailbox}`);
     ws.binaryType = 'arraybuffer';
     const { hello, state } = createPhoneHello(pcId, tokenHash);
     let session = null;

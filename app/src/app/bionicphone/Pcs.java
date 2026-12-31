@@ -16,12 +16,15 @@ final class Pcs {
         String id, name, token;                        // id: the certificate's fingerprint
         int port = PORT;                               // the bridge port chosen at pairing (BIONIC_PHONE_PORT on the PC)
         String relay = "";                             // optional blind E2EE relay URL
+        String mailbox = "";                           // the mailbox there, learned from the PC. "" is the old one, made from its fingerprint
+        String relayNext = "", mailboxNext = "";       // the relay the PC is moving to. It counts only once a whole answer of the PC came that way
+        String relayPrev = "";                         // the relay that was left, with the old mailbox: a PC that goes back to an older version answers there
         List<String> hosts = new ArrayList<>();        // newest first
         volatile String works;                         // the address that answered last, or "relay"
         JSONArray wake = new JSONArray();              // [{ mac, to }]: how to wake it
         JSONObject json() throws JSONException { return base().put("token", seal(token)); } // seal() throws if the key store can't protect the token
         JSONObject jsonWithoutToken() throws JSONException { return base().put("token", ""); } // used only when the token can't be protected: keep the entry, store no token, re-pair needed
-        private JSONObject base() throws JSONException { return new JSONObject().put("id", id).put("name", name).put("port", port).put("relay", relay == null ? "" : relay).put("hosts", new JSONArray(hosts)).put("wake", wake); }
+        private JSONObject base() throws JSONException { return new JSONObject().put("id", id).put("name", name).put("port", port).put("relay", relay == null ? "" : relay).put("mailbox", mailbox).put("relayNext", relayNext).put("mailboxNext", mailboxNext).put("relayPrev", relayPrev).put("hosts", new JSONArray(hosts)).put("wake", wake); }
     }
     private static final String ENC_PREFIX = "enc:";
     private static SecretKey tokenKey() throws Exception {
@@ -64,6 +67,7 @@ final class Pcs {
     private static String current;
 
     static synchronized List<One> all(SharedPreferences prefs) {
+        kept = prefs;
         if (list != null) return new ArrayList<>(list);
         list = new ArrayList<>();
         boolean needSave = false;
@@ -79,6 +83,8 @@ final class Pcs {
                     int savedPort = o.optInt("port", PORT); if (savedPort >= 1 && savedPort <= 65535) p.port = savedPort; // paired with an older version: default port
                     String savedRelay = Relay.normalize(o.optString("relay", ""));
                     p.relay = savedRelay == null ? "" : savedRelay;
+                    p.mailbox = box(o, "mailbox"); p.mailboxNext = box(o, "mailboxNext");
+                    p.relayNext = way(o, "relayNext"); p.relayPrev = way(o, "relayPrev");
                     JSONArray h = o.getJSONArray("hosts");
                     for (int k = 0; k < h.length(); k++) p.hosts.add(h.getString(k));
                     if (o.optJSONArray("wake") != null) p.wake = o.getJSONArray("wake");
@@ -112,6 +118,31 @@ final class Pcs {
         if (id.equals(current)) current = list.isEmpty() ? "" : list.get(0).id;
         save(prefs);
     }
+    private static String way(JSONObject o, String name) { String s = Relay.normalize(o.optString(name, "")); return s == null ? "" : s; }
+    private static String box(JSONObject o, String name) { String s = o.optString(name, ""); return s.matches("[0-9a-f]{64}") ? s : ""; }
+    /** What the computer says about its relay, in its own answer inside the encrypted connection: a new one sends `mailbox` and, while it moves, `relayNext`. One without `mailbox` is 4.8, or went back to it.
+     * url and mailbox: the way this answer came, or null at home. A way that a whole answer came by works, so it counts from now on. Any other one only becomes the next to try. */
+    private static boolean relays(One p, JSONObject says, String url, String mailbox) {
+        String was = p.relay + "|" + p.mailbox + "|" + p.relayNext + "|" + p.mailboxNext + "|" + p.relayPrev, box = box(says, "mailbox"), next = way(says, "relayNext"), to = says.has("mailbox") && !next.isEmpty() ? next : way(says, "relay");
+        if (url == null) {
+            if (says.has("relay") && to.isEmpty()) { p.relay = p.mailbox = p.relayNext = p.mailboxNext = p.relayPrev = ""; } // turned off on the computer
+            else if (to.isEmpty()) return false;
+            else if (p.relay == null || p.relay.isEmpty()) { p.relay = to; p.mailbox = box; }
+        } else if (!url.equals(p.relay) || !mailbox.equals(p.mailbox)) {
+            if (url.equals(p.relayPrev) && mailbox.isEmpty()) p.relayPrev = "";
+            else if (p.mailbox.isEmpty() && !url.equals(p.relay)) p.relayPrev = p.relay;
+            p.relay = url; p.mailbox = mailbox;
+        }
+        boolean there = to.isEmpty() || to.equals(p.relay) && box.equals(p.mailbox);
+        p.relayNext = there ? "" : to; p.mailboxNext = there ? "" : box;
+        return !was.equals(p.relay + "|" + p.mailbox + "|" + p.relayNext + "|" + p.mailboxNext + "|" + p.relayPrev);
+    }
+    private static SharedPreferences kept;
+    /** An answer that came through a relay. So a phone that is away hears of a new relay too, and goes over to it once that works. */
+    static synchronized void heard(SharedPreferences prefs, One p, JSONObject says, String url, String mailbox) {
+        String name = says.optString("name", p.name); boolean renamed = !name.isEmpty() && !name.equals(p.name); if (renamed) p.name = name;
+        if ((relays(p, says, url, mailbox) || renamed) && list != null && list.contains(p) && (prefs != null || kept != null)) save(prefs != null ? prefs : kept);
+    }
     /** Remembers where a computer was found, and the other addresses it says it has. Returns true if its name changed. */
     static synchronized boolean found(SharedPreferences prefs, One p, String host, JSONObject says) {
         LinkedHashSet<String> h = new LinkedHashSet<>();
@@ -126,18 +157,15 @@ final class Pcs {
         if (renamed) p.name = name;
         List<String> now = new ArrayList<>(h);
         JSONArray w = says.optJSONArray("wake"); boolean wakes = w != null && w.length() > 0 && !w.toString().equals(p.wake.toString()); if (wakes) p.wake = w;
-        boolean relayed = false;
-        if (says.has("relay")) {
-            String nr = Relay.normalize(says.optString("relay", ""));
-            if (nr != null && !nr.equals(p.relay)) { p.relay = nr; relayed = true; }
-        }
+        boolean relayed = relays(p, says, null, null);
         if (renamed || wakes || relayed || !now.equals(p.hosts)) { p.hosts = now; if (list != null && list.contains(p)) save(prefs); }
         p.works = host;
+        Relay.look(p); // at home it can try the new relay as well
         return renamed;
     }
     static synchronized void address(SharedPreferences prefs, One p, String host) { List<String> h = new ArrayList<>(p.hosts); h.remove(host); h.add(0, host); p.hosts = h; p.works = null; save(prefs); }
     static synchronized void setPortAndAddress(SharedPreferences prefs, One p, int port, String host) { p.port = port; address(prefs, p, host); }
-    static synchronized void setRelay(SharedPreferences prefs, One p, String relay) { String nr = Relay.normalize(relay); p.relay = nr == null ? "" : nr; p.works = null; save(prefs); }
+    static synchronized void setRelay(SharedPreferences prefs, One p, String relay) { String nr = Relay.normalize(relay); p.relay = nr == null ? "" : nr; p.relayNext = p.mailboxNext = p.relayPrev = ""; p.works = null; save(prefs); }
     static final int PORT = 8788;
     /** An address with its port, when that isn't the usual one. */
     static String shown(String host, int port) { return port == PORT ? host : (host.indexOf(':') >= 0 ? "[" + host + "]" : host) + ":" + port; }

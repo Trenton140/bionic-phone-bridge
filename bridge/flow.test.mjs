@@ -190,6 +190,13 @@ test('choices that are not clearly yes or no keep their own words', async () => 
   assert.deepEqual(buttonsOf(app), ['Garden', 'Recipes', 'Stop this task instead']); app.close();
 });
 
+test('a relay that cannot pass you on is explained, and the phones that still have to move are named', async () => {
+  let mode = 'ok'; const c = computer({ '/api/phones': () => [{ id: 'a', name: 'Pixel', seen: 1, here: true, moves: true }, { id: 'b', name: 'Tablet', seen: 1, moves: true }, { id: 'c', name: 'Old one', seen: 1 }] }), app = start(async (...x) => mode === 'ok' ? c.pc(...x) : { status: 502, error: mode }); await until(() => app.list().length === 2);
+  app.run('phonesSheet()'); await until(() => /Tablet/.test(app.$('sheet').textContent)); const rows = app.$('sheet').querySelectorAll('button').map(b => b.textContent); assert.match(rows[0], /moves to the new relay/); assert.match(rows[1], /Still uses the old relay/); assert.doesNotMatch(rows[2], /relay/);
+  mode = 'turnedaway'; for (let i = 0; i < 3; i++) await app.run('tick(true)'); assert.match(app.$('pc').textContent + app.$('rows').textContent, /The relay answers, but it can't pass you on/);
+  mode = 'relay'; await app.run('tick(true)'); assert.doesNotMatch(app.$('pc').textContent, /can't pass you on/); mode = 'ok'; await app.run('tick(true)'); assert.equal(app.run('online'), true); app.close();
+});
+
 test('a new chat waits for the computer it was written for, and goes to another only when you say so', async () => {
   const own = {}, pcs = now => [{ id: 'work', name: 'Work PC', current: now === 'work' }, { id: 'home', name: 'Home PC', current: now === 'home' }], away = start(async () => undefined, {}, { own, pcs: pcs('work') });
   away.run("{ const c = newPhoneChat('Tidy the build folder'); c.items.push({ who: 'you', text: 'Tidy the build folder', at: Date.now() }); waitHere(c); c.home = { project: 'p1', id: 'c1', pc: 'work' }; keepPhone(); }"); away.close();

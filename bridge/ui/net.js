@@ -2,7 +2,7 @@
 // Talking to the PC, also over a slow or broken connection.
 // Loading signs only appear when something takes longer than WAIT, so nothing flickers on a fast connection.
 const WAIT = 400, STAY = 450, LONG = 6000; // LONG: when it is time to say that the connection is slow
-const net = { ms: 0, slow: false, misses: 0 };
+const net = { ms: 0, slow: false, misses: 0, turnedAway: false }; // turnedAway: the relay is there, but doesn't let this phone through to the PC
 /** How long the PC may stay silent before a request counts as lost. A slow connection gets more time, a fast one notices a break sooner. Before the first answer nothing is known yet, and after a miss it gets longer, so a very slow line isn't cut off over and over. */
 const patience = (least, most) => Math.min(most, Math.max(net.ms ? least : 10000, 3000 + net.ms * 5) * (1 + Math.min(net.misses, 4) / 2));
 /** Nothing got through lately: one short try is enough, so nobody stares at a spinner. */
@@ -40,7 +40,7 @@ async function ask(url, options = {}, most = 20000, signal) {
   try {
     const r = await fetch(url, { ...options, ...(headers ? { headers } : {}), signal: stop.signal });
     if (r.status === 401) throw new Error('unpaired');
-    if (r.ok) net.misses = 0;
+    if (r.ok) { net.misses = 0; net.turnedAway = false; }
     const took = performance.now() - from;
     alive();
     const json = async () => { // read piece by piece, so a stalled answer is noticed
@@ -62,7 +62,7 @@ async function get(url, { quiet = false, most, tries = quiet ? 1 : 3, signal } =
   const load = async signal => {
     for (let n = 1; ; n++) try {
       const { r, took, json, done } = await ask(url, { cache: 'no-store' }, isDown() && !quiet ? 6000 : most ?? patience(quiet ? 6000 : 8000, 20000), signal);
-      if (!r.ok) { done(); throw new Error('http ' + r.status); }
+      if (!r.ok) { if (r.status === 502) net.turnedAway = (await json().catch(() => null))?.error === 'turnedaway'; done(); throw new Error('http ' + r.status); }
       if (quiet) felt(took);
       return await json();
     } catch (e) { if (n >= tries || signal?.aborted || isDown() || /^(http|unpaired)/.test(e.message)) throw e; await rest(700 * n * (.8 + Math.random() * .4)); }

@@ -79,19 +79,29 @@ final class Pc {
         pc.works = null;
         return null;
     }
-    private static String tryRelay(SharedPreferences prefs, Pcs.One pc) throws Unpaired {
+    /** Asks the computer through the relay. Gives "relay" when it answered. */
+    static String tryRelay(SharedPreferences prefs, Pcs.One pc) throws Unpaired {
         if (pc.relay == null || pc.relay.isEmpty()) return null;
-        try (Relay.Response r = Relay.request(pc, "GET", "/api/ping", null, null)) {
-            if (r.status == 401) throw new Unpaired();
-            if (r.status == 200) {
-                JSONObject o = new JSONObject(new String(read(r.body, 20000), "UTF-8"));
-                String name = o.optString("name", pc.name);
-                if (!name.isEmpty()) pc.name = name;
-                pc.works = "relay";
-                return "relay";
-            }
-        } catch (Unpaired e) { throw e; } catch (Exception ignored) { }
-        return null;
+        try {
+            if (askWho(prefs, pc, null) == null) return null;
+            pc.works = "relay";
+            Relay.lookNow(pc);
+            return "relay";
+        } catch (Unpaired e) { throw e; } catch (Exception ignored) { return null; }
+    }
+    /** Asks the computer who it is, and learns where to find it from now on. way: exactly this relay, or null for the one that works.
+     * While the computer moves to another relay its answer holds a word. Giving that back over the same way shows the computer that its answers arrive there, and only then does it leave the old relay. */
+    static JSONObject askWho(SharedPreferences prefs, Pcs.One pc, String[] way) throws Exception {
+        JSONObject o; String url, mailbox;
+        try (Relay.Response r = way == null ? Relay.request(pc, "GET", "/api/ping", null, null) : Relay.requestVia(pc, way, "/api/ping")) {
+            if (r.status == 401 && way == null) throw new Unpaired();
+            if (r.status != 200) return null;
+            o = new JSONObject(new String(read(r.body, 20000), "UTF-8")); url = r.url; mailbox = r.mailbox;
+        }
+        Pcs.heard(prefs, pc, o, url, mailbox);
+        String word = o.optString("arrived", "");
+        if (word.matches("[0-9a-f]{32}")) try (Relay.Response r = Relay.requestVia(pc, new String[]{url, mailbox}, "/api/ping?arrived=" + word)) { read(r.body, 20000); } catch (Exception ignored) { } // it asks again next time
+        return o;
     }
 
     static JSONObject get(SharedPreferences prefs, Pcs.One pc, String path) throws Exception {

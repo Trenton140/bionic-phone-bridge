@@ -208,7 +208,7 @@ function pcCard(box, inSheet) {
   if (phone?.offline?.()) { say('No computer yet', 'Your chats stay on this phone'); top.append(button('Connect', () => phone.addPc(), 'btn main')); return box.replaceChildren(top); }
   if (!online && unpaired) { say(`${thisPc()} no longer knows this phone`, 'Pair again with the code on your PC. Your chats stay as they are.', 'bad'); top.prepend(el('i', 'dot off')); if (phone?.managePcs) top.append(button('Pair again', () => phone.pairAgain ? phone.pairAgain() : phone.managePcs(), 'btn main')); return box.replaceChildren(top); }
   if (!online && odd) { say("This bridge can't read your version of Bionic", 'Update Bionic Phone Bridge on your PC. Your chats are safe.', 'bad'); top.prepend(el('i', 'dot off')); return box.replaceChildren(top); }
-  if (!online && status !== null || !online && net.misses > 1) { say(`Can't reach ${pcName()}`, navigator.onLine === false ? 'Your phone has no connection right now.' : (phone?.canWake?.() ? 'It may be asleep. ' : '') + 'New chats start on this phone.'); if (chatsAt && chats.length) say.last(`Showing your chats from ${fullTime(chatsAt)}`); top.prepend(el('i', 'dot off')); if (phone?.canWake?.()) { const w = button('Wake it', () => { buzz('tap'); w.disabled = true; setTimeout(() => { w.disabled = false; }, 8000); phone.wakePc(); }, 'btn main'); top.append(w); } return box.replaceChildren(top); }
+  if (!online && status !== null || !online && net.misses > 1) { say(`Can't reach ${pcName()}`, navigator.onLine === false ? 'Your phone has no connection right now.' : net.turnedAway ? `The relay answers, but it can't pass you on. Your PC may be off. If it's on, open the app at home once.` : (phone?.canWake?.() ? 'It may be asleep. ' : '') + 'New chats start on this phone.'); if (chatsAt && chats.length) say.last(`Showing your chats from ${fullTime(chatsAt)}`); top.prepend(el('i', 'dot off')); if (phone?.canWake?.()) { const w = button('Wake it', () => { buzz('tap'); w.disabled = true; setTimeout(() => { w.disabled = false; }, 8000); phone.wakePc(); }, 'btn main'); top.append(w); } return box.replaceChildren(top); }
   if (!s) say(`Connecting to ${pcName()}`, connectingSince && Date.now() - connectingSince > LONG ? 'This takes longer than usual' : 'One moment');
   else if (m.seconds != null) { say(`${s === 'loading' ? 'Loading' : 'Unloading'} ${name}`, `${m.seconds} s`); top.prepend(el('i', 'dot on')); }
   else if (asking) { say(`Unload ${name}?`, busy || asking === 'working' ? "It's working. Unloading cuts it off." : 'It has to load again before the next message.'); top.append(button('Cancel', () => { asking = false; drawPc(); }, 'link'), button('Unload', () => setModel('unload', !!(busy || asking === 'working')), 'btn main')); }
@@ -225,7 +225,7 @@ function pcCard(box, inSheet) {
 let pcKey = ''; const connectingSince = Date.now();
 setTimeout(() => { if (!status) { pcKey = ''; drawPc(); } }, LONG + 50);
 function drawPc() {
-  const key = JSON.stringify([status?.model, status?.gpu, status?.cpuFan, status?.ram, status?.busy, status?.speed, status?.battery, asking, modelNote, online, unpaired, odd, navigator.onLine, net.misses > 1, chats.some(c => c.working)]);
+  const key = JSON.stringify([status?.model, status?.gpu, status?.cpuFan, status?.ram, status?.busy, status?.speed, status?.battery, asking, modelNote, online, unpaired, odd, navigator.onLine, net.misses > 1, net.turnedAway, chats.some(c => c.working)]);
   if (key === pcKey) return;
   pcKey = key;
   if (!open) pcCard($('pc'));

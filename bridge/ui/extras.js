@@ -84,7 +84,7 @@ async function phonesSheet() {
   let all; try { all = await get('/api/phones'); } catch { done(); if (sheet.open && phonesSheet.t === tok) lostSheet('Paired phones', phonesSheet); return; }
   done(); if (!sheet.open || phonesSheet.t !== tok) return;
   fillSheet('Paired phones', el('p', 'about', `These phones can use ${thisPc()}. Remove one that you lost or gave away.`), ...all.map(p => {
-    const b = el('button', 'do choice tap'), s = el('span'); s.append(el('b', '', p.name + (p.here ? ' (this phone)' : '')), el('small', 'num', p.seen ? 'Last used ' + fullTime(p.seen) : 'Not used since the update')); b.append(icon('phone'), s);
+    const b = el('button', 'do choice tap'), s = el('span'); s.append(el('b', '', p.name + (p.here ? ' (this phone)' : '')), el('small', 'num', p.seen ? 'Last used ' + fullTime(p.seen) : 'Not used since the update'), ...(p.moves ? [el('small', '', p.here ? 'Still moves to the new relay. That happens by itself while the app is open.' : 'Still uses the old relay. Open the app on it, or remove it if you no longer use it.')] : [])); b.append(icon('phone'), s);
     b.onclick = () => closeThen(() => openSheet(() => sure(`Remove ${p.name}?`, p.here ? 'This phone then needs a new pairing code to connect again.' : 'It can no longer connect until you pair it again.', 'Remove', async () => { const r = await post('/api/unpair', { phone: p.id }); toast(r.error ? problem(r) : 'Removed'); if (r.me) tick(); })));
     return b;
   }));

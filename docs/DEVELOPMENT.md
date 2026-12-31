@@ -39,6 +39,8 @@ Keep these when you change something:
 - A request counts as lost when it is silent for too long, not when it takes long. `patience()` in `net.js` sets how long, from how fast the line has been.
 - Loading signs come after 0.4 seconds and are never there for a minimum time, so a fast connection doesn't flicker or wait.
 - Everything that can fail has a way to try again.
+- The phone takes a relay address and mailbox only from the PC's own answer inside the encrypted connection, and goes over to them once a whole answer came that way (`Pcs.relays`, `Relay.look`). The PC closes the old relay only when each phone gave back a word from such an answer (`relaymove.mjs`).
+- Through the relay, a request that may have arrived is only repeated when that does no harm (`Relay.repeats`).
 
 ## Run it from the source
 
