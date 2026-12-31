@@ -887,7 +887,7 @@ const handleRequest = async (req, res, viaTunnel) => {
       if (url.pathname === '/api/addons') { // skills and MCP connections
         try {
           if (action === 'skill' && typeof id === 'string' && typeof on === 'boolean') { await addons.setSkill(id, on); return send(res, 200, { ok: true, ...addons.list() }); }
-          if (action === 'mcp' && typeof id === 'string' && typeof on === 'boolean') { const said = await addons.setConnection(id, on); return send(res, 200, { ok: true, said, ...addons.list() }); }
+          if (action === 'mcp' && typeof id === 'string' && typeof on === 'boolean') { if (on && !mayApprove(viaTunnel)) return send(res, 403, { error: 'answersoff' }); const said = await addons.setConnection(id, on); return send(res, 200, { ok: true, said, ...addons.list() }); }
           if (action === 'add-mcp' && typeof name === 'string' && name.trim() && name.length <= 60 && typeof value === 'string' && value.length <= 500 && /^https?:\/\/[^\s"<>]+$/i.test(value)) { if (!mayApprove(viaTunnel)) return send(res, 403, { error: 'answersoff' }); const r = await addons.addConnection(name.trim(), value.trim()); console.log(`${new Date().toLocaleTimeString()}  An MCP connection was added from your phone`); return send(res, 200, { ok: true, said: r.said, ...addons.list() }); }
           if (action === 'remove-mcp' && typeof id === 'string') { await addons.removeConnection(id); return send(res, 200, { ok: true, ...addons.list() }); }
         } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
