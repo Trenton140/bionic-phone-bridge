@@ -30,7 +30,7 @@ class Node {
 }
 
 /** One start of the app. saved: what the phone kept from the time before. pc(path, body, signal): what the computer answers. */
-function start(pc, saved = {}) {
+function start(pc, saved = {}, { own = {}, pcs = [] } = {}) {
   const ids = {}, listeners = {}, calls = [], timers = new Set(), body = new Node('body'); body.root = true;
   const byId = id => ids[id] ??= (() => { const n = new Node(['text', 'find'].includes(id) ? 'textarea' : ['sheet', 'big'].includes(id) ? 'dialog' : 'div'); n.id = id; body.append(n); return n; })();
   byId('chat').hidden = true;
@@ -49,7 +49,7 @@ function start(pc, saved = {}) {
       return { ok: !out.status, status: out.status ?? 200, headers: { get: () => 'application/json' }, json: async () => out };
     },
   });
-  ctx.window = ctx; ctx.Phone = { load: k => saved[k] ?? '', save: (k, v) => { saved[k] = v; }, ownLoad: () => '', ownSave() {}, files: () => true, pcs: () => '[]' };
+  ctx.window = ctx; ctx.Phone = { load: k => saved[k] ?? '', save: (k, v) => { saved[k] = v; }, ownLoad: k => own[k] ?? '', ownSave: (k, v) => { own[k] = v; }, files: () => true, pcs: () => JSON.stringify(pcs) };
   for (const f of FILES) vm.runInContext(fs.readFileSync(path.join(ui, f), 'utf8'), ctx, { filename: f });
   return { run: code => vm.runInContext(code, ctx), $: byId, saved, calls, list: () => byId('rows').querySelectorAll('.row'), log: () => byId('log').textContent, open: title => byId('rows').querySelectorAll('.row').find(r => r.textContent.includes(title)).click(), write(t) { byId('text').value = t; byId('text').oninput(); }, send: () => byId('go').click(), fire: k => ctx.dispatchEvent(new Event(k)), close() { for (const t of timers) clearTimeout(t); } };
 }
@@ -144,10 +144,65 @@ test('a refusal also stops messages and new chats that waited for the PC, and ke
   let tries = 0; const c = computer({ '/api/send': async () => { tries++; return { status: 403, error: 'something new' }; } });
   const app = start(c.pc, { later: JSON.stringify([{ key: 'key-wait-1', chat: { id: 'c1', project: 'p1', title: 'Garden plan' }, text: 'It waited here', at: Date.now() }]) });
   await until(() => app.list().length === 2 && tries === 1); await until(() => /was not sent/.test(app.$('rows').textContent));
-  app.run("{ const p = newPhoneChat('A new idea'); p.items.push({ who: 'you', text: 'A new idea', at: Date.now() }); p.waits = true; keepPhone(); }");
+  app.run("{ const p = newPhoneChat('A new idea'); p.items.push({ who: 'you', text: 'A new idea', at: Date.now() }); waitHere(p); keepPhone(); }");
   await app.run('backOnline()'); assert.equal(tries, 2); await app.run('backOnline()'); assert.equal(tries, 2);
   app.open('Garden plan'); assert.match(app.log(), /It waited here/); assert.match(app.log(), /refused this message/);
   app.run('show(null)'); app.open('A new idea'); assert.ok(await until(() => /refused this message/.test(app.log()))); assert.match(app.log(), /A new idea/); assert.match(app.log(), /Try again/); app.close();
+});
+
+const ASK = "{ key: 'k1', title: 'Allow changes?', text: 'Allow the model to edit files in this folder: Garden?', folder: '', yes: 0, no: 1, choices: ['Allow', 'No, tell the agent to do something else'] }";
+const buttonsOf = app => app.$('log').querySelectorAll('.question')[0]?.querySelectorAll('button').map(b => b.textContent) ?? [];
+test('a question has no answer buttons while this phone may not answer, and says what to do', async () => {
+  let off = true; const pc = () => ({ name: 'PC', ...(off ? { answers: false, awayOff: true } : { answers: true }) });
+  const c = computer({ '/api/status': async () => ({ version: 'x', ui: 'u', canSend: true, bionic: 'ready', context: 1000, model: { state: 'loaded', canAnswer: true, name: 'Test', key: 'm' }, pc: pc() }) }), app = start(c.pc);
+  await until(() => app.list().length === 2); app.open('Garden plan'); await until(() => /First answer/.test(app.log())); app.run(`drawAsk(${ASK})`);
+  assert.deepEqual(buttonsOf(app), ['Stop this task instead']);
+  for (const words of [/Approvals from away are off/, /still waiting/, /Allow command approvals away from home/]) assert.match(app.log(), words);
+  off = false; await app.run('tick()'); assert.deepEqual(buttonsOf(app), ["Don't allow", 'Allow', 'Stop this task instead']); // turned on meanwhile
+  off = true; await app.run('tick()'); assert.deepEqual(buttonsOf(app), ['Stop this task instead']); app.close();
+});
+
+test('a refused answer takes the buttons away and keeps the reason, and other problems have their own words', async () => {
+  let error = 'unsure', off = false; const c = computer({ '/api/answer': async () => { if (error === 'answersoff') off = true; return { status: error === 'answersoff' ? 403 : 409, error }; }, '/api/status': async () => ({ version: 'x', ui: 'u', canSend: true, bionic: 'ready', context: 1000, model: { state: 'loaded', canAnswer: true, name: 'Test', key: 'm' }, pc: { name: 'PC', answers: !off, ...(off ? { awayOff: true } : {}) } }) }), app = start(c.pc);
+  await until(() => app.list().length === 2); app.open('Garden plan'); await until(() => /First answer/.test(app.log())); app.run(`drawAsk(${ASK})`); await wait(720);
+  const allow = () => app.$('log').querySelectorAll('button').find(b => b.textContent === 'Allow');
+  allow().click(); assert.ok(await until(() => /Bionic still shows the question/.test(app.log()))); assert.ok(!allow().disabled); assert.doesNotMatch(app.log(), /Answer sent/);
+  error = 'nosubmit'; allow().click(); assert.ok(await until(() => /nothing was allowed or refused/.test(app.log())));
+  error = 'answersoff'; allow().click(); assert.ok(await until(() => /Approvals from away are off/.test(app.log())));
+  assert.deepEqual(buttonsOf(app), ['Stop this task instead']); await app.run('tick()'); assert.match(app.log(), /still waiting/); app.close();
+});
+
+test('choices that are not clearly yes or no keep their own words', async () => {
+  const c = computer(), app = start(c.pc); await until(() => app.list().length === 2); app.open('Garden plan'); await until(() => /First answer/.test(app.log()));
+  app.run("drawAsk({ key: 'k2', title: 'Which one?', text: 'Which folder?', folder: '', yes: -1, no: -1, choices: ['Garden', 'Recipes'] })");
+  assert.deepEqual(buttonsOf(app), ['Garden', 'Recipes', 'Stop this task instead']); app.close();
+});
+
+test('a new chat waits for the computer it was written for, and goes to another only when you say so', async () => {
+  const own = {}, pcs = now => [{ id: 'work', name: 'Work PC', current: now === 'work' }, { id: 'home', name: 'Home PC', current: now === 'home' }], away = start(async () => undefined, {}, { own, pcs: pcs('work') });
+  away.run("{ const c = newPhoneChat('Tidy the build folder'); c.items.push({ who: 'you', text: 'Tidy the build folder', at: Date.now() }); waitHere(c); c.home = { project: 'p1', id: 'c1', pc: 'work' }; keepPhone(); }"); away.close();
+  const home = computer(), app = start(home.pc, {}, { own, pcs: pcs('home') }); await until(() => app.list().length === 3); await app.run('backOnline()'); await wait(40);
+  assert.equal(home.said.size, 0); assert.match(app.$('rows').textContent, /Waiting for Work PC/);
+  app.open('Tidy the build folder'); assert.ok(await until(() => /This waits for Work PC/.test(app.log())));
+  app.run("setText('And the test folder'); goBtn.onclick()"); await wait(60); assert.equal(home.said.size, 0); // writing in it doesn't move it either
+  app.$('log').querySelectorAll('button').find(b => b.textContent === 'Send to Home PC').click();
+  assert.ok(await until(() => home.times('And the test folder') === 1)); app.close();
+});
+
+test('the computer it was written for gets it by itself', async () => {
+  const own = {}, pcs = [{ id: 'work', name: 'Work PC', current: true }], c = computer(), app = start(c.pc, {}, { own, pcs });
+  await until(() => app.list().length === 2); app.run("{ const c = newPhoneChat('Hello there'); c.items.push({ who: 'you', text: 'Hello there', at: Date.now() }); waitHere(c); keepPhone(); }");
+  await app.run('backOnline()'); assert.equal(c.times('Hello there'), 1); app.close();
+});
+
+test('what waited for more than a day asks before it goes out', async () => {
+  const old = Date.now() - 2 * 864e5, own = { chats: JSON.stringify([{ id: 'p-old', title: 'Old idea', items: [{ who: 'you', text: 'Old idea', at: old }], updated: old, waits: true, since: old, pc: { id: 'work', name: 'Work PC' } }]) };
+  const c = computer(), app = start(c.pc, { later: JSON.stringify([{ key: 'key-old-9', chat: { id: 'c1', project: 'p1', title: 'Garden plan' }, text: 'Two days ago', at: old }]) }, { own, pcs: [{ id: 'work', name: 'Work PC', current: true }] });
+  await until(() => app.list().length === 3); await app.run('backOnline()'); await wait(40); assert.equal(c.said.size, 0); assert.match(app.$('rows').textContent, /Needs you/);
+  app.open('Garden plan'); assert.match(app.log(), /Two days ago/); assert.match(app.log(), /more than a day/);
+  app.$('log').querySelectorAll('button').find(b => b.textContent === 'Send now').click(); assert.ok(await until(() => c.times('Two days ago') === 1));
+  app.run('show(null)'); app.open('Old idea'); assert.ok(await until(() => /more than a day/.test(app.log())));
+  app.$('log').querySelectorAll('button').find(b => b.textContent === 'Send now').click(); assert.ok(await until(() => c.times('Old idea') === 1)); app.close();
 });
 
 test('a chat that hangs does not hold up the next one', async () => {

@@ -936,10 +936,10 @@ const handleRequest = async (req, res, viaTunnel) => {
       if (url.pathname === '/api/answer') {
         if (!mayApprove(viaTunnel)) return send(res, 403, { error: 'answersoff' });
         if (!isId(id) || !/^[a-f0-9]{32}$/.test(key) || !Number.isInteger(choice) || choice < 0 || choice > 9 || typeof detail !== 'string' || detail.length > 4000) return send(res, 400, { error: 'bad' });
-        try { await answer(id, key, choice, detail.trim()); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
+        let said; try { said = await answer(id, key, choice, detail.trim()); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
         console.log(`${new Date().toLocaleTimeString()}  Question answered from your phone`);
         asked = await questions();
-        return send(res, 200, { ok: true });
+        return send(res, 200, { ok: true, ...(said === 'nodetail' ? { nodetail: true } : {}) });
       }
       if (url.pathname === '/api/model') {
         if (action === 'idle' || action === 'voice') {
@@ -1057,7 +1057,7 @@ const handleRequest = async (req, res, viaTunnel) => {
       if (out.working || c?.ask || now?.working || now?.ask) return send(res, 409, { error: 'working' });
       return send(res, 200, moved.pack({ name: machine.name, project: p, id: s, title: c?.title ?? 'Chat', items: out.items, files: madeFiles(p, s) ?? [], to: goingTo.get(s), summary: summary.jobOf(s, out.version)?.summary }));
     }
-    if (url.pathname === '/api/status') { await catchUp(logDirs); if (loadedName()) learnFile(modelState().key); const s = status(); s.pc.answers = mayApprove(viaTunnel); return send(res, 200, s); }
+    if (url.pathname === '/api/status') { await catchUp(logDirs); if (loadedName()) learnFile(modelState().key); const s = status(); s.pc.answers = mayApprove(viaTunnel); if (machine.answers === true && !s.pc.answers) s.pc.awayOff = true; /* on at home, off from away */ return send(res, 200, s); }
     if (url.pathname === '/api/speed') {
       const range = url.searchParams.get('range');
       if (!RANGES.includes(range)) return send(res, 400, { error: 'bad' });
@@ -1086,7 +1086,7 @@ const handleRequest = async (req, res, viaTunnel) => {
       const q = await questions(), all = chats();
       const name = id => all.find(c => c.id === id)?.title ?? 'a chat', brief = c => ({ project: c.project, id: c.id, title: c.title });
       return send(res, 200, { working: all.filter(c => c.working && !q.some(x => x.id === c.id)).map(brief), recent: all.slice(0, 12).map(c => ({ ...brief(c), working: c.working, preview: c.preview })),
-        asks: q.map(x => ({ ...brief(all.find(c => c.id === x.id) ?? { id: x.id, title: name(x.id) }), key: x.ask.key, text: x.ask.text.slice(0, 1500), folder: x.ask.folder, cut: x.ask.text.length > 1500, choices: mayApprove(viaTunnel) ? x.ask.choices : [], yes: x.ask.yes, no: x.ask.no })) });
+        asks: q.map(x => ({ ...brief(all.find(c => c.id === x.id) ?? { id: x.id, title: name(x.id) }), key: x.ask.key, text: x.ask.text.slice(0, 1500), folder: x.ask.folder, cut: x.ask.text.length > 1500, choices: mayApprove(viaTunnel) ? x.ask.choices : [], off: mayApprove(viaTunnel) ? '' : machine.answers === true ? 'away' : 'all', yes: x.ask.yes, no: x.ask.no })) });
     }
     if (url.pathname === '/api/search') {
       const q = (url.searchParams.get('q') ?? '').trim();

@@ -327,7 +327,7 @@ function drawShell() {
     if (sheet.open && sheetDraw === drawShell) r.error ? drawShell() : closeOver();
   };
   for (const [name, about] of Object.entries(SHELLS)) {
-    if (name === 'Allow all' && status?.pc?.answers === false && now !== name) continue; // turned off on the PC
+    if (['Allow all', 'Auto Review'].includes(name) && !mayAnswer() && now !== name) continue; // turned off on the PC
     const b = el('button', 'do choice tap'), s = el('span'); s.append(el('b', '', name), el('small', '', changing === name ? 'Changing' : about)); b.append(s);
     if (now === name) { const t = icon('check'); t.classList.add('tick'); b.append(t); }
     b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(now === name)); b.disabled = !!changing;
@@ -519,7 +519,8 @@ function drawList() {
     else if (lostOne(c) || c.held) is('ask', 'A message was not sent');
     else if (going(c)) is('on', sendingIn(c.id).some(p => p.waiting || p.state === 'resting' && !online) ? 'Sending, waiting for the connection' : 'Sending');
     else if (c.working) is('on', 'Working');
-    else if (c.waits || sendingIn(c.id).length) l2.textContent = 'Waiting for ' + pcName();
+    else if (c.waits) l2.textContent = waitsHere(c) ? 'Waiting for ' + pcName() : c.pc?.name ? 'Waiting for ' + c.pc.name : 'Not sent yet';
+    else if (sendingIn(c.id).length) l2.textContent = 'Waiting for ' + pcName();
     else if (laterIn(c.id).length) l2.textContent = plural(laterIn(c.id).length, 'message') + ' waiting for ' + pcName();
     else if (c.queued) l2.textContent = plural(c.queued, 'message') + ' waiting';
     else l2.textContent = inText.get(c.id) ?? ((c.from && c.from !== 'Phone' ? `From ${c.from}: ` : c.projectName !== 'No Project' && c.project !== 'phone' ? c.projectName + ': ' : c.project === 'phone' && tab !== 'phone' ? 'Only on this phone: ' : '') + (c.preview || 'No messages yet'));
@@ -946,35 +947,55 @@ function relisten() {
 setInterval(() => { if (source && Date.now() - heardAt > 20000) relisten(); }, 3000);
 
 // ---- questions from Bionic ----
-let askKey = '';
+let askKey = '', askNow = null;
+const mayAnswer = () => status?.pc?.answers !== false; // the PC says so for the way this phone is connected right now
+const answersOff = () => status?.pc?.awayOff
+  ? `Approvals from away are off, so you can't answer this here. The question is still waiting in Bionic on ${thisPc()}. To answer from away, turn on "Allow command approvals away from home" on your PC: right-click the bridge's icon, then Settings.`
+  : `Answering from phones is off, so you can't answer this here. The question is still waiting in Bionic on ${thisPc()}. To change that, turn on "Phones may answer Bionic's questions" on your PC: right-click the bridge's icon, then Settings.`;
+const answerWhy = {
+  changed: 'This question has changed or was already answered.',
+  unsure: "Your PC passed your answer on, but Bionic still shows the question. Give it a moment. If it stays, try again or answer it in Bionic.",
+  nosubmit: "Bionic didn't take your answer, so nothing was allowed or refused. Try again, or answer it in Bionic on your PC.",
+  nolink: "The connection broke, so it isn't clear whether your answer arrived. If the question stays here, you can safely try again.",
+  off: "Your PC can't reach Bionic's window right now, so your answer wasn't passed on. Try again in a moment.",
+};
+/** Shows the question. It is drawn again when another question comes, or when this phone may no longer answer, or may again. */
 function drawAsk(a) {
-  if ((a?.key ?? '') === askKey) return;
-  askKey = a?.key ?? '';
+  const key = a ? a.key + mayAnswer() + !!status?.pc?.awayOff : ''; askNow = a;
+  if (key === askKey) return;
+  const fresh = !a || !askKey.startsWith(a.key); askKey = key;
   if (!a) { askNode = null; return draw(); }
-  buzz('ask');
-  const c = open, box = askNode = el('div', 'question'), cmd = a.command ? [0, a.command] : null, acts = el('div', 'acts'), say = el('p');
-  box.append(el('h2', '', cmd ? 'Allow this command?' : a.title), el('pre', '', cmd ? cmd[1] : a.text));
+  if (fresh) buzz('ask');
+  const c = open, box = askNode = el('div', 'question'), cmd = a.command, acts = el('div', 'acts'), say = el('p'), all = () => acts.querySelectorAll('button');
+  say.setAttribute('role', 'status');
+  box.append(el('h2', '', cmd ? 'Allow this command?' : a.title), el('pre', '', cmd || a.text));
   if (a.folder) box.append(el('p', '', 'Folder: ' + a.folder));
   const send = async (n, detail) => {
-    acts.querySelectorAll('button').forEach(b => { b.disabled = true; }); buzz('tap');
-    const slowNote = setTimeout(() => { say.replaceChildren(el('i', 'spin'), ' Sending your answer'); }, WAIT);
-    const r = await post('/api/answer', { project: c.project, id: c.id, key: a.key, choice: n, detail }, { most: 30000, onWait: () => { say.replaceChildren(el('i', 'spin'), ' No connection. Your answer goes out when it is back.'); } });
-    clearTimeout(slowNote);
-    if (!r.error) say.textContent = 'Answer sent';
-    if (r.error) { say.textContent = why[r.error] && !['nolink', 'unsure', 'failed'].includes(r.error) ? why[r.error] : r.error === 'changed' ? 'This question has changed or was already answered.' : "Your PC didn't confirm the answer. Check the chat before trying again."; acts.querySelectorAll('button').forEach(b => { b.disabled = false; }); }
+    all().forEach(b => { b.disabled = true; }); buzz('tap');
+    const slowNote = setTimeout(() => { say.replaceChildren(el('i', 'spin'), ' Sending your answer'); }, WAIT), longNote = setTimeout(() => { say.replaceChildren(el('i', 'spin'), ' Still waiting for your PC to confirm it'); }, 5000);
+    const r = await post('/api/answer', { project: c.project, id: c.id, key: a.key, choice: n, detail }, { most: 30000, onWait: () => { clearTimeout(longNote); say.replaceChildren(el('i', 'spin'), ' No connection. Your answer goes out when it is back.'); } });
+    clearTimeout(slowNote); clearTimeout(longNote);
+    if (!r.error) {
+      say.textContent = 'Answer sent';
+      if (r.nodetail && detail && open?.id === c.id) { setText(detail + (text.value ? '\n' + text.value : '')); toast("Bionic had no place for your words, so they're in the message box"); }
+      return;
+    }
+    if (r.error === 'answersoff') { if (status?.pc) status.pc = { ...status.pc, answers: false }; tick(); if (askNow?.key === a.key && open?.id === c.id) drawAsk(a); return; } // the buttons go away, and the reason stays
+    say.textContent = answerWhy[r.error] ?? "Something went wrong on your PC. If the question stays here, try again or answer it in Bionic."; all().forEach(b => { b.disabled = false; });
   };
   const no = a.no ?? -1, yes = a.yes ?? -1;
-  if (status?.pc?.answers === false) say.textContent = `Answer this in Bionic on ${thisPc()}. Answering from the phone is turned off there.`;
+  if (a.again) say.textContent = 'Your last answer was passed on, but Bionic still shows this question, or asks the same again. Give it a moment, then answer again if it stays.';
+  if (!mayAnswer()) say.textContent = answersOff();
   else if (!a.choices.length) say.textContent = 'Answer this one in Bionic on your PC.';
   else if (yes >= 0 && no >= 0 && a.choices.length === 2) {
     const t = el('textarea'); t.rows = 1; t.maxLength = 2000; t.placeholder = 'Tell the model what to do instead'; t.hidden = true; t.setAttribute('aria-label', t.placeholder);
-    const deny = button("Don't allow", () => { if (t.hidden) { t.hidden = false; allow.hidden = true; deny.textContent = 'Send'; say.textContent = 'You can leave this empty.'; t.focus(); } else send(no, t.value); }), allow = button('Allow', () => send(yes), 'btn main');
+    const deny = button("Don't allow", () => { if (t.hidden) { t.hidden = false; allow.hidden = true; deny.textContent = 'Send'; say.textContent = 'You can leave this empty.'; t.focus(); } else send(no, t.value); }, 'btn no'), allow = button('Allow', () => send(yes), 'btn main');
     acts.append(deny, allow); box.append(t);
-  } else a.choices.forEach((x, n) => acts.append(button(x, () => send(n))));
+  } else { acts.classList.add('tall'); a.choices.forEach((x, n) => acts.append(button(x, () => send(n), n === yes ? 'btn main' : n === no ? 'btn no' : 'btn'))); } // in Bionic's own words
   box.append(say, acts);
   if (a.choices.length) { const s = button('Stop this task instead', () => pressing(s, stopNow), 'link'); box.append(s); }
-  acts.querySelectorAll('button').forEach(b => { b.disabled = true; setTimeout(() => { b.disabled = false; }, 700); }); // so a tap meant for something else can't answer it
-  follow = true; draw();
+  all().forEach(b => { b.disabled = true; setTimeout(() => { b.disabled = false; }, 700); }); // so a tap meant for something else can't answer it
+  if (fresh) follow = true; draw();
 }
 
 // ---- writing and sending ----
@@ -989,7 +1010,7 @@ const anything = () => !!(text.value.trim() || pics.length || clips.length);
 const setting = { again: true, within: 30000, most: 20000 }; // for switches and settings: doing it twice is the same as once
 const problem = r => ['nolink', 'unsure', 'stopped'].includes(r.error) ? `${pcName().replace(/^y/, 'Y')} didn't confirm that. Check the connection and try again.` : why[r.error] ?? why.failed;
 /** Why the PC refused a message, and what to do about it. */
-const refusedFor = e => e === 'answersoff' ? `This chat runs commands without asking, and ${pcName()} doesn't allow that ${status?.pc?.answers === false ? 'from a phone' : 'while you are away from home'}. Change it to "Ask every time" to send this now.`
+const refusedFor = e => e === 'answersoff' ? `This chat runs commands without asking, and ${pcName()} doesn't allow that ${status?.pc?.answers === false && !status.pc.awayOff ? 'from a phone' : 'while you are away from home'}. Change it to "Ask every time" to send this now.`
   : e === 'noshell' ? "Bionic didn't accept your choice for commands. Try again." : why[e] ?? `${pcName().replace(/^y/, 'Y')} refused this message. Check the chat in Bionic, then try again.`;
 const changeCommands = () => { shellAsk = false; openSheet(drawShell); };
 const why = {
@@ -1138,7 +1159,7 @@ function drawPending(p) {
     f.append(el('span', '', p.why)); if (p.why?.length > 60) f.classList.add('long');
     if (p.error === 'draft') stop('See and clear it', () => draftSheet(p.chat));
     if (p.error === 'answersoff') stop('Change', changeCommands);
-    if (!['unsure', 'filesgone'].includes(p.error)) stop('Try again', () => deliver(p)); // after "nolink" the same key goes out again, so it can't arrive twice
+    if (!['unsure', 'filesgone'].includes(p.error)) stop(p.error === 'old' ? 'Send now' : 'Try again', () => { if (p.error === 'old') p.at = Date.now(); deliver(p); }); // after "nolink" the same key goes out again, so it can't arrive twice
     stop('Edit', () => takeBack(p)); if (p.error === 'unsure') stop('Remove', () => { clearPending(p); draw(); });
   } else if (p.state === 'held') { f.append(el('span', '', `Goes out when ${pcName()} is back. Keep the app open until then.`)); stop('Edit', () => takeBack(p)); }
   else {
@@ -1244,7 +1265,7 @@ for (const o of [store.get('outgoing', null)].flat()) if (o?.key && o.chat?.id) 
   sendings.push(p);
 }
 async function resume() {
-  for (const p of sendings.filter(p => p.state === 'held')) deliver(p);
+  for (const p of sendings.filter(p => p.state === 'held')) if (Date.now() - p.at > DAY) sendFailed(p, 'old', oldWords()); else deliver(p);
   for (const p of sendings.filter(p => p.state === 'resting')) {
     const whole = p.arrived || !p.files.length || await refill(p.files).catch(() => false);
     let there; try { there = (await get('/api/sent?key=' + encodeURIComponent(p.key), { quiet: true })).sent; } catch { return; }
@@ -1279,7 +1300,7 @@ function show(c) {
     phone?.viewing?.(c && !isNew(c) ? JSON.stringify({ id: c.id, project: c.project, title: c.title }) : '');
     if (speaking) { hush(); speaking = false; }
     drawRec();
-    readPcs(); views.clear(); draft = ''; draftDone = false; askNode = null; askKey = ''; doing = ''; working = !!c?.working; since = 0; follow = true; pcKey = '';
+    readPcs(); views.clear(); draft = ''; draftDone = false; askNode = null; askKey = ''; askNow = null; doing = ''; working = !!c?.working; since = 0; follow = true; pcKey = '';
     keepSendings();
     const old = c && cache.get(c.id);
     version = old?.version ?? ''; used = old?.used ?? null; items = old?.items ?? []; start = old?.start ?? -1; queue = old?.queue ?? []; shellSaved = ''; queueKey = ''; loadFailed = false; stopping = false;
@@ -1407,7 +1428,7 @@ async function askPc(job) {
     }
   }
   try {
-    drawPc(); drawState(); drawSend(); drawPcPick(); if (open && working) drawNow();
+    if (open && askNow) drawAsk(askNow); drawPc(); drawState(); drawSend(); drawPcPick(); if (open && working) drawNow();
     if (sheet.open && sheetDraw === drawPcs) drawPcs();
     if (sheet.open && sheetDraw === drawPickSheet && pickReady !== !!status?.canSend && !changing) drawPickSheet();
     if (online && !talking) phone?.busy?.(JSON.stringify(chats.map(c => c.id === open?.id ? { ...c, working } : c).filter(c => c.working || c.ask).map(c => ({ id: c.id, project: c.project, title: c.title }))));

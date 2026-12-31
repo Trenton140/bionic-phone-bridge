@@ -660,16 +660,38 @@ public class MainActivity extends Activity {
     }
     private void askRemove(Pcs.One p) {
         new android.app.AlertDialog.Builder(this).setTitle("Remove " + p.name + "?")
-            .setMessage("Its chats stay on that computer. To use it from this phone again, you need a new pairing code.")
+            .setMessage("Its chats stay on that computer. This phone deletes its copies of them, your drafts, and messages that haven't been sent yet. To use it from this phone again, you need a new pairing code.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Remove", (d, w) -> {
                 new Thread(() -> { try { Pc.unpair(prefs, p); } catch (Exception ignored) { } }).start();
                 CookieManager cm = CookieManager.getInstance();
                 for (String h : p.hosts) cm.setCookie("https://" + Pc.authority(p, h), "bp=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict");
                 cm.flush();
-                Pcs.remove(prefs, p.id); WatchService.WORK.remove(p.id); keep(p).only(java.util.Collections.emptySet());
+                Pcs.remove(prefs, p.id); WatchService.WORK.remove(p.id); forget(p);
                 if (Pcs.all(prefs).isEmpty()) showPairing(null, null); else showPcs();
             }).show();
+    }
+    /** Deletes everything this phone kept of a computer: copies of chats, drafts, unsent messages and files, chats that waited for it, and its screens. */
+    private void forget(Pcs.One p) {
+        closeWeb(); // its page may not write anything back
+        keep(p).only(java.util.Collections.emptySet());
+        deleteSharedPreferences("page." + p.id.substring(0, 16));
+        Screens.forget(this, p.id);
+        getSharedPreferences("seen", MODE_PRIVATE).edit().remove("asks" + p.id).remove("work" + p.id).apply();
+        SharedPreferences own = getSharedPreferences("own", MODE_PRIVATE);
+        String left = without(own.getString("chats", ""), p.id);
+        if (left != null) own.edit().putString("chats", left).commit();
+    }
+    /** The chats on this phone without the ones that wait for this computer. Null when nothing changes. */
+    static String without(String chats, String pcId) {
+        try {
+            org.json.JSONArray a = new org.json.JSONArray(chats), left = new org.json.JSONArray();
+            for (int i = 0; i < a.length(); i++) {
+                org.json.JSONObject c = a.getJSONObject(i), of = c.optJSONObject("pc");
+                if (!(of != null && pcId.equals(of.optString("id")) && (c.optBoolean("waits") || c.has("refused")))) left.put(c);
+            }
+            return left.length() == a.length() ? null : left.toString();
+        } catch (org.json.JSONException e) { return null; }
     }
     private void showRepair(Pcs.One p) {
         closeWeb();

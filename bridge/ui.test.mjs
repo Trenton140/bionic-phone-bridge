@@ -155,7 +155,7 @@ test('more.js handOver uploads clips and toBionic preserves identical prior mess
     online: true,
     unpaired: false,
     status: { canSend: true, model: { none: true } },
-    own: { get: () => [{ id: 'p-1', title: 'Chat', items: [{ who: 'you', text: 'same', at: 1 }], updated: 1 }], set() {} },
+    pcs: [], thisPc: () => 'PC', own: { get: () => [{ id: 'p-1', title: 'Chat', items: [{ who: 'you', text: 'same', at: 1 }], updated: 1 }], set() {} },
     store: { get: () => [], set() {} },
     fresh: {},
     pending: null,

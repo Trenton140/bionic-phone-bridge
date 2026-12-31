@@ -43,5 +43,6 @@ final class Screens {
     }
     private static String kept(File d) { File f = new File(d, "version"); try { return new File(d, "complete").exists() && f.exists() ? new String(java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8") : ""; } catch (IOException e) { return ""; } }
     private static void keep(File d, String version) throws IOException { try (OutputStream o = new FileOutputStream(new File(d, "version"))) { o.write(version.getBytes("UTF-8")); } }
+    static synchronized void forget(Context c, String id) { wipe(dir(c, id)); }
     private static void wipe(File d) { File[] l = d.listFiles(); if (l != null) for (File f : l) f.delete(); d.delete(); }
 }

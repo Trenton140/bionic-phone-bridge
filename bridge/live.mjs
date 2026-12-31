@@ -11,18 +11,25 @@ async function page() {
 }
 
 // ---- these run inside Bionic's window and only read it, except "answer" ----
-const readAsk = root => {
+export const readAsk = root => {
   const g = root?.querySelector('[role=group][aria-labelledby]');
   if (!g) return null;
   const choices = [...g.querySelectorAll('button')].filter(b => !b.ariaLabel && !b.title && b.innerText.trim() && !is(b.innerText, 'Submit')), body = choices[0]?.getAttribute('aria-describedby');
   const text = ((body && document.getElementById(body)) || g).innerText.trim(), names = choices.map(b => b.innerText.trim()), command = fits(text, 'run');
-  return {
+  // Which choice allows, and which refuses, in any language. Only a choice that says exactly that counts, and only when there is one of each kind: anything else is shown with its own words.
+  const only = test => { const at = names.flatMap((n, i) => test(n) ? [i] : []); return at.length === 1 ? at[0] : -1; };
+  const yes = only(n => is(n, 'Yes', 'Allow')), no = only(n => is(n, 'No') || fits(n, 'no') != null || /^No\b/.test(n)), clear = yes !== no;
+  const it = {
     title: g.querySelector('h2')?.innerText.trim() ?? 'Bionic has a question',
     text, ...(command ? { command } : {}),
-    yes: names.findIndex(n => is(n, 'Yes')), no: names.findIndex(n => is(n, 'No') || fits(n, 'no') != null || /^No\b/.test(n)), // which choice allows, and which refuses, in any language
+    yes: clear ? yes : -1, no: clear ? no : -1,
     folder: g.querySelector('button[title]')?.title ?? '',
     choices: !g.querySelector('input,textarea,select') && (body || choices.length < 6) ? names : [], // a form with fields is answered on the PC
   };
+  // Every appearance of a question gets its own mark, so an answer only ever fits the one that was on the phone, also when the model asks the very same thing again.
+  const marks = globalThis.__phoneAsks ??= new WeakMap(), words = JSON.stringify(it); let mark = marks.get(g);
+  if (mark?.words !== words) marks.set(g, mark = { words, id: Math.random().toString(36).slice(2) + Date.now().toString(36) });
+  return { ...it, turn: mark.id, ...(mark.again ? { again: true } : {}) };
 };
 const snap = id => {
   const box = boxOf(id);
@@ -77,20 +84,22 @@ const snap = id => {
   };
 };
 const allAsks = () => [...document.querySelectorAll('[data-bionic-session-composer]')].map(b => ({ id: b.dataset.bionicComposerSessionId, ask: readAsk(b) })).filter(x => x.ask);
-const press = (id, expected, choice, step) => {
+export const press = (id, expected, choice, step) => {
   const box = boxOf(id);
   if (JSON.stringify(readAsk(box)) !== expected) return 'gone';
   const g = box.querySelector('[role=group][aria-labelledby]'), all = [...g.querySelectorAll('button')];
   const submit = all.find(b => is(b.innerText, 'Submit')), detail = g.querySelector('[contenteditable=true]');
-  if (step === 'choose') { if (!(submit && readAsk(box).no === choice)) all.filter(b => !b.ariaLabel && !b.title && b.innerText.trim() && b !== submit)[choice].click(); return 'ok'; }
+  if (step === 'choose' || step === 'insist') { if (step === 'insist' || !(submit && readAsk(box).no === choice)) all.filter(b => !b.ariaLabel && !b.title && b.innerText.trim() && b !== submit)[choice].click(); return 'ok'; }
+  if (step === 'renew') { const marks = globalThis.__phoneAsks, was = marks.get(g); marks.set(g, { words: was.words, id: Math.random().toString(36).slice(2) + Date.now().toString(36), again: true }); return 'ok'; }
   if (step === 'detail') { detail?.focus(); return detail && detail.contains(document.activeElement) ? 'ok' : 'nobox'; }
-  if (submit && !submit.disabled) submit.click();
-  return 'waiting';
+  if (!submit) return 'none'; // the choice itself was the answer
+  if (submit.disabled || submit.getAttribute('aria-disabled') === 'true') return 'notyet';
+  submit.click(); return 'pressed';
 };
 
 // Each of these needs readAsk next to it in the page.
 const withAsk = fn => `(...a) => { const readAsk = ${readAsk}; return (${fn})(...a); }`, SNAP = withAsk(snap), ASKS = withAsk(allAsks), PRESS = withAsk(press);
-const keyOf = ask => crypto.createHash('sha256').update(JSON.stringify(ask)).digest('hex').slice(0, 32);
+export const keyOf = ask => crypto.createHash('sha256').update(JSON.stringify(ask)).digest('hex').slice(0, 32);
 const withKey = ask => ask && { ...ask, key: keyOf(ask) };
 
 let told = '';
@@ -101,33 +110,39 @@ export async function liveChat(id) {
 export async function questions() {
   try { return (await (await page()).run(ASKS)).map(x => ({ id: x.id, ask: withKey(x.ask) })); } catch (e) { oops(e); return []; }
 }
-// Answers only the exact question the phone was showing: the command text is part of the key.
+// Answers only the exact question the phone was showing: its words and its appearance are part of the key.
 // If the phone lost the connection and asks again, an answer that already went through counts as done.
 const answered = new Map();
 export async function answer(id, key, choice, detail = '') {
-  if (answered.has(key)) { if (await answered.get(key).done && answered.get(key).choice === choice) return true; throw new SendError('changed'); }
+  if (answered.has(key)) { const said = await answered.get(key).done; if (said && answered.get(key).choice === choice) return said; throw new SendError('changed'); }
   const mine = { choice };
   answered.set(key, mine);
   if (answered.size > 100) answered.delete(answered.keys().next().value);
   try { mine.done = queued(() => press1(id, key, choice, detail)); mine.done.catch(() => {}); return await mine.done; }
   catch (e) { answered.delete(key); throw e; }
 }
-async function press1(id, key, choice, detail) {
-  const c = await page(), s = await c.run(SNAP, id);
+export async function press1(id, key, choice, detail, link = page) {
+  const c = await link(), s = await c.run(SNAP, id);
   if (!s?.ask || keyOf(s.ask) !== key || !s.ask.choices[choice]) throw new SendError('changed');
   const expected = JSON.stringify(s.ask), go = step => c.run(PRESS, id, expected, choice, step), wait = () => new Promise(r => setTimeout(r, 250));
   if (await go('choose') !== 'ok') throw new SendError('changed');
   await wait();
+  let passed = !detail;
   if (detail) {
     await c.cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
-    try { if (await go('detail') === 'ok') { await c.cmd('Input.insertText', { text: detail }); await wait(); } }
+    try { if (await go('detail') === 'ok') { await c.cmd('Input.insertText', { text: detail }); passed = true; await wait(); } }
     finally { await c.cmd('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {}); }
   }
-  await go('submit');
-  for (let i = 0; i < 16; i++) {
+  // Submit can stay grey for a moment after a choice, longer when Bionic's window is behind others. It is pressed once, as soon as it can be.
+  let submit = 'notyet';
+  for (let i = 0; i < 48; i++) { // up to 12 seconds
+    if (submit === 'notyet') { if (i === 6 && choice === s.ask.no) await go('insist'); submit = await go('submit'); } // refusing usually needs only Submit, but some questions want the choice itself, too
     await wait();
     const cur = await c.run(SNAP, id);
-    if (!cur?.ask || JSON.stringify(cur.ask) !== expected) return true;
+    if (!cur?.ask || JSON.stringify(cur.ask) !== expected) return passed ? true : 'nodetail';
   }
+  console.error(`${new Date().toLocaleTimeString()}  Bionic still shows a question that was answered from the phone (${choice === s.ask.yes ? 'allow' : choice === s.ask.no ? 'refuse' : 'choice ' + (choice + 1)} of ${s.ask.choices.length}, submit: ${submit})`); // nothing of the question itself
+  if (submit === 'notyet') throw new SendError('nosubmit');
+  await go('renew'); // it was answered once. If it is still there, or the same one came again, that takes a new answer: a late repeat of this one must not count for it
   throw new SendError('unsure');
 }

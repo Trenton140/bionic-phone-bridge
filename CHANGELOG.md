@@ -20,6 +20,16 @@ A follow-up to the 4.8 security update. Please update both your PC bridge and yo
 - If your voice recording can't be written down because the connection is gone, it is kept, with **Try again**.
 - If your PC refuses a message, it is kept with the reason and what you can do about it, and isn't tried again by itself.
 
+**Questions from Bionic**
+- **Allow** works for questions about folders too, and the bridge waits up to 12 seconds for Bionic to take an answer. It presses Submit as soon as Bionic lets it.
+- An answer fits only the question that was on your phone. When the model asks the very same thing again, you answer again.
+- If your phone may not answer right now, for example away from home, the question says so, and where to change it. If Bionic doesn't take an answer, it says whether anything was allowed.
+- **Allow** and **Don't allow** look different, and long choices fit.
+
+**More than one computer**
+- A new chat that waits for a computer goes only to that one, unless you tap **Send to** another. What waited for more than a day asks before it goes out.
+- Removing a computer also deletes what this phone kept of it: copies of its chats, drafts, and messages that weren't sent yet.
+
 **Better on a slow or broken connection**
 - A chat that hangs no longer holds up the next one you open.
 - When something can't be loaded, the app says why and offers **Try again**, instead of loading forever. After a few seconds it also says that the connection is slow.

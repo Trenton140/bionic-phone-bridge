@@ -138,7 +138,8 @@ public class WatchService extends Service {
                 .setAutoCancel(true).setColor(c.getColor(R.color.accent)).setContentIntent(opens(c, pc, brief, code));
         // Short commands can be answered right here, once the phone is unlocked. Long ones open the app, so you always see all of it.
         JSONArray may = chat.optJSONArray("choices");
-        String said = chat.optString("text");
+        String said = chat.optString("text"), off = chat.optString("off"); // off: this phone may not answer right now
+        if ("ask".equals(channel) && !off.isEmpty()) b.setStyle(new Notification.BigTextStyle().bigText(text + "\n" + ("away".equals(off) ? "Approvals from away are off, so answer this in Bionic on your PC." : "Answering from phones is off, so answer this in Bionic on your PC.")));
         if ("ask".equals(channel) && Build.VERSION.SDK_INT >= 31 && may != null && may.length() == 2 && chat.optInt("yes", -1) == 0 && chat.optInt("no", -1) == 1 && !chat.optBoolean("cut") && said.length() <= 220 && said.split("\n", -1).length <= 4)
             for (int n = 1; n >= 0; n--) {
                 Intent i = new Intent(c, AnswerReceiver.class).setAction("answer." + n + "." + chat.optString("key")).putExtra("pc", pc.id).putExtra("project", chat.optString("project", "-")).putExtra("id", chat.optString("id")).putExtra("key", chat.optString("key")).putExtra("choice", n).putExtra("code", code);

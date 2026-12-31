@@ -20,7 +20,7 @@ h1,h2,h3,p{margin:0}
 .icon{width:48px;height:48px;border-radius:24px;display:grid;place-items:center;flex:none}
 .icon:active,.row:active,.tap:active{background:color-mix(in srgb,var(--ink) 9%,transparent)}
 .btn{min-height:48px;padding:0 22px;border-radius:24px;font-weight:600;background:var(--tint);color:var(--onTint);transition:border-radius .18s}
-.btn.main{background:var(--accent);color:var(--onAccent)}.btn:active{border-radius:14px}.btn:disabled{opacity:.45}
+.btn.main{background:var(--accent);color:var(--onAccent)}.btn.no{background:none;color:var(--ink);box-shadow:inset 0 0 0 1.5px var(--soft)}.btn:active{border-radius:14px}.btn:disabled{opacity:.45}
 .spin{flex:none;display:inline-block;width:18px;height:18px;border-radius:50%;border:2.5px solid var(--line);border-top-color:var(--accent);animation:turn .8s linear infinite;vertical-align:-4px}@keyframes turn{to{transform:rotate(1turn)}}
 .loading{display:flex;align-items:center;gap:10px;color:var(--soft);font-size:14px;min-height:32px}
 #line{position:absolute;left:0;right:0;top:0;height:3px;z-index:6;overflow:hidden;pointer-events:none}#line::after{content:"";position:absolute;inset:0;width:36%;border-radius:2px;background:var(--accent);animation:run 1.2s ease-in-out infinite}@keyframes run{from{transform:translateX(-100%)}to{transform:translateX(280%)}}
@@ -65,8 +65,8 @@ h1,h2,h3,p{margin:0}
 .note{font-size:13px;line-height:1.45;color:var(--soft);padding:2px 6px 0}
 
 .pcPick{display:flex;align-items:center;gap:8px;min-height:44px;max-width:46%;padding:0 10px 0 14px;border-radius:22px;background:var(--tint);color:var(--onTint);font-weight:600;font-size:15px;flex:none}.pcPick span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pcPick svg{width:18px;height:18px}
-#find{width:100%;height:50px;border:0;border-radius:25px;background:var(--card);padding:0 20px;margin:0 0 6px;outline-offset:-2px;-webkit-user-select:text;user-select:text}
-#find::placeholder,textarea::placeholder{color:var(--soft);opacity:1}
+#find{width:100%;min-height:50px;border:0;border-radius:25px;background:var(--card);padding:0 20px;margin:0 0 6px;outline-offset:-2px;-webkit-user-select:text;user-select:text}
+#find::placeholder,textarea::placeholder{color:var(--soft);opacity:1}#find{text-overflow:ellipsis}
 .when{font-size:14px;font-weight:600;color:var(--soft);padding:14px 8px 6px}
 .row{display:block;width:100%;text-align:left;padding:11px 10px;border-radius:18px;min-height:68px}
 .row .l1{display:flex;gap:10px;align-items:baseline}.row strong{flex:1;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.row time{font-size:13px;color:var(--soft);flex:none}
@@ -133,7 +133,7 @@ summary b{font-weight:600;flex:none}summary .d{overflow:hidden;text-overflow:ell
 .question{background:var(--card);border:2px solid var(--warn);border-radius:24px;padding:16px;margin:0 0 16px}
 .question h2{font-size:17px;font-weight:600;margin:0 0 6px}.question pre{background:var(--code);border-radius:14px;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:34vh;overflow-y:auto}.question p{font-size:14px;color:var(--soft);margin:8px 0;overflow-wrap:anywhere}
 .question textarea{background:var(--bg);border-radius:16px;margin:4px 0 12px;padding:12px 14px}
-.acts{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}.acts .btn{flex:1}
+.acts{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}.acts .btn{flex:1}.acts.tall .btn{flex:1 1 100%;padding:12px 20px;line-height:1.35;overflow-wrap:anywhere}
 .hello{padding:10vh 4px 0}.hello h2{font-size:26px;line-height:1.25;font-weight:600;margin:0 0 18px}.hello button{display:flex;gap:14px;align-items:center;width:100%;min-height:60px;text-align:left;padding:8px 16px;border-radius:20px;background:var(--card);margin:0 0 10px}.hello svg{color:var(--accent)}
 #jump{position:absolute;right:16px;top:-58px;width:46px;height:46px;border-radius:23px;background:var(--card);display:grid;place-items:center;box-shadow:0 2px 10px #0004}
 
@@ -214,7 +214,7 @@ dl{display:grid;grid-template-columns:1fr auto;gap:9px 16px;margin:0;padding:12p
   <div class="scroll" id="listScroll">
     <div class="pc" id="pc"></div>
     <div id="others"></div>
-    <input id="find" type="search" placeholder="Search chats and messages" aria-label="Search chats and messages" autocomplete="off">
+    <input id="find" type="search" placeholder="Search chats" aria-label="Search chats and messages" autocomplete="off">
     <div class="tabs" id="tabs" role="radiogroup" aria-label="Which chats to show"></div>
     <div id="rows"></div>
   </div>
