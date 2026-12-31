@@ -22,9 +22,20 @@ Tray program  --starts it, JSON lines--^              -->  LM Studio (loading mo
 | `bridge/local-voice.mjs`, `voice-worker.mjs`, `phonon/` | The voices that run on the PC |
 | `bridge/carryon.mjs` | Sends "carry on" once when a chat was cut off because it was full. Off, unless `settings.json` in the data folder has `"carryOn": true` |
 | `bridge/cert.mjs`, `qr.mjs`, `paths.mjs` | The certificate, QR codes, where files are |
-| `bridge/ui` | The app's screens. `more.js`: chats on the phone. `talk.js`: voice |
+| `bridge/ui` | The app's screens. `net.js`: asking the PC, also over a bad connection. `more.js`: chats on the phone. `talk.js`: voice |
+| `bridge/flow.test.mjs` | The screens against a pretend computer that is slow, silent or gone |
 | `tray` | The program next to the clock (`Tray.cs` and others) and the installer (`Setup.cs`) |
 | `app` | The Android app |
+
+## What the screens promise
+
+Keep these when you change something:
+
+- A message is stored on the phone before it is sent, and only removed when the PC confirmed it. Each one has a key, and the PC takes a key once, so it is always safe to send it again.
+- Nothing looks done before the PC said so: messages, answers to questions, and switches.
+- A request counts as lost when it is silent for too long, not when it takes long. `patience()` in `net.js` sets how long, from how fast the line has been.
+- Loading signs come after 0.4 seconds and are never there for a minimum time, so a fast connection doesn't flicker or wait.
+- Everything that can fail has a way to try again.
 
 ## Run it from the source
 

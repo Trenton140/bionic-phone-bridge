@@ -14,11 +14,18 @@
 
 Bionic is closed, or it was opened the normal way. The app shows a button that opens or restarts it. A restart stops a chat that is still working, so the app asks first.
 
+## On mobile data or a weak connection
+
+Just keep going. A message you send stays in its chat, and goes out when the connection is back. **Weak connection** under the title means that your PC hasn't answered for a while, and the app keeps trying. Chats you opened lately are kept on the phone, so you can read them without a connection.
+
 ## Messages in the app
 
 | Message | What to do |
 |---|---|
 | "There's unsent text in this chat on your PC" | Tap **See and clear it**. The bridge never overwrites text that is in Bionic's box |
+| "It wasn't confirmed, so it may have arrived" | Look in the chat first. **Try again** is safe: your PC takes the same message only once |
+| "The app closed before the files arrived" | Tap **Edit** and add the files again |
+| "This chat runs commands without asking" | In the bridge's menu on your PC, turn on **Allow command approvals away from home**, or change **Commands** in this chat when you're home. See [Remote access](REMOTE.md) |
 | "This chat uses a model on another computer" | Tap the model's name and choose one of this PC |
 | "Free memory is ... and the model needs ..." | Close other programs on your PC, or use a smaller model |
 | "This bridge can't read your version of Bionic" | A Bionic update changed something. Look for a newer bridge |

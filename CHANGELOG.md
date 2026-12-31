@@ -1,5 +1,27 @@
 # What changed
 
+## Next
+
+**New**
+- **All, PC and Phone:** the chat list has three tabs, so you can see the chats you started on your PC and the ones you started on your phone apart. Chats that need you, or are working, are on top. Chats from before this version are under PC. To move one, hold it and choose **List under phone chats**.
+- **Messages can't get lost.** Until your PC has confirmed a message, it stays in its chat and on your phone, with its photos and files. That holds when you leave the chat, lose the connection, change from Wi-Fi to mobile data, or close the app. It goes out by itself, and never twice.
+- Photos and files that you added but didn't send yet are still there when you come back.
+- If your voice recording can't be written down because the connection is gone, it is kept, with **Try again**.
+
+**Better on a slow or broken connection**
+- A chat that hangs no longer holds up the next one you open.
+- When something can't be loaded, the app says why and offers **Try again**, instead of loading forever. After a few seconds it also says that the connection is slow.
+- An answer stays on screen while the app reconnects. Before, it disappeared for a moment.
+- Through a relay, the app notices a connection that went dead, for example in an elevator, and is back soon after you are. Large files also arrive over a slow line.
+- Switches and settings show when they wait for your PC, and only move when your PC has confirmed it.
+- The app no longer fetches its screens again at every start.
+
+**Better to use**
+- Larger text no longer runs off the screen, buttons are easier to hit, and a screen reader stays where you are.
+- The settings are grouped by what is on your PC and what is on this phone. The menu of a chat starts with what you can do with that chat.
+- If your PC no longer knows your phone, the chat list says so and offers **Pair again**.
+- The app comes back to the chat you were in when Android closed it, or when the phone turned dark.
+
 ## 4.8
 
 This is a security update. If you use Bionic Phone, please update both your PC bridge and your phone app. Versions 4.7 and earlier are affected. If you run your own relay (see docs/REMOTE.md), deploy the updated relay worker too.

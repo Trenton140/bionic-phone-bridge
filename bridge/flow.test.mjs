@@ -162,3 +162,11 @@ test('a file goes on from what already arrived', async () => {
   await ctx.upload({ id: 'u-1', begun: true, blob: new Blob([Buffer.alloc(200000)]) }, () => {});
   assert.equal(got[0], 40000); assert.equal(have, 200000);
 });
+
+test('a conversation notices that the PC is gone, instead of thinking forever', async () => {
+  const fake = () => new Node('div'), ctx = vm.createContext({ console, performance, TextDecoder, AbortController, URL, Set, setTimeout: (f, ms) => setTimeout(f, ms / 100), clearTimeout, document: { createElement: t => new Node(t) }, fetch: (_, o) => new Promise((ok, no) => o.signal.addEventListener('abort', () => no(new Error('aborted')))), get: async () => { throw new Error('no connection'); } });
+  ctx.$ = fake; vm.runInContext(fs.readFileSync(path.join(ui, 'talk.js'), 'utf8'), ctx);
+  await assert.rejects(ctx.pcAnswers([{ who: 'you', text: 'Hi' }], true, () => {}, new AbortController().signal), /nolink/);
+  const stop = new AbortController(); ctx.get = async () => ({}); // the PC is there and the model just takes long: keep waiting, until you interrupt it
+  let ended = false; const going = ctx.pcAnswers([{ who: 'you', text: 'Hi' }], true, () => {}, stop.signal).then(() => { ended = true; }); await wait(400); assert.equal(ended, false); stop.abort(); await going;
+});

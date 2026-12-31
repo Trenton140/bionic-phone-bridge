@@ -1197,7 +1197,7 @@ async function deliver(p) {
   if (r.error === 'nofile') { p.arrived = false; if (p.files.every(f => f.blob)) p.files.forEach(f => { f.id = 'u-' + newKey(); }), keepFiles(p.files); else return fail('filesgone', "The files didn't arrive. Add them again."); }
   if (r.error === 'othermodel' && !p.want) { p.want = r.model; if (c.project === 'new') p.made = r.id; return again(); } // this chat uses the other model, so load that one first
   if (r.error === 'busy' && !isNew(c) && !p.queue && !p.edit) { p.queue = true; return again(); } // it started working just now, so wait for it
-  if (r.error) return fail(r.error, r.error === 'noshell' ? "Bionic didn't accept your choice for commands, so the message wasn't sent. Try again." : r.error === 'answersoff' ? "This chat runs commands without asking. From away, that needs remote approvals turned on at your PC, so the message wasn't sent." : why[r.error] ?? "It wasn't sent.");
+  if (r.error) return fail(r.error, r.error === 'noshell' ? "Bionic didn't accept your choice for commands, so the message wasn't sent. Try again." : r.error === 'answersoff' ? "This chat runs commands without asking. From away, that needs \"Allow command approvals away from home\" in the bridge's menu on your PC. The message wasn't sent." : why[r.error] ?? "It wasn't sent.");
   p.state = 'sent'; p.queued = !!r.queued; p.node = null; drawPending(p);
   if (phone?.sent) phone.sent();
   if (isNew(c)) {
