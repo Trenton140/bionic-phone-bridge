@@ -33,8 +33,8 @@ Keep these when you change something:
 
 - A message is stored on the phone before it is sent, and only removed when the PC confirmed it. Each one has a key, and the PC takes a key once, so it is always safe to send it again.
 - When the PC refuses a message, it is kept with the reason and what to do. It is never tried again by itself.
-- An answer to a question fits one appearance of that question. `readAsk` marks each one, and the mark is part of the key. Submit is pressed only when the chosen answer, and no other, is selected. When that can't be read, nothing is pressed.
-- What waits for a computer goes to that computer only, and asks first after a day.
+- An answer to a question fits one appearance of that question. `readAsk` marks each one, and the mark is part of the key. The mark also changes when something is added to the chat. Every press goes to a button inside that question, never to one beside it, in another question, or in the message box, and no key is ever pressed. Submit is pressed only when the chosen answer, and no other, is selected. When any of this can't be shown, nothing is pressed.
+- What waits for a computer goes to that computer only, and asks first after a day. The page of another computer can't change it: `askChat` in the app asks before it is moved or deleted.
 - Nothing looks done before the PC said so: messages, answers to questions, and switches.
 - A request counts as lost when it is silent for too long, not when it takes long. `patience()` in `net.js` sets how long, from how fast the line has been.
 - Loading signs come after 0.4 seconds and are never there for a minimum time, so a fast connection doesn't flicker or wait.

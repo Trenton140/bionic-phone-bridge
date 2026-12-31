@@ -91,7 +91,7 @@ function startTalk() {
   if (!phone?.listen) return toast('Conversations need the newest Bionic Phone app');
   if (sheet.open) return closeThen(startTalk);
   hush(); speaking = false; onPhone();
-  const from = open?.project === 'phone' ? phoneChat(open.id) : null;
+  const there = open?.project === 'phone' ? phoneChat(open.id) : null, from = heldFor(there) ? null : there; // a chat that waits for another computer stays as it is
   const chat = from ?? { id: 'p-' + newKey(), title: '', items: open && open.project !== 'new' ? items.filter(m => m.who === 'you' || m.who === 'qwen').slice(-12).map(m => ({ who: m.who, text: m.text.slice(0, 4000), at: m.at, before: true })) : [], updated: Date.now(), waits: false };
   talking = { chat, saved: !!from, state: 'starting', words: '', told: '', fails: 0, parts: [], at: -1, queue: 0, sources: [], single: !phone.converse };
   history.pushState({ ...history.state, over: undefined, talk: true }, ''); $('talkbox').hidden = false; under(true); roots(); phone.awake?.(true); drawTalk(); glow.start(); hear();
@@ -260,6 +260,7 @@ const nod = /^\W*(uh[ -]?huh|m+h?m+|hm+|yeah|yep|ok(ay)?|right|cool|nice|wow|oh)
 /** What Android tells the page about listening and speaking. Gives true when it was for here. */
 function fromPhone2(kind, data) {
   const t = talking;
+  if (kind === 'chat') { chatDecided(data); return true; }
   if (kind === 'bgMute') { if (t) muteTalk(); return true; } // the notification's button: exactly as if the one on screen had been tapped
   if (kind === 'bgEnd') { if (t) hangUp(t); else phone.talkEnded?.(); return true; }
   if (kind === 'gemini') { const a = asking2.get(data.id); if (a) data.add ? a.add(data.add) : data.error ? a.fail(data.error) : a.end(); return true; }

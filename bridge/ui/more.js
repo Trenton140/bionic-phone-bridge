@@ -9,6 +9,10 @@ let phoneChats = null, later = [];
 const DAY = 864e5, herePc = () => pcs.find(p => p.current)?.id ?? '';
 const waitHere = c => { c.waits = true; if (c.pc?.id !== herePc()) { c.key = null; delete c.home; } c.pc = { id: herePc(), name: thisPc() }; c.since = Date.now(); };
 const waitsHere = c => !!c.waits && c.pc?.id === herePc(), tooOld = c => !!c.waits && Date.now() - (c.since ?? 0) > DAY, goesNow = c => waitsHere(c) && !tooOld(c);
+/** This chat waits for another computer. The app lets no page change it, so moving or deleting it is asked by the app itself. */
+const heldFor = c => !!(c?.waits || c?.refused) && !!c.pc?.id && c.pc.id !== herePc() && !!phone?.askChat;
+function sendHere(p) { if (heldFor(p)) return phone.askChat(p.id, false); delete p.refused; waitHere(p); keepPhone(); draw(); backOnline(); }
+function chatDecided({ id, drop }) { const p = phoneChat(id); if (!p) return; if (!drop) { p.pc = null; return sendHere(p); } dropPhoneChat(id); toast('Deleted'); if (open?.id === id) history.back(); }
 function onPhone() {
   if (!phoneChats) { phoneChats = own.get('chats', []); later = store.get('later', []); }
   return phoneChats.map(c => ({ ...c, held: !!c.refused || waitsHere(c) && tooOld(c), project: 'phone', projectName: 'On this phone', preview: c.items.at(-1)?.text.replace(/\s+/g, ' ').slice(0, 140) ?? '' }));
@@ -32,9 +36,10 @@ async function loadPhoneChat(c) {
 }
 function phoneChatSheet(c) {
   buzz('long');
-  openSheet(() => fillSheet(c.title, action('pen', 'Rename', () => openSheet(() => { const i = el('input', 'field'), d = el('div', 'acts'); i.value = c.title; i.maxLength = 100; i.setAttribute('aria-label', 'Name'); d.style.padding = '0 22px 10px';
-    d.append(button('Cancel', closeOver), button('Save', () => { const p = phoneChat(c.id); if (p && i.value.trim()) { p.title = i.value.trim(); keepPhone(); } closeOver(); }, 'btn main')); fillSheet('Rename', i, d); })),
-  action('x', 'Delete', () => { dropPhoneChat(c.id); toast('Deleted'); }), el('p', 'about', 'This chat is only on this phone.')));
+  const held = heldFor(phoneChat(c.id));
+  openSheet(() => fillSheet(c.title, ...held ? [] : [action('pen', 'Rename', () => openSheet(() => { const i = el('input', 'field'), d = el('div', 'acts'); i.value = c.title; i.maxLength = 100; i.setAttribute('aria-label', 'Name'); d.style.padding = '0 22px 10px';
+    d.append(button('Cancel', closeOver), button('Save', () => { const p = phoneChat(c.id); if (p && i.value.trim()) { p.title = i.value.trim(); keepPhone(); } closeOver(); }, 'btn main')); fillSheet('Rename', i, d); }))],
+  action('x', 'Delete', () => { if (held) return phone.askChat(c.id, true); dropPhoneChat(c.id); toast('Deleted'); }), el('p', 'about', 'This chat is only on this phone.')));
 }
 
 /** Takes over sending when it doesn't go to Bionic right now. Gives false when it does. */
@@ -176,13 +181,13 @@ function laterViews() {
     if (goesNow(p)) return [el('p', 'item foot', `This goes to ${pcName()} as soon as it can be reached.`)];
     const mine = waitsHere(p), e = el('p', 'item foot bad long');
     e.append(el('span', '', mine ? oldWords() : p.pc?.name ? `This waits for ${p.pc.name}. It goes out when you open the app with that computer.` : "This isn't sent yet, because it wasn't written for a particular computer."),
-      button(mine ? 'Send now' : `Send to ${thisPc()}`, () => { waitHere(p); keepPhone(); draw(); backOnline(); }, 'link'));
+      button(mine ? 'Send now' : `Send to ${thisPc()}`, () => sendHere(p), 'link'));
     return [e];
   }
   if (p?.refused && !working) {
     const mine = p.pc?.id === herePc(), e = el('p', 'item foot bad long');
     e.append(el('span', '', mine ? refusedFor(p.refused) : `${p.pc?.name ?? 'Another computer'} refused this, so it is kept here.`), ...(mine && p.refused === 'answersoff' && isAway() ? [button('Change', changeCommands, 'link')] : []),
-      button(!mine ? `Send to ${thisPc()}` : p.refused === 'answersoff' && !isAway() ? 'Send now' : 'Try again', () => { delete p.refused; waitHere(p); keepPhone(); draw(); backOnline(); }, 'link'));
+      button(!mine ? `Send to ${thisPc()}` : p.refused === 'answersoff' && !isAway() ? 'Send now' : 'Try again', () => sendHere(p), 'link'));
     return [e];
   }
   return laterIn(open.id).map(m => { const e = el('div', 'item you wait'), b = el('div', 'say md'), f = el('div', 'foot num'); b.append(render(m.text)); f.append(el('span', '', `Waiting for ${pcName()}`), button('Remove', () => { later = later.filter(x => x !== m); store.set('later', later); setText(text.value || m.text); draw(); }, 'link')); e.append(b, f); return e; });

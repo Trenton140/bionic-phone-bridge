@@ -30,7 +30,7 @@ class Node {
 }
 
 /** One start of the app. saved: what the phone kept from the time before. pc(path, body, signal): what the computer answers. */
-function start(pc, saved = {}, { own = {}, pcs = [] } = {}) {
+function start(pc, saved = {}, { own = {}, pcs = [], more = {} } = {}) {
   const ids = {}, listeners = {}, calls = [], timers = new Set(), body = new Node('body'); body.root = true;
   const byId = id => ids[id] ??= (() => { const n = new Node(['text', 'find'].includes(id) ? 'textarea' : ['sheet', 'big'].includes(id) ? 'dialog' : 'div'); n.id = id; body.append(n); return n; })();
   byId('chat').hidden = true;
@@ -49,7 +49,7 @@ function start(pc, saved = {}, { own = {}, pcs = [] } = {}) {
       return { ok: !out.status, status: out.status ?? 200, headers: { get: () => 'application/json' }, json: async () => out };
     },
   });
-  ctx.window = ctx; ctx.Phone = { load: k => saved[k] ?? '', save: (k, v) => { saved[k] = v; }, ownLoad: k => own[k] ?? '', ownSave: (k, v) => { own[k] = v; }, files: () => true, pcs: () => JSON.stringify(pcs) };
+  ctx.window = ctx; ctx.Phone = { load: k => saved[k] ?? '', save: (k, v) => { saved[k] = v; }, ownLoad: k => own[k] ?? '', ownSave: (k, v) => { own[k] = v; }, files: () => true, pcs: () => JSON.stringify(pcs), ...more };
   for (const f of FILES) vm.runInContext(fs.readFileSync(path.join(ui, f), 'utf8'), ctx, { filename: f });
   return { run: code => vm.runInContext(code, ctx), $: byId, saved, calls, list: () => byId('rows').querySelectorAll('.row'), log: () => byId('log').textContent, open: title => byId('rows').querySelectorAll('.row').find(r => r.textContent.includes(title)).click(), write(t) { byId('text').value = t; byId('text').oninput(); }, send: () => byId('go').click(), fire: k => ctx.dispatchEvent(new Event(k)), close() { for (const t of timers) clearTimeout(t); } };
 }
@@ -199,6 +199,17 @@ test('a new chat waits for the computer it was written for, and goes to another 
   app.run("setText('And the test folder'); goBtn.onclick()"); await wait(60); assert.equal(home.said.size, 0); assert.match(app.log(), /Send it to Home PC first/); // writing in it doesn't move it either
   app.$('log').querySelectorAll('button').find(b => b.textContent === 'Send to Home PC').click();
   assert.ok(await until(() => home.times('Tidy the build folder') === 1)); app.close();
+});
+
+test('a chat that waits for another computer is only moved or deleted by the app itself', async () => {
+  const at = Date.now(), chat = { id: 'p-1', title: 'For work', items: [{ who: 'you', text: 'For work', at }], updated: at, waits: true, since: at, pc: { id: 'work', name: 'Work PC' } }, pcs = [{ id: 'work', name: 'Work PC', current: false }, { id: 'home', name: 'Home PC', current: true }];
+  const own = { chats: JSON.stringify([chat]) }, asked = [], c = computer(), app = start(c.pc, {}, { own, pcs, more: { askChat: (...x) => { asked.push(x); } } }); await until(() => app.list().length === 3);
+  app.open('For work'); assert.ok(await until(() => /This waits for Work PC/.test(app.log()))); app.$('log').querySelectorAll('button').find(b => b.textContent === 'Send to Home PC').click(); await wait(40);
+  assert.deepEqual(asked, [['p-1', false]]); assert.equal(c.said.size, 0); assert.equal(JSON.parse(own.chats)[0].pc.id, 'work'); // nothing happens before the app's own question is answered
+  app.run("phoneChatSheet({ id: 'p-1', title: 'For work' })"); const words = () => app.$('sheet').querySelectorAll('button').map(b => b.textContent); assert.ok(!words().includes('Rename'));
+  app.$('sheet').querySelectorAll('button').find(b => b.textContent.includes('Delete')).click(); app.fire('popstate'); assert.ok(await until(() => asked.length === 2)); assert.deepEqual(asked[1], ['p-1', true]); assert.equal(app.run("phoneChats.length"), 1);
+  app.run("fromPhone('chat', { id: 'p-1', drop: false })"); assert.ok(await until(() => c.times('For work') === 1)); app.close();
+  const two = start(computer().pc, {}, { own: { chats: JSON.stringify([chat]) }, pcs, more: { askChat() {} } }); await until(() => two.list().length === 3); two.run("fromPhone('chat', { id: 'p-1', drop: true })"); assert.equal(two.run('phoneChats.length'), 0); two.close();
 });
 
 test('the computer it was written for gets it by itself', async () => {
