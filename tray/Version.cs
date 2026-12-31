@@ -1,5 +1,5 @@
 using System.Reflection;
 [assembly: AssemblyTitle("Bionic Phone Bridge")]
 [assembly: AssemblyProduct("Bionic Phone Bridge")]
-[assembly: AssemblyVersion("4.6.0.0")]
-[assembly: AssemblyInformationalVersion("4.6")]
+[assembly: AssemblyVersion("4.7.0.0")]
+[assembly: AssemblyInformationalVersion("4.7")]

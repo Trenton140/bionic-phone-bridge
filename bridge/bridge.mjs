@@ -28,6 +28,7 @@ import * as uploads from './uploads.mjs';
 import * as labels from './labels.mjs';
 import { rollBack, fork, carryOn, setShell, SHELL } from './controls.mjs';
 import { machine, setMachine } from './machine.mjs';
+import * as carry from './carryon.mjs';
 import { VERSION, here, dataDir, lmHome, readJson, writeJson } from './paths.mjs';
 import { identity } from './cert.mjs';
 import { qr, asText as qrText } from './qr.mjs';
@@ -533,6 +534,16 @@ setInterval(() => { if (Date.now() - lastAsk < 15000) { checkSend(); look(); } }
 const watchIdle = async () => { try { await idleCheck(status(false).busy || chats().some(c => c.working) || (await questions()).length > 0); } catch (e) { console.error('idle check', e.message); } };
 setInterval(watchIdle, Math.min(60000, (Number(process.env.BIONIC_PHONE_IDLE_MIN) || 30) * 10000)).unref();
 setInterval(async () => { if (Date.now() - lastAsk < 15000) asked = await questions(); }, 2000).unref();
+// Also without the phone: a chat that was cut off because it was full gets one message to carry on. Only with "carryOn": true in settings.json, because it writes by itself.
+const watchFull = async () => {
+  if (settings.carryOn !== true) return;
+  try {
+    const lately = projects().flatMap(p => withDb(p.db, db => db.prepare('SELECT session_id id, committed_head_entry_id head FROM sessions WHERE is_transient = 0 AND parent_session_id IS NULL AND committed_head_entry_id IS NOT NULL AND updated_timestamp > ?').all(Date.now() - 600000)).map(r => ({ ...r, project: p.id, db: p.db })));
+    if (lately.length) await carry.check({ chats: lately, open: withDb, limits: Object.keys(MODELS).map(contextOf), asking: async id => (await questions()).some(q => q.id === id), waiting: outbox.goesOut,
+      send: (project, id, text, still) => sendMessage(project, id, text, [], shown => { const m = byLabel(shown.split('\n')[0].trim()); return still() && (!m || isLoaded(m)); }) });
+  } catch (e) { console.error('carry on', e.message); }
+};
+setInterval(watchFull, 30000).unref();
 function status(asking = true) {
   if (asking && Date.now() - lastAsk > 15000) { pollGpu(); checkSend(); look(); }
   if (asking) lastAsk = Date.now();

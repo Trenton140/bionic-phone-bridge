@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { machine } from './machine.mjs';
-import { dataDir, lms, lmServer, lmPort, readJson, writeJson } from './paths.mjs';
+import { dataDir, lmHome, lms, lmServer, lmPort, readJson, writeJson } from './paths.mjs';
 
 const run = (file, args, timeout) => new Promise(ok => execFile(file, args, { windowsHide: true, timeout, maxBuffer: 1e7 }, (err, out, bad) => ok({ err, out: String(out), bad: String(bad) })));
 const parse = s => { try { return JSON.parse(s); } catch { return null; } };
@@ -45,9 +45,19 @@ const settingsFile = path.join(dataDir, 'settings.json');
 export const settings = { idleUnload: true, geminiVoice: true, model: null, ...readJson(settingsFile, {}) };
 export function setSetting(name, value) { settings[name] = value; writeJson(settingsFile, settings, 2); }
 const first = () => MODELS[settings.model] ? settings.model : Object.keys(MODELS)[0] ?? null;
-// How much the loaded model really holds, as LM Studio reports it. Remembered for when it isn't loaded.
-export const contextOf = key => settings.contexts?.[key] ?? MODELS[key]?.context ?? 32768;
-function learn(key, n) { if (MODELS[key] && Number.isInteger(n) && n > 0 && settings.contexts?.[key] !== n) setSetting('contexts', { ...settings.contexts, [key]: n }); }
+// How much the loaded model really holds, as LM Studio reports it. What it will hold the next time is in LM Studio's saved settings for it. Without those, the last size is remembered.
+// A tool may load it smaller for a moment, for itself: that says nothing about the next time.
+let live = {};
+function savedSize(key) { try { const n = JSON.parse(fs.readFileSync(path.join(lmHome, '.internal', 'user-concrete-model-default-config', ...key.split('/')) + '.json', 'utf8')).load.fields.find(f => f.key === 'llm.load.contextLength')?.value; return Number.isInteger(n) && n > 0 ? n : null; } catch { return null; } }
+export const contextOf = key => live[key] ?? settings.contexts?.[key] ?? MODELS[key]?.context ?? 32768;
+function learn(list) {
+  live = {};
+  for (const [key, now] of list) {
+    if (!MODELS[key] || !Number.isInteger(now) || now <= 0) continue;
+    live[key] = now; const n = savedSize(key) ?? now;
+    if (settings.contexts?.[key] !== n) setSetting('contexts', { ...settings.contexts, [key]: n });
+  }
+}
 const current = () => seen?.loaded.find(k => MODELS[k]) ?? null;
 let idleSince = 0; // 0 while it is in use or not loaded
 // inUse: a chat is still running, or a question is waiting for an answer
@@ -71,7 +81,7 @@ async function look0() {
   try {
     const { data } = await (await fetch(lmServer() + '/api/v0/models', { signal: AbortSignal.timeout(3000) })).json();
     const loaded = data.filter(m => m.state === 'loaded');
-    for (const m of loaded) learn(m.id, m.loaded_context_length);
+    learn(loaded.map(m => [m.id, m.loaded_context_length]));
     let ids = loaded.filter(m => m.type !== 'embeddings').map(m => strip(m.id));
     // One that isn't in the list is new here, or belongs to another computer.
     if (ids.some(k => !MODELS[k])) { await findModels(); ids = ids.filter(k => MODELS[k]); }
@@ -80,13 +90,13 @@ async function look0() {
     // LM Studio's server is off, as it is after every restart. Its engine shows whether anything is loaded at all; only then is "lms" asked, because it would start LM Studio.
     const { err, out } = await run('tasklist', ['/FI', 'IMAGENAME eq llama-server.exe', '/NH', '/FO', 'CSV'], 5000);
     if (err) return;
-    if (!/llama-server/i.test(out)) { seen = { loaded: [] }; return; }
+    if (!/llama-server/i.test(out)) { live = {}; seen = { loaded: [] }; return; }
     if (seen && Date.now() - psAt < 10000) return;
     psAt = Date.now();
     const ps = await run(lms, ['ps', '--json'], 20000);
     if (ps.err) return;
     const list = localOnly(ps.out);
-    for (const m of list) learn(m.modelKey, m.contextLength);
+    learn(list.map(m => [m.modelKey, m.contextLength]));
     if (list.some(m => !MODELS[m.modelKey])) await findModels();
     seen = { loaded: list.map(m => m.modelKey) };
   }

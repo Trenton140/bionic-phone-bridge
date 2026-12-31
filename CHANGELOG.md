@@ -3,10 +3,11 @@
 ## 4.7
 
 **New**
-- A conversation keeps going when you put the app away (Android 13 and newer). A notification shows what is happening, with Mute and End buttons, and tapping it brings you back.
+- A conversation keeps going when you put the app away (Android 13 and newer). A notification shows what is happening, with Mute and Hang Up buttons, and tapping it brings you back.
 
 **Better**
 - Muting no longer deletes what you just said. Everything you said before you tapped Mute still goes to the model, down to the last word.
+- The size of a model isn't remembered wrongly anymore when another program loads it smaller for a moment.
 
 ## 4.6
 
