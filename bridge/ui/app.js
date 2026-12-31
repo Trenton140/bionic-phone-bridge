@@ -1110,7 +1110,7 @@ function keepSendings() {
 }
 function clearPending(p) { sendings = sendings.filter(x => x !== p); keepSendings(); drawSend(); listKey = ''; }
 /** The open chat got its real place, for example in Bionic. */
-function becomes(c) { open = wantOpen = c; history.replaceState({ ...history.state, chat: c }, ''); $('title').textContent = c.title; }
+function becomes(c) { open = wantOpen = c; history.replaceState({ ...history.state, chat: c }, ''); $('title').textContent = c.title; if (!isNew(c)) phone?.viewing?.(JSON.stringify({ id: c.id, project: c.project, title: c.title })); }
 const lastYou = () => items.findLast(m => m.who === 'you');
 /** Whether the chat itself already shows this message. */
 const landed = p => { const m = lastYou(); return !!m && (m.entry ?? null) !== (p.last ?? null) && (p.state === 'sent' || !p.edit && !!p.text && m.text?.trim() === p.text); };
