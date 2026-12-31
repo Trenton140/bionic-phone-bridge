@@ -37,7 +37,13 @@ export const setChat = (project, id, { model, quant, level }) => withChat(projec
   // The same name can also be offered by another computer, or in another size, so that is checked too.
   const right = s => s.model === model && !remote(s.aria) && (!quant || s.title.includes(quant));
   const until = async test => { for (let i = 0; i < 15; i++) { if (test(await now())) return true; await wait(120); } return false; };
-  try {
+  const closeMenus = async () => {
+    for (let i = 0; i < 4 && await c.run(menuOpen).catch(() => false); i++) {
+      for (const type of ['keyDown', 'keyUp']) await c.cmd('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }).catch(() => {});
+      await wait(200);
+    }
+  };
+  const choose = async () => {
     if (model && !right(await now())) {
       if (!await click('button') || !await click('local') || !await click('model', model, quant) || !await until(right)) throw new SendError('nochoice');
     }
@@ -48,10 +54,18 @@ export const setChat = (project, id, { model, quant, level }) => withChat(projec
     }
     const { model: m, level: l } = await now();
     return { model: m, level: l, id: chatId };
-  } finally {
-    for (let i = 0; i < 4 && await c.run(menuOpen).catch(() => false); i++) {
-      for (const type of ['keyDown', 'keyUp']) await c.cmd('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }).catch(() => {});
-      await wait(200);
+  };
+  let wide = false;
+  try {
+    try { return await choose(); } catch (e) {
+      if (!['nolevel', 'nochoice'].includes(e.code)) throw e;
+      // When Bionic's panes are very narrow, the model button folds up and can't be used. So once more, with the page laid out wider for a moment.
+      await closeMenus(); wide = true;
+      await c.cmd('Emulation.setDeviceMetricsOverride', { width: 2400, height: 0, deviceScaleFactor: 0, mobile: false }); await wait(1200);
+      return await choose();
     }
+  } finally {
+    await closeMenus();
+    if (wide) await c.cmd('Emulation.clearDeviceMetricsOverride').catch(() => {});
   }
 });

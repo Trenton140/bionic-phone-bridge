@@ -8,6 +8,7 @@
 **Better**
 - Muting no longer deletes what you just said. Everything you said before you tapped Mute still goes to the model, down to the last word.
 - The size of a model isn't remembered wrongly anymore when another program loads it smaller for a moment.
+- Changing the model or thinking level also works when Bionic's window is very narrow.
 
 ## 4.6
 
