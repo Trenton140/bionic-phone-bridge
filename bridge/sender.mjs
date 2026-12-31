@@ -287,6 +287,7 @@ async function deliver(project, id, text, photos, allowed, enforce) {
     for (let i = 0; i < 20 && !(s.ready && tight(s.text) === tight(label + text)); i++) { await wait(150); s = await c.run(box, id); }
     if (tight(s.text ?? '') !== tight(label + text)) throw new SendError('mismatch');
     if (!s.ready) throw new SendError('busy');
+    guardShell(s.shell, enforce); // the mode may have changed while typing; re-check on the fresh read right before sending
     await c.run(box, id, 'send');
     for (let i = 0; i < 25; i++) { await wait(200); s = await c.run(box, id); if (s.found === 1 && !s.text && !s.photos) { mine = false; return id; } }
     // Everything is still in the box and the button still says Send: it certainly didn't go out.

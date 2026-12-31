@@ -981,7 +981,7 @@ const handleRequest = async (req, res, viaTunnel) => {
         if (isId(project) && isId(id) && workingNow(project, id)) { // "Send now" stops the model first
           try { await stopChat(project, id); } catch (e) { if (e.code !== 'notrunning') { outbox.add(m, true); return send(res, 409, { error: e.code ?? 'failed' }); } }
         }
-        m.viaTunnel = m.viaTunnel || viaTunnel; // a message sent on from away is treated as from away, whoever queued it
+        m.viaTunnel = viaTunnel; // the origin that matters is where THIS request came from: a message refused from away is sent on once a home request delivers it, and a home-queued message sent on from away is gated
         const r = await sendNow(m);
         if (r.body.error) { outbox.add(m, true); outbox.hold(m.id, r.body.error); }
         return send(res, r.code, r.body);
