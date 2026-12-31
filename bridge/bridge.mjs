@@ -427,10 +427,10 @@ const chatFile = (projectId, sessionId, asked) => {
   let root = projects().find(p => p.id === projectId)?.folder;
   if (!root || !openSession(projectId, sessionId, () => true)) return null;
   let f = findFile(root, asked);
-  if (!f && path.isAbsolute(asked ?? '')) { // files you sent, and files the model actually attached to its answer, may be elsewhere. Only those exact files.
+  if (!f && path.isAbsolute(asked ?? '')) { // files you sent, and files the model attached to its answer, may be elsewhere. Only those exact files.
     const want = path.resolve(asked).toLowerCase();
-    const ok = openSession(projectId, sessionId, (db, s) => {
-      const requested = new Set(), approved = new Set();
+    const kind = openSession(projectId, sessionId, (db, s) => {
+      const requested = new Set(), approved = new Set(); let scratch = false;
       for (const r of db.prepare(CHAIN).all(s.head, 3000)) {
         if (!/user-attachment|attach_file|bionic-attached|"type":"redirect"/.test(r.entry_json)) continue;
         const rawE = JSON.parse(r.entry_json);
@@ -439,12 +439,19 @@ const chatFile = (projectId, sessionId, asked) => {
         for (const x of e.message.parts ?? []) {
           if (x.type === 'toolCallRequest' && x.name === 'attach_file' && typeof x.parameters?.path === 'string' && path.isAbsolute(x.parameters.path) && path.resolve(x.parameters.path).toLowerCase() === want) requested.add(x.uniqueToolCallId);
           else if (x.type === 'toolCallResult' && requested.has(x.uniqueToolCallId) && /bionic-attached:\/\//.test(resultText(x))) approved.add(x.uniqueToolCallId);
-          else if (e.message.role === 'user' && x.type === 'text' && sentFiles(x.text ?? '').some(a => inScratch(a.path) && path.resolve(a.path).toLowerCase() === want)) return true;
+          else if (e.message.role === 'user' && x.type === 'text' && sentFiles(x.text ?? '').some(a => inScratch(a.path) && path.resolve(a.path).toLowerCase() === want)) scratch = true;
         }
       }
-      return approved.size > 0;
+      return approved.size > 0 ? 'attached' : scratch ? 'scratch' : false;
     });
-    if (ok) { root = path.dirname(path.resolve(asked)); f = findFile(root, path.basename(asked)); }
+    // A file you sent yourself is served from where it sits. A file the model attached is served only if it is inside this chat's work folder, so a phone can't pull a file from elsewhere on the PC.
+    if (kind === 'scratch') { root = path.dirname(path.resolve(asked)); f = findFile(root, path.basename(asked)); }
+    else if (kind === 'attached') {
+      try {
+        const base = fs.realpathSync.native(root), full = fs.realpathSync.native(path.resolve(asked));
+        if (full.toLowerCase() === base.toLowerCase() || full.toLowerCase().startsWith(base.toLowerCase() + path.sep)) f = findFile(path.dirname(full), path.basename(full));
+      } catch { /* gone */ }
+    }
   }
   return f && { root, ...f };
 };
@@ -560,6 +567,8 @@ let lastAsk = 0;
 const timers = [];
 const trackTimer = t => { t.unref?.(); timers.push(t); return t; };
 const stopTimers = () => { for (const t of timers) clearInterval(t); timers.length = 0; };
+process.on('uncaughtException', e => console.error(new Date().toISOString(), 'uncaught', e?.stack || e?.message || e));
+process.on('unhandledRejection', e => console.error(new Date().toISOString(), 'unhandled', e?.stack || e?.message || e));
 process.once('SIGINT', () => { tunnel?.close(); stopTimers(); server.close(); process.exit(0); });
 process.once('SIGTERM', () => { tunnel?.close(); stopTimers(); server.close(); process.exit(0); });
 trackTimer(setInterval(() => { if (Date.now() - lastAsk < 15000) pollGpu(); }, 4000));
@@ -879,7 +888,7 @@ const handleRequest = async (req, res, viaTunnel) => {
         try {
           if (action === 'skill' && typeof id === 'string' && typeof on === 'boolean') { await addons.setSkill(id, on); return send(res, 200, { ok: true, ...addons.list() }); }
           if (action === 'mcp' && typeof id === 'string' && typeof on === 'boolean') { const said = await addons.setConnection(id, on); return send(res, 200, { ok: true, said, ...addons.list() }); }
-          if (action === 'add-mcp' && typeof name === 'string' && name.trim() && name.length <= 60 && typeof value === 'string' && value.length <= 500 && /^https?:\/\/[^\s"<>]+$/i.test(value)) { const r = await addons.addConnection(name.trim(), value.trim()); console.log(`${new Date().toLocaleTimeString()}  An MCP connection was added from your phone`); return send(res, 200, { ok: true, said: r.said, ...addons.list() }); }
+          if (action === 'add-mcp' && typeof name === 'string' && name.trim() && name.length <= 60 && typeof value === 'string' && value.length <= 500 && /^https?:\/\/[^\s"<>]+$/i.test(value)) { if (!mayApprove(viaTunnel)) return send(res, 403, { error: 'answersoff' }); const r = await addons.addConnection(name.trim(), value.trim()); console.log(`${new Date().toLocaleTimeString()}  An MCP connection was added from your phone`); return send(res, 200, { ok: true, said: r.said, ...addons.list() }); }
           if (action === 'remove-mcp' && typeof id === 'string') { await addons.removeConnection(id); return send(res, 200, { ok: true, ...addons.list() }); }
         } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
         return send(res, 400, { error: 'bad' });

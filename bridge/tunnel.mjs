@@ -72,6 +72,7 @@ export function createTunnel({
     if (type === MUX.REQ_HEAD) {
       let meta;
       try { meta = JSON.parse(payload.toString('utf8')); } catch { return; }
+      if (!meta || typeof meta !== 'object') return;
       const method = typeof meta?.method === 'string' ? meta.method.toUpperCase() : 'GET';
       const reqPath = typeof meta?.path === 'string' ? meta.path : '/';
       if (!reqPath.startsWith('/') || reqPath.startsWith('/pair/')) {
@@ -160,6 +161,7 @@ export function createTunnel({
   const handleText = raw => {
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
+    if (!msg || typeof msg !== 'object') return;
     if (msg.t === 'ready') {
       backoff = 2000;
       setState('connected');
@@ -196,7 +198,7 @@ export function createTunnel({
       sendControl({ t: 'kick', conn: connId });
       return;
     }
-    handleMux(connId, c, plain);
+    try { handleMux(connId, c, plain); } catch { dropConn(connId); sendControl({ t: 'kick', conn: connId }); }
   };
 
   const scheduleReconnect = () => {
@@ -221,9 +223,11 @@ export function createTunnel({
     };
     socket.onmessage = ev => {
       if (ws !== socket) return;
-      if (typeof ev.data === 'string') handleText(ev.data);
-      else if (ev.data instanceof ArrayBuffer) handleBinary(Buffer.from(ev.data));
-      else if (ArrayBuffer.isView(ev.data)) handleBinary(Buffer.from(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength));
+      try {
+        if (typeof ev.data === 'string') handleText(ev.data);
+        else if (ev.data instanceof ArrayBuffer) handleBinary(Buffer.from(ev.data));
+        else if (ArrayBuffer.isView(ev.data)) handleBinary(Buffer.from(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength));
+      } catch (e) { console.error('relay frame', e.message); }
     };
     const onDown = () => {
       if (ws !== socket) return;
