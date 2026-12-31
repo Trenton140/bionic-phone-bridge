@@ -4,7 +4,7 @@ import path from 'node:path';
 import { dataDir, readJson, writeJson } from './paths.mjs';
 
 const file = path.join(dataDir, 'machine.json');
-export const DEFAULT_RELAY = 'wss://bionic-phone-relay.trentontong1.workers.dev';
+export const DEFAULT_RELAY = ''; // no relay ships by default: deploy your own worker (docs/REMOTE.md) and set it as a custom relay
 const usual = {
   name: os.hostname(),
   answers: false,       // may a paired phone answer Bionic's questions, such as allowing a command?

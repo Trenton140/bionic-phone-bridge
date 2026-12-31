@@ -20,17 +20,17 @@ Phone (cellular / any Wi-Fi) ──outbound TLS──▶ Blind Relay ◀──ou
 - **Command approvals are off by default remotely:** even if you allow command approvals on home Wi-Fi, remote approvals stay blocked unless you separately enable **Allow command approvals away from home**.
 - **LAN-first:** the app always tries your home Wi-Fi first and only falls back to the relay when it can't reach your PC directly.
 
-## Quick Start (One-Click Default Relay)
+## Set Up Away Access
 
-Bionic Phone includes a built-in end-to-end encrypted blind relay (`wss://bionic-phone-relay.trentontong1.workers.dev`) so you don't need to host anything yourself:
+No relay is bundled with the app: you deploy your own end-to-end encrypted blind relay on your own Cloudflare account (free) or a VPS, then point the bridge at it. The relay only forwards encrypted bytes; it never sees your tokens, chats, files or keys.
 
-1. **On your PC:** during install, leave **Work away from home without a VPN** checked — or after updating, click the tray icon next to the clock and turn on **Settings > Work away from home without a VPN**.
-2. **On your phone:** open the updated Bionic Phone app once while on **home Wi-Fi** so it automatically learns your PC's relay address.
-3. From then on, when you leave home (cellular data or another Wi-Fi), the app switches to the E2EE relay automatically.
+1. **Deploy a relay** (see below) on your own account.
+2. **On your PC:** click the tray icon next to the clock and set **Settings > Custom relay address...** to your relay's URL.
+3. **On your phone:** open the app once on **home Wi-Fi** so it learns your PC. From then on, when you leave home, the app uses the relay automatically.
 
-## Self-Host Your Own Relay (Optional)
+## Deploy Your Own Relay
 
-If you prefer to run your own relay on your own Cloudflare account or VPS:
+Run your own relay on your own Cloudflare account or VPS:
 
 ### Option 1: Free Cloudflare Worker (SQLite + WebSocket Hibernation)
 
@@ -40,7 +40,7 @@ If you prefer to run your own relay on your own Cloudflare account or VPS:
    npx wrangler login
    npx wrangler deploy
    ```
-2. Click the tray icon → **Settings > Custom relay address...** and paste the `https://bionic-phone-relay.<your-subdomain>.workers.dev` URL Wrangler prints.
+2. Click the tray icon → **Settings > Custom relay address...** and paste the `https://<your-worker>.<your-subdomain>.workers.dev` URL Wrangler prints.
 
 ### Option 2: Self-Host the Node.js Relay
 

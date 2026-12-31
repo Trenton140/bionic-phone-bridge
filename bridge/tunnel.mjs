@@ -70,6 +70,7 @@ export function createTunnel({
       return;
     }
     if (type === MUX.REQ_HEAD) {
+      if (c.streams.size >= 128) { sendEncrypted(connId, c, encodeMux(MUX.RST, streamId)); return; } // one phone connection can't open unlimited streams
       let meta;
       try { meta = JSON.parse(payload.toString('utf8')); } catch { return; }
       if (!meta || typeof meta !== 'object') return;

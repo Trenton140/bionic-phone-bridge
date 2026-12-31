@@ -23,7 +23,7 @@ A paired phone can read your Bionic chats and send messages to a model that may 
 
 | What | Where it goes | When |
 |---|---|---|
-| Chats and files | Your paired phones, and another of your PCs when you move a chat | Always over your own network or VPN |
+| Chats and files | Your paired phones, and another of your PCs when you move a chat | Over your own network or VPN, or an end-to-end encrypted relay you set up for use away from home |
 | Your voice | Your phone's speech recognition, usually Google's | When you talk or dictate |
 | Voice recordings | Google Gemini | Only with a Gemini key on your PC |
 | Text that is read aloud | Google Gemini | Only with a Gemini key and a Gemini voice |

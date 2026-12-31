@@ -89,7 +89,7 @@ static class Firewall {
     /** Lets phones on this network in, and nobody else. With vpn: also phones that come in through a VPN. */
     public static int Apply(bool vpn) {
         Sh("delete rule name=all dir=in program=\"" + App.Node + "\""); // an old "block" would win from the new "allow"
-        string from = "localsubnet" + (vpn ? ",10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10" : ""), to = " dir=in action=allow program=\"" + App.Node + "\" localport=" + App.Port + " remoteip=" + from;
+        string from = "localsubnet" + (vpn ? ",10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10" : ""), to = " dir=in action=allow program=\"" + App.Node + "\" localport=" + App.Port + " profile=private,domain remoteip=" + from; // never open the port on a Public network
         return Sh("add rule name=\"" + Rule + "\"" + to + " protocol=TCP") + Sh("add rule name=\"" + Rule + "\"" + to + " protocol=UDP");
     }
     public static bool Exists() {

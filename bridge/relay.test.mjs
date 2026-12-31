@@ -299,3 +299,17 @@ test('E2E blind relay: revoking a paired phone disconnects it immediately and bl
     /closed 4403/
   );
 });
+
+test('relay client ignores malformed frames without crashing', () => {
+  let sock;
+  const tunnel = createTunnel({
+    relayUrl: 'wss://example.invalid', pcId: 'a'.repeat(64), pcSecret: 'b'.repeat(64),
+    getPhones: () => [], dispatch: () => {},
+    wsFactory: () => (sock = { readyState: 1, send() {}, close() {} }),
+  });
+  const feed = d => assert.doesNotThrow(() => sock.onmessage({ data: d }));
+  for (const d of ['null', '5', '"x"', 'not json', JSON.stringify({ t: 'msg', conn: 1, data: 'null' }), JSON.stringify({ t: 'msg', conn: 2, data: '{bad' })]) feed(d);
+  feed(new ArrayBuffer(1));
+  feed(new Uint8Array([0, 0, 1]).buffer);
+  tunnel.close();
+});
