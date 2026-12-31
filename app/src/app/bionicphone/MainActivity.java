@@ -41,7 +41,6 @@ public class MainActivity extends Activity {
     private final java.util.Set<String> stopped = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
     private static int downloads;
     private static volatile MainActivity instance; // the one on screen, if any
-    private static final java.util.Deque<String> pendingTalk = new java.util.ArrayDeque<>(); // Mute and End tapped before the page could hear them
     private android.media.MediaRecorder recorder;
     private java.io.File recorded;
 
@@ -69,17 +68,15 @@ public class MainActivity extends Activity {
 
     // ---- opened from a notification, the share menu or the icon's shortcut ----
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); setIntent(i); take(i); }
-    /** The notification's Mute and End buttons. Delivered at once when the page is ready, held until then otherwise. */
+    /** The notification's Mute and End buttons. */
     static void askTalk(Context c, String kind) {
         MainActivity m = instance;
         if (m != null && m.pageReady && m.web != null) { m.tell(kind, "null"); return; }
-        synchronized (pendingTalk) { pendingTalk.addLast(kind); }
-        if ("bgEnd".equals(kind) && m == null) TalkService.stop(c); // no page to hang up: at least stop the service
+        TalkService.stop(c); // without its page there is no conversation anymore
     }
-    private void flushPendingTalk() { String k; synchronized (pendingTalk) { while ((k = pendingTalk.pollFirst()) != null) tell(k, "null"); } }
     private void take(Intent i) {
         String action = i == null || i.getAction() == null ? "" : i.getAction();
-        if (voice != null && voice.active() && action.endsWith(".OPEN")) return; // don't pull the page out from under a conversation
+        if (TalkService.going() && action.endsWith(".OPEN")) return; // don't pull the page out from under a conversation
         try {
             if (action.endsWith(".NEW")) tell("new", "null");
             else if (action.endsWith(".OPEN") && i.hasExtra("pc") && !use(i.getStringExtra("pc"))) return; // that computer was removed
@@ -96,7 +93,7 @@ public class MainActivity extends Activity {
     private boolean use(String id) {
         Pcs.One p = Pcs.get(prefs, id);
         if (p == null) return false;
-        if (voice != null && voice.active() && p != pc) return false; // a conversation is going: switching would destroy its page without saving it. Hang up first.
+        if (TalkService.going() && p != pc) return false; // a conversation is going: switching would destroy its page without saving it. Hang up first.
         if (pc == p && web != null && !alone) return true;
         Pcs.use(prefs, id);
         pc = p; alone = false;
@@ -154,10 +151,12 @@ public class MainActivity extends Activity {
         /** The conversation is over. This, and only this, stops its service; closing the microphone for a mute must not. */
         @JavascriptInterface public void talkEnded() { runOnUiThread(() -> TalkService.stop(MainActivity.this)); }
         /** What the conversation is doing, for the notification. */
-        @JavascriptInterface public void talkStatus(String text, boolean isMuted, boolean canMute) { TalkService.status(text, isMuted, canMute); }
+        @JavascriptInterface public void talkStatus(String text, boolean isMuted, boolean canMute) { runOnUiThread(() -> TalkService.status(text, isMuted, canMute)); }
         /** Only in a test build: a recording instead of the microphone. */
         @JavascriptInterface public void hearFile(String path) { if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) runOnUiThread(() -> { try { voice.converse(false, null); voice.converse(true, new java.io.FileInputStream(path)); } catch (java.io.IOException e) { tell("toast", org.json.JSONObject.quote(e.toString())); } }); }
-        @JavascriptInterface public void timer(int seconds, String label) { runOnUiThread(() -> { try { startActivity(new Intent(android.provider.AlarmClock.ACTION_SET_TIMER).putExtra(android.provider.AlarmClock.EXTRA_LENGTH, seconds).putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, label).putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)); } catch (ActivityNotFoundException | SecurityException e) { tell("toast", "\"This phone's clock app can't set timers for other apps\""); } }); }
+        @JavascriptInterface public void timer(int seconds, String label) { runOnUiThread(() -> { try {
+            Intent t = new Intent(android.provider.AlarmClock.ACTION_SET_TIMER).putExtra(android.provider.AlarmClock.EXTRA_LENGTH, seconds).putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, label).putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true);
+            if (showing) startActivity(t); else TalkService.timer(MainActivity.this, t, seconds, label); } catch (ActivityNotFoundException | SecurityException e) { tell("toast", "\"This phone's clock app can't set timers for other apps\""); } }); }
         @JavascriptInterface public void stopListening() { voice.stopListening(false); }
         @JavascriptInterface public void stopListening(boolean answer) { voice.stopListening(answer); }
         @JavascriptInterface public void awake(boolean on) { runOnUiThread(() -> { if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); }); }
@@ -224,7 +223,7 @@ public class MainActivity extends Activity {
             try { for (int k = 0; k < n.length; k++) o.put(n[k], String.format(java.util.Locale.ROOT, "#%06x", getColor(c[k]) & 0xffffff)); } catch (org.json.JSONException ignored) { }
             return o.toString();
         }
-        @JavascriptInterface public void ready() { runOnUiThread(() -> { pageReady = true; if (waitingKind != null) { String k = waitingKind; waitingKind = null; tell(k, waitingData); } flushPendingTalk(); }); }
+        @JavascriptInterface public void ready() { runOnUiThread(() -> { pageReady = true; if (waitingKind != null) { String k = waitingKind; waitingKind = null; tell(k, waitingData); } }); }
         @JavascriptInterface public void canGoBack(boolean yes) { runOnUiThread(() -> { pageBack = yes; hookBack(); }); }
         @JavascriptInterface public void busy(String json) { if (mine != null) WatchService.busy(mine.id, json); }
         @JavascriptInterface public void haptic(String kind) {
@@ -680,13 +679,13 @@ public class MainActivity extends Activity {
             if (gone) { runOnUiThread(() -> { if (web == current) showOffline("This phone is no longer paired with " + using.name + ". Choose Repair this connection."); }); return; }
             if (now == null) return; // the page itself keeps trying
             boolean moved = !now.equals(host), newer = Screens.update(this, prefs, using);
-            runOnUiThread(() -> { if (web != current || voice.active()) return; // a conversation wins over a move or a reload: the page keeps trying on its own
+            runOnUiThread(() -> { if (web != current || TalkService.going()) return; // a conversation wins over a move or a reload: the page keeps trying on its own
                 if (moved) showChats(); else if (newer) web.reload(); });
         }).start();
     }
     private void showNote(String title, String words) { LinearLayout col = column(); col.addView(text(title, 26, R.color.ink, true)); col.addView(text(words, 16, R.color.soft, false)); show(col, null); }
 
-    private void closeWeb() { pageReady = pageBack = false; synchronized (pendingTalk) { pendingTalk.clear(); } TalkService.stop(this); if (voice != null) { voice.converse(false, null); voice.hush(); } if (web != null) { root.removeView(web); web.destroy(); web = null; } hookBack(); }
+    private void closeWeb() { pageReady = pageBack = false; TalkService.stop(this); if (voice != null) { voice.converse(false, null); voice.hush(); } if (web != null) { root.removeView(web); web.destroy(); web = null; } hookBack(); }
     @Override protected void onStop() {
         // Keep an eye on a running task only while you're away from the app, and only if there is one.
         if (!WatchService.WORK.isEmpty() && prefs.getBoolean("notify", false) && mayNotify() && !isChangingConfigurations())
@@ -698,11 +697,11 @@ public class MainActivity extends Activity {
     @Override protected void onPause() {
         if (recorder != null) endRecording(false, "Recording stopped because you left the app");
         super.onPause();
-        boolean talking = voice != null && voice.active(); // a conversation still going: its microphone and its streaming must go on while the app is away
+        boolean talking = TalkService.going(); // a conversation still going: its microphone and its streaming must go on while the app is away
         if (!talking) { voice.stopListening(false); voice.converse(false, null); }
         if (web != null && !talking) web.onPause();
     }
-    @Override protected void onResume() { super.onResume(); getSystemService(android.app.NotificationManager.class).cancelAll(); if (TalkService.on()) TalkService.refresh(); if (web != null) { web.onResume(); tell("back", "null"); } }
+    @Override protected void onResume() { super.onResume(); getSystemService(android.app.NotificationManager.class).cancelAll(); if (web != null) { web.onResume(); tell("back", "null"); } }
     @Override protected void onDestroy() { TalkService.stop(this); voice.close(); if (scan != null) scan.close(); looking++; closeWeb(); if (instance == this) instance = null; super.onDestroy(); }
     @SuppressWarnings("deprecation") @Override public void onBackPressed() { if (backTo != null) backTo.run(); else if (web != null && pageBack) web.evaluateJavascript("history.back()", null); else super.onBackPressed(); }
 

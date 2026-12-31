@@ -106,6 +106,12 @@ function endTalk() {
   const now = { id: t.chat.id, project: 'phone', title: t.chat.title };
   if (open?.id === now.id) loadPhoneChat(open); else setTimeout(() => { if (open) { history.replaceState({ chat: now }, ''); show(now); } else go(now); }, 60);
 }
+/** Ends it the way the X does, also when the list of voices is open on top. */
+function hangUp(t) {
+  const back = () => history.state?.talk ? history.back() : endTalk();
+  if (sheet.open) closeThen(back); else back();
+  setTimeout(() => { if (talking === t) endTalk(); }, 1500);
+}
 function hear() {
   const t = talking; if (!t || t.muted) return;
   t.state = 'listening'; t.words = ''; t.turn = null; drawTalk(); earsOpen(t);
@@ -225,7 +231,7 @@ const nod = /^\W*(uh[ -]?huh|m+h?m+|hm+|yeah|yep|ok(ay)?|right|cool|nice|wow|oh)
 function fromPhone2(kind, data) {
   const t = talking;
   if (kind === 'bgMute') { if (t) muteTalk(); return true; } // the notification's button: exactly as if the one on screen had been tapped
-  if (kind === 'bgEnd') { if (t) endTalk(); else phone.talkEnded?.(); return true; }
+  if (kind === 'bgEnd') { if (t) hangUp(t); else phone.talkEnded?.(); return true; }
   if (kind === 'gemini') { const a = asking2.get(data.id); if (a) data.add ? a.add(data.add) : data.error ? a.fail(data.error) : a.end(); return true; }
   if (kind === 'key') { if (sheet.open && sheetDraw === drawVoice) drawVoice(); drawSend(); return true; }
   if (kind === 'loud') { if (t && !t.micOff) { $('orb').style.setProperty('--loud', data); glow.you = Number(data); } return true; }
