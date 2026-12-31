@@ -1,5 +1,10 @@
 # What changed
 
+## 4.7
+
+**New**
+- A conversation keeps going when you put the app away (Android 13 and newer). A notification shows what is happening, with Mute and End buttons, and tapping it brings you back.
+
 ## 4.6
 
 **Better**
