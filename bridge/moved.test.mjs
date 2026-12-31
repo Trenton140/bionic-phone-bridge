@@ -61,3 +61,36 @@ test('tokens, plan, and keepLatest behave predictably', () => {
   const cut = moved.keepLatest(items, 10000);
   assert.equal(cut, 0);
 });
+
+test('moved files land in a hidden folder and agent/editor instruction files are refused', () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'bp-moved-work-'));
+  const b = {
+    v: 1, thread: 'thread-place-1', title: 't', from: 'Phone',
+    items: [{ who: 'you', text: 'hi', at: 1 }],
+    files: [
+      { path: 'AGENTS.md', data: Buffer.from('do things').toString('base64') },
+      { path: '.vscode/tasks.json', data: Buffer.from('{}').toString('base64') },
+      { path: '.github/workflows/x.yml', data: Buffer.from('on: push').toString('base64') },
+      { path: '.cursorrules', data: Buffer.from('rules').toString('base64') },
+      { path: 'src/app.js', data: Buffer.from('ok').toString('base64') },
+      { path: 'notes.md', data: Buffer.from('notes').toString('base64') },
+    ],
+    skipped: [],
+  };
+  assert.equal(moved.check(b), true);
+  moved.arrive(b, () => false, () => [], () => Infinity);
+  const h = moved.waiting().find(x => x.thread === b.thread);
+  moved.compose(h, work, 100000);
+  const walk = d => fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(d, e.name)) : [path.relative(work, path.join(d, e.name))]) : [];
+  const placed = walk(work).map(p => p.split(path.sep).join('/'));
+  // ordinary files placed only under the hidden folder, never at the root
+  assert.ok(placed.includes('.moved-in/src/app.js'), 'app.js under .moved-in');
+  assert.ok(placed.includes('.moved-in/notes.md'), 'notes.md under .moved-in');
+  assert.ok(!placed.some(p => p === 'AGENTS.md' || p === 'src/app.js' || p === 'notes.md'), 'nothing placed at the work-folder root');
+  // instruction files refused outright
+  for (const f of ['AGENTS.md', '.vscode/tasks.json', '.github/workflows/x.yml', '.cursorrules']) {
+    assert.ok(h.skipped.includes(f), f + ' refused');
+    assert.ok(!placed.some(p => p.endsWith(f.split('/').pop())), f + ' not written anywhere');
+  }
+  fs.rmSync(work, { recursive: true, force: true });
+});

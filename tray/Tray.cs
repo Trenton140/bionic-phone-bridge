@@ -28,8 +28,6 @@ static class App {
 
     [STAThread] static int Main(string[] args) {
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
-        if (args.Contains("--firewall")) return Firewall.Apply(args.Contains("--vpn"));
-        if (args.Contains("--firewall-off")) return Firewall.Remove();
         if (args.Contains("--uninstall")) return Uninstall.Run(args.Contains("--quiet"));
         if (args.Contains("--quit")) { Signal("quit"); return 0; }
         if (args.Contains("--check")) { Signal("check"); return 0; }
@@ -47,16 +45,6 @@ static class App {
     public static string Str(object o) { return o == null ? "" : Convert.ToString(o); }
     public static object Get(Json j, string k) { object v; return j != null && j.TryGetValue(k, out v) ? v : null; }
     public static bool Yes(Json j, string k) { return Get(j, k) is bool && (bool)Get(j, k); }
-    /** Runs this program once more with administrator rights. Windows asks for permission. */
-    public static bool Elevated(string args) {
-        try {
-            using (var p = Process.Start(new ProcessStartInfo(Application.ExecutablePath, args) { Verb = "runas", UseShellExecute = true })) {
-                if (p == null) return false;
-                p.WaitForExit(60000);
-                return p.HasExited && p.ExitCode == 0;
-            }
-        } catch (System.ComponentModel.Win32Exception) { return false; }
-    }
 }
 
 static class Log {
@@ -76,7 +64,6 @@ static class Firewall {
     // Windows ignores capital letters in these names, and older versions of the bridge had a rule "Bionic Phone bridge" that may still be in use.
     const string Rule = "Bionic Phone Bridge app";
     static readonly string Netsh = Path.Combine(Environment.SystemDirectory, "netsh.exe");
-    static string Mine { get { return "delete rule name=\"" + Rule + "\" program=\"" + App.Node + "\""; } } // only ever this program's own rule
     static int Sh(string args, out string output) {
         using (var p = Process.Start(new ProcessStartInfo(Netsh, "advfirewall firewall " + args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })) {
             if (p == null) { output = ""; return -1; }
@@ -86,17 +73,50 @@ static class Firewall {
         }
     }
     static int Sh(string args) { string unused; return Sh(args, out unused); }
-    /** Lets phones on this network in, and nobody else. With vpn: also phones that come in through a VPN. */
-    public static int Apply(bool vpn) {
-        Sh("delete rule name=all dir=in program=\"" + App.Node + "\""); // an old "block" would win from the new "allow"
-        string from = "localsubnet" + (vpn ? ",10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10" : ""), to = " dir=in action=allow program=\"" + App.Node + "\" localport=" + App.Port + " profile=private,domain remoteip=" + from; // never open the port on a Public network
-        return Sh("add rule name=\"" + Rule + "\"" + to + " protocol=TCP") + Sh("add rule name=\"" + Rule + "\"" + to + " protocol=UDP");
+    // The netsh script that lets phones in. Home LAN always; with vpn, also phones arriving over a VPN.
+    // Public Wi-Fi is never opened to the local subnet. On a Public-marked adapter the only thing allowed is the
+    // carrier-grade NAT range (100.64/10) that VPNs such as Tailscale and UniFi Teleport use and public networks never do.
+    static string Script(bool vpn) {
+        string prog = "program=\"" + App.Node + "\"", port = "localport=" + App.Port;
+        var sb = new StringBuilder();
+        sb.AppendLine("advfirewall firewall");                                  // enter the context once, then issue sub-commands
+        sb.AppendLine("delete rule name=all dir=in " + prog);                   // an old "block" would win over the new "allow"
+        string home = "localsubnet" + (vpn ? ",10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10" : "");
+        foreach (string proto in new[] { "TCP", "UDP" }) {
+            string head = "add rule name=\"" + Rule + "\" dir=in action=allow " + prog + " " + port + " protocol=" + proto + " ";
+            sb.AppendLine(head + "profile=private,domain remoteip=" + home);
+            if (vpn) sb.AppendLine(head + "profile=public remoteip=100.64.0.0/10");
+        }
+        return sb.ToString();
+    }
+    /** Adds the rule with administrator rights. Elevates only Windows' own netsh (never this program, which lives in a user-writable
+        folder), passing the rule as a script file; netsh cannot run programs, so a tampered copy of this app can't turn this into admin code. */
+    public static bool ApplyElevated(bool vpn) {
+        string file = Path.Combine(Path.GetTempPath(), "bpfw-" + Guid.NewGuid().ToString("N") + ".txt");
+        try {
+            File.WriteAllText(file, Script(vpn), Encoding.Unicode); // netsh -f reads a Unicode script
+            using (var p = Process.Start(new ProcessStartInfo(Netsh, "-f \"" + file + "\"") { Verb = "runas", UseShellExecute = true })) {
+                if (p == null) return false;
+                p.WaitForExit(60000);
+                return Exists(); // the rule itself is the proof, so netsh's own exit code doesn't matter
+            }
+        } catch (System.ComponentModel.Win32Exception) { return false; }
+          catch (IOException) { return false; }
+          finally { try { File.Delete(file); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+    }
+    /** Removes the rule with administrator rights, again through netsh only (the rule name and program are fixed, so no shell parses them). */
+    public static int RemoveElevated() {
+        try {
+            using (var p = Process.Start(new ProcessStartInfo(Netsh, "advfirewall firewall delete rule name=\"" + Rule + "\" program=\"" + App.Node + "\"") { Verb = "runas", UseShellExecute = true })) {
+                if (p != null) p.WaitForExit(60000);
+            }
+        } catch (System.ComponentModel.Win32Exception) { }
+        return 0;
     }
     public static bool Exists() {
         string output;
         return Sh("show rule name=\"" + Rule + "\" verbose", out output) == 0 && output.IndexOf(App.Node, StringComparison.OrdinalIgnoreCase) >= 0;
     }
-    public static int Remove() { Sh(Mine); return 0; }
 }
 
 static class Uninstall {
@@ -119,7 +139,7 @@ static class Uninstall {
         }
         using (var e = App.Bell("quit")) e.Set();
         for (int i = 0; i < 24 && ChildRunning(); i++) Thread.Sleep(250);
-        if (Firewall.Exists()) App.Elevated("--firewall-off");
+        if (Firewall.Exists()) Firewall.RemoveElevated();
         try { using (var k = Registry.CurrentUser.OpenSubKey(App.RunKey, true)) if (k != null) k.DeleteValue("BionicPhoneBridge", false); Registry.CurrentUser.DeleteSubKeyTree(Key, false); } catch (Exception e) { Log.Write("uninstall: " + e.Message); }
         if (!keep) try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Bionic Phone Bridge", false); } catch (Exception e) { Log.Write("uninstall: " + e.Message); }
         try { File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), App.Name + ".lnk")); } catch (IOException) { }

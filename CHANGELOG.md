@@ -1,5 +1,18 @@
 # What changed
 
+## 4.8.1
+
+A follow-up to the 4.8 security update. Please update both your PC bridge and your phone app so they are on the same build.
+
+**Security**
+- The firewall rule is now added through Windows' own network tool rather than by re-running the app with administrator rights, so a tampered copy of the app can't use this step to gain admin.
+- Away access over a VPN is supported again: the rule keeps public Wi-Fi blocked while letting a phone reach the PC over a home VPN. If your phone still can't connect over the VPN, set the VPN network to Private in Windows.
+- A phone's pairing token is never written to the phone in an unprotected form; if the phone's secure key store is unavailable, the computer stays listed and the phone re-pairs rather than storing the token in the clear.
+- Files brought over when a chat is moved to another PC now land in a hidden folder inside the chat's working folder, and files that an editor or coding assistant would act on by itself are not placed at all.
+
+**Changed**
+- Version numbers are raised to 4.8.1 so this build is distinct from the earlier 4.8.
+
 ## 4.8
 
 This is a security update. If you use Bionic Phone, please update both your PC bridge and your phone app. Versions 4.7 and earlier are affected. If you run your own relay (see docs/REMOTE.md), deploy the updated relay worker too.
