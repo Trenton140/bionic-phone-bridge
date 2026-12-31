@@ -38,9 +38,11 @@ final class Ears {
     private static final short[] END = new short[0];
 
     void start(InputStream instead) { if (on) return; on = true; thread = new Thread(() -> run(instead), "ears"); thread.start(); }
-    void stop() {
+    /** keep: muting closes the microphone, but words already heard still count, so hand over what was said so far. Pausing and ending throw them away instead. */
+    void stop(boolean keep) {
         synchronized (this) { on = false; } // from here on, the thread can't hold the voice anymore
-        Said s = now; now = null; if (s != null) { s.done = true; s.sound.add(END); shut(s); }
+        Said s = now; now = null;
+        if (s != null) { boolean wasDone = s.done; s.done = true; s.sound.add(END); shut(s); if (keep && !wasDone && !s.part.isEmpty()) page.tell("heardYou", JSONObject.quote(s.part.trim())); }
         mouth.resume(); // it may have stopped to hear you out
         a.runOnUiThread(() -> { if (rec != null) { rec.cancel(); rec.destroy(); rec = null; } });
     }

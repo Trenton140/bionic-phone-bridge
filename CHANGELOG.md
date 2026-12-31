@@ -5,6 +5,9 @@
 **New**
 - A conversation keeps going when you put the app away (Android 13 and newer). A notification shows what is happening, with Mute and End buttons, and tapping it brings you back.
 
+**Better**
+- Muting no longer deletes what you just said. If you mute before the model starts answering, the words it already heard still go to the model.
+
 ## 4.6
 
 **Better**

@@ -122,7 +122,16 @@ function takeBreak(t) { t.muted = true; t.state = 'paused'; clearTimeout(t.idle)
 function muteTalk() {
   const t = talking; if (!t || t.state === 'paused') return;
   buzz('tap'); t.micOff = !t.micOff;
-  if (t.micOff) { phone.converse?.(false); phone.stopListening(); glow.you = 0; $('orb').style.setProperty('--loud', 0); if (t.state === 'listening') t.words = ''; }
+  // Muting closes the microphone, not the chat: words already heard still go to the model.
+  // So ask for what was said so far instead of throwing it away. keepYou lets that one result through below, even though the mic is off now.
+  const pending = t.micOff && t.state === 'listening' && !!t.words.trim();
+  if (t.micOff) {
+    glow.you = 0; $('orb').style.setProperty('--loud', 0);
+    if (pending && t.single) { t.keepYou = true; phone.stopListening(true); } // finish the sentence instead of cancelling it
+    else if (pending && phone.stopConverse) { t.keepYou = true; phone.stopConverse(true); }
+    else if (pending) { t.keepYou = false; phone.converse?.(false); reply(t.words.trim()); } // an older app has no flush: hand over the words already on screen
+    else { t.keepYou = false; phone.converse?.(false); phone.stopListening(); }
+  } else t.keepYou = false;
   earsOpen(t); drawTalk(); if (t.micOff && t.state === 'speaking') goesOn(t);
 }
 /** Muting never stops the answer. Version 4.3 of the app and older could stay silent when it had just heard something: then the rest is read again, from the sentence it was in. */
@@ -234,7 +243,8 @@ function fromPhone2(kind, data) {
   if (kind === 'hearing') { if (t && !t.muted && !t.micOff && (t.state === 'listening' || t.state === 'problem')) { t.state = 'listening'; t.words = data; drawTalk(); } return true; }
   if (kind === 'interrupted') { if (t?.turn) { cutOff(t); hear(); } return true; }
   if (kind === 'heardYou') {
-    if (!t || t.muted || t.micOff) return true; const said = data.trim();
+    if (!t || t.muted || t.micOff && !t.keepYou) return true; // muted before it was said: only the one already heard when muting still counts
+    if (t.micOff) t.keepYou = false; const said = data.trim();
     if (t.state === 'listening' || t.state === 'problem') said ? reply(said) : quiet();
     else if (t.turn && said && !nod.test(said)) reply(said); // you added something before it began to speak
     return true;
