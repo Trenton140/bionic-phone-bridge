@@ -276,6 +276,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public void usePc(String id) { runOnUiThread(() -> use(id)); }
         @JavascriptInterface public void addPc() { runOnUiThread(() -> showPairing(null, MainActivity.this::openCurrent)); }
+        @JavascriptInterface public void pairAgain() { runOnUiThread(() -> { if (pc != null) showPairing(pc, MainActivity.this::showChats); else showPcs(); }); }
         @JavascriptInterface public void managePcs() { runOnUiThread(MainActivity.this::showPcs); }
         @JavascriptInterface public void moveChat(String project, String id, String to) {
             Pcs.One there = Pcs.get(prefs, to);
@@ -702,22 +703,24 @@ public class MainActivity extends Activity {
         check(p, state::setText);
     }
 
-    // ---- shown when the computer in use can't be reached ----
-    private void showOffline(String message) {
+    // ---- shown when the computer in use has to be paired again ----
+    /** The computer answered but doesn't know this phone, or the phone's secure storage didn't keep the pairing: one tap leads to pairing again. */
+    private void showUnpaired(Pcs.One p) {
         closeWeb();
+        boolean lost = p.token == null || p.token.isEmpty();
         LinearLayout col = column();
-        col.addView(text("Can't open " + pc.name, 26, R.color.ink, true));
-        col.addView(text(message, 16, R.color.soft, false));
-        col.addView(button("Try again", this::showChats));
-        for (Pcs.One p : Pcs.all(prefs)) if (p != pc) col.addView(button("Use " + p.name, () -> use(p.id)));
-        Pcs.One broken = pc;
-        col.addView(button("Repair this connection", () -> showRepair(broken)));
+        col.addView(text("Pair " + p.name + " again", 26, R.color.ink, true));
+        col.addView(text(lost ? "This phone's secure storage couldn't keep the pairing, and it is never saved without protection. If this happens again, restart your phone first." : p.name + " no longer knows this phone.", 16, R.color.soft, false));
+        col.addView(text("Your chats stay on your computer, and messages that you haven't sent stay on this phone.", 16, R.color.soft, false));
+        col.addView(button("Pair again", () -> showPairing(p, this::showChats)));
+        for (Pcs.One o : Pcs.all(prefs)) if (!o.id.equals(p.id)) col.addView(button("Use " + o.name, () -> use(o.id)));
         col.addView(quiet("All computers", this::showPcs));
         show(col, null);
     }
 
     // ---- chats ----
     private void showChats() {
+        if (pc != null && (pc.token == null || pc.token.isEmpty())) { looking++; showUnpaired(pc); return; }
         closeWeb();
         backTo = null; hookBack(); looking++;
         if (scan != null) { scan.close(); scan = null; }
@@ -825,7 +828,7 @@ public class MainActivity extends Activity {
                 }
             } catch (Pc.Unpaired e) { gone = true; }
             if (web != current) return; // switched again meanwhile
-            if (gone) { runOnUiThread(() -> { if (web == current) showOffline("This phone is no longer paired with " + using.name + ". Choose Repair this connection."); }); return; }
+            if (gone) { runOnUiThread(() -> { if (web == current) showUnpaired(using); }); return; }
             if (now == null) return; // the page itself keeps trying
             boolean moved = !now.equals(origin), newer = Screens.update(this, prefs, using);
             runOnUiThread(() -> { if (web != current || TalkService.going()) return; // a conversation wins over a move or a reload: the page keeps trying on its own

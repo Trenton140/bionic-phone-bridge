@@ -30,7 +30,7 @@ A follow-up to the 4.8 security update. Please update both your PC bridge and yo
 **Better to use**
 - Larger text no longer runs off the screen, buttons are easier to hit, and a screen reader stays where you are.
 - The settings are grouped by what is on your PC and what is on this phone. The menu of a chat starts with what you can do with that chat.
-- If your PC no longer knows your phone, the chat list says so and offers **Pair again**.
+- If your PC no longer knows your phone, or the phone couldn't keep the pairing safely, the app says so and **Pair again** takes you straight to pairing.
 - The app comes back to the chat you were in when Android closed it, or when the phone turned dark.
 
 ## 4.8
