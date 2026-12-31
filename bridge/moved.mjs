@@ -82,24 +82,34 @@ const from = (id, name) => new Set([...threads[threadOf(id)]?.gave?.[name] ?? []
 export const newsFor = (id, name, items) => { const had = from(id, name); return items.filter(i => !had.has(uid(i))); };
 const MOVED_DIR = '.moved-in'; // moved files land in a hidden folder, never at the work-folder root where an editor or agent would pick them up
 const plainPath = p => { while (p.toLowerCase().startsWith(MOVED_DIR + '/')) p = p.slice(MOVED_DIR.length + 1); return p; }; // a file keeps its own path on its way, however often it moves
-// The copy of each file that goes along: with the same path twice, one here and one that arrived, that is the newest.
-const OLDER = ' (an older copy)';
-function newest(files) {
-  const by = new Map(), left = [], at = f => { try { return fs.statSync(f.full).mtimeMs; } catch { return 0; } };
-  for (const f of files) { const k = plainPath(f.rel).toLowerCase(), was = by.get(k); if (!was) by.set(k, f); else if (at(f) > at(was)) { by.set(k, f); left.push(was.rel + OLDER); } else left.push(f.rel + OLDER); }
-  return { files: [...by.values()], left };
+const OLD_COPY = /^(?:\.moved-in\/)+from-[\p{L}\p{N}_-]+-[0-9a-f]{6}\//iu; // where versions up to 4.8.1 put a second copy
+// Files that hold secrets, and files that start something, or reach out, when they are opened or only shown in a folder.
+const SECRET = /^(\.env.*|.*\.env|\.?(secrets?|credentials?|passwords?|passwd)(\.(json|ya?ml|toml|ini|txt|csv|xml|conf|cfg|properties))?|client[_-]secret.*\.json|service[_-]?account.*\.json|id_(rsa|dsa|ecdsa|ed25519).*|.*\.(pem|key|pfx|p12|p8|ppk|jks|keystore|kdbx?|ovpn|tfstate|tfvars|asc|gpg)|\.?(netrc|npmrc|pypirc|pgpass|htpasswd))$/;
+const STARTS = /^(desktop\.ini|autorun\.inf|.*\.(lnk|url|website|scf|(library|searchconnector|search|settingcontent|appref|appcontent)-ms|exe|com|scr|pif|cpl|msi|msp|msix|msixbundle|appx|appxbundle|appinstaller|application|bat|cmd|vbs?|vbe|jse|wsf|wsh|wsc|sct|hta|reg|msc|psc1|gadget|jar|jnlp|chm|rdp|theme|themepack|deskthemepack|diagcab|xll|iso|img|vhdx?|webloc|desktop))$/;
+/** Files that stay on the computer they are on when a chat moves. */
+export const staysBehind = p => { const base = String(p).toLowerCase().split('/').pop(); return isInstructionFile(p) || SECRET.test(base) || STARTS.test(base); };
+/** The files that go along. With the same path twice that is the newest: the chat's own file, one that arrived, or the other computer's version beside it once it was worked on. */
+function going(t, files) {
+  const by = new Map(), left = [], changed = f => fs.statSync(f.full).mtimeMs, sides = t.sides ?? {};
+  for (const f of files) {
+    const beside = Object.hasOwn(sides, f.rel), p = beside ? sides[f.rel] : plainPath(f.rel) || f.rel;
+    if (OLD_COPY.test(f.rel) || staysBehind(p) || beside && sha(fs.readFileSync(f.full)) === t.sent[f.rel]) { left.push(f.rel); continue; }
+    const k = p.toLowerCase(), was = by.get(k); if (was) left.push((changed(f) > changed(was.f) ? was.f : f).rel + ' (an older copy)');
+    if (!was || changed(f) > changed(was.f)) by.set(k, { f, p });
+  }
+  const open = new Set(files.filter(f => Object.hasOwn(sides, f.rel)).map(f => sides[f.rel].toLowerCase())); // two versions are still here
+  return { go: [...by.values()].map(x => ({ ...x, apart: open.has(x.p.toLowerCase()) })), left };
 }
 export function pack({ name, project, id, title, items, files, to, summary }) {
   let t = threadOf(id);
   if (!t) threads[t = crypto.randomUUID()] = { title, project, id, sent: {} };
-  const { files: go, left } = newest(files), out = [], skipped = left;
+  const { go, left } = going(threads[t], files), out = [], skipped = left;
   let total = 0;
-  for (const f of go) {
+  for (const { f, p, apart } of go) {
     if (f.size > FILE_MOST || total + f.size > ALL_MOST || out.length >= COUNT_MOST) { skipped.push(f.rel); continue; }
     const b = fs.readFileSync(f.full);
     total += b.length;
-    const p = plainPath(f.rel) || f.rel;
-    out.push({ path: p, sha: sha(b), data: b.toString('base64') });
+    out.push({ path: p, sha: sha(b), data: b.toString('base64'), ...(apart ? { apart: true } : {}) });
     threads[t].sent[f.rel] = sha(b); (threads[t].same ??= {})[p] = sha(b);
   }
   save();
@@ -130,7 +140,7 @@ export function arrive(b, exists, itemsOf, roomIn = () => Infinity) {
   let items = newer();
   // The chat that is already here has no room left for the news: go on in a new chat instead of overfilling it.
   if (local && items.length) { const room = roomIn(local.project, local.id); if (room < 4000 && sizeOf(items) > room) { local = null; items = newer(); } }
-  const files = b.files.map(f => ({ path: plainPath(f.path) || f.path, body: Buffer.from(f.data, 'base64') })).map(f => ({ ...f, sha: sha(f.body) })).filter(f => !local || (t.same?.[f.path] ?? t.sent?.[f.path]) !== f.sha);
+  const files = b.files.filter(f => !OLD_COPY.test(f.path)).map(f => ({ path: plainPath(f.path) || f.path, body: Buffer.from(f.data, 'base64'), ...(f.apart === true ? { apart: true } : {}) })).map(f => ({ ...f, sha: sha(f.body) })).filter(f => !local || (t.same?.[f.path] ?? t.sent?.[f.path]) !== f.sha);
   t ??= threads[b.thread] = { project: null, id: null, sent: {}, first: b.from };
   t.title = b.title;
   save();
@@ -138,7 +148,7 @@ export function arrive(b, exists, itemsOf, roomIn = () => Infinity) {
   const id = 'm-' + crypto.randomUUID();
   fs.mkdirSync(path.join(dir, id), { recursive: true });
   files.forEach((f, n) => fs.writeFileSync(path.join(dir, id, String(n)), f.body));
-  keep({ id, thread: b.thread, title: b.title, from: b.from, at: Date.now(), waiting: true, local, items, files: files.map(f => ({ path: f.path, sha: f.sha })), skipped: b.skipped, ...(b.summary ? { summary: { text: b.summary.text, upto: b.summary.upto } } : {}) });
+  keep({ id, thread: b.thread, title: b.title, from: b.from, at: Date.now(), waiting: true, local, items, files: files.map(({ path, sha, apart }) => ({ path, sha, ...(apart ? { apart } : {}) })), skipped: [...b.skipped, ...b.files.filter(f => OLD_COPY.test(f.path)).map(f => f.path)], ...(b.summary ? { summary: { text: b.summary.text, upto: b.summary.upto } } : {}) });
   return { ...(local ?? { project: 'moved', id }), title: b.title };
 }
 
@@ -167,21 +177,21 @@ function placeFiles(h, root) {
   h.files.forEach((f, n) => {
     const stored = path.join(dir, h.id, String(n));
     if (!fs.existsSync(stored)) { if (f.placed) placed.push(f.placed); return; } // already placed by an earlier try
-    if (isInstructionFile(f.path)) { h.skipped.push(f.path); fs.rmSync(stored, { force: true }); return; } // not placed: an editor or agent could act on it
+    if (staysBehind(f.path)) { h.skipped.push(f.path); fs.rmSync(stored, { force: true }); return; } // not placed: something could act on it
     const body = fs.readFileSync(stored);
-    let rel = `${MOVED_DIR}/${f.path}`;
-    const here = path.resolve(base, rel);
-    if (fs.existsSync(here)) {
-      const now = fs.lstatSync(here).isFile() ? sha(fs.readFileSync(here)) : null;
-      if (now === f.sha) { f.placed = rel; t.sent[rel] = f.sha; (t.same ??= {})[f.path] = f.sha; fs.rmSync(stored); placed.push(rel); return; }
-      if (now && now === t.sent[rel]) { // unchanged here since both had the same copy; the old one is kept
-        const old = path.join(dir, h.id, 'replaced', f.path);
-        fs.mkdirSync(path.dirname(old), { recursive: true }); fs.copyFileSync(here, old);
-      } else { rel = `${MOVED_DIR}/from-${h.from.replace(/[^\p{L}\p{N}_-]+/gu, '-')}-${h.id.slice(2, 8)}/${f.path}`; }
-    }
+    const at = rel => { const x = path.resolve(base, rel); return !fs.existsSync(x) ? '' : fs.lstatSync(x).isFile() ? sha(fs.readFileSync(x)) : 'other'; };
+    const noted = rel => { f.placed = rel; t.sent[rel] = f.sha; (t.same ??= {})[f.path] = f.sha; fs.rmSync(stored); placed.push(rel); };
+    // Free, or unchanged here since both computers had the same copy. Otherwise it changed on both: this version goes beside it, under its own name.
+    const may = rel => { const now = at(rel); return !now || now === f.sha || now === t.sent[rel]; };
+    const plain = `${MOVED_DIR}/${f.path}`, { dir: folder, name, ext } = path.posix.parse(f.path);
+    let rel = plain;
+    for (let n = 1; !may(rel) || f.apart && rel === plain && !['', f.sha].includes(at(rel)); n++) { if (n > 99) { h.skipped.push(f.path); return; } rel = `${MOVED_DIR}/${folder && folder + '/'}${name} (from ${h.from}${n > 1 ? ' ' + n : ''})${ext}`; }
+    if (rel !== plain) (t.sides ??= {})[rel] = f.path;
+    const now = at(rel);
+    if (now === f.sha) return noted(rel);
+    if (now) { const old = path.join(dir, h.id, 'replaced', rel.slice(MOVED_DIR.length + 1)); fs.mkdirSync(path.dirname(old), { recursive: true }); fs.copyFileSync(path.resolve(base, rel), old); } // the one it replaces is kept
     if (!put(rel, body)) { h.skipped.push(f.path); return; }
-    f.placed = rel; t.sent[rel] = f.sha; (t.same ??= {})[f.path] = f.sha;
-    fs.rmSync(stored); placed.push(rel);
+    noted(rel);
   });
   save(); keep(h);
   return placed;
@@ -207,7 +217,8 @@ export function compose(h, root, room) {
     + (h.local ? `This same conversation continued on another computer (${h.from}) for a while. What was said there, oldest first:\n` : `This conversation began on another computer (${h.from}) and continues here. What was said so far, oldest first:\n`)
     + intro + '\n' + parts.join('\n\n') + '\n\n'
     + (placed.length ? `Files copied into your work folder: ${plain(names(placed))}\n` : '')
-    + (h.skipped.length ? `Files that were too large or could not be copied and are still only on ${h.from}: ${plain(names(h.skipped))}\n` : '')
+    + (placed.some(p => Object.hasOwn(threads[h.thread].sides ?? {}, p)) ? `A name with (from ${h.from}) is the version from there. The file changed on both computers, so both are kept.\n` : '')
+    + (h.skipped.length ? `Files that stayed on ${h.from}, because they are too large, may hold secrets, could start something, or are another version: ${plain(names(h.skipped))}\n` : '')
     + 'Paths, programs and running processes from the other computer may not exist here. Continue the conversation with the message below.\n</moved-chat>\n\n';
 }
 export function continued(h, project, id) {

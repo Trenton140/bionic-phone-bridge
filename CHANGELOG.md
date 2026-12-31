@@ -28,7 +28,7 @@ A follow-up to the 4.8 security update. Please update both your PC bridge and yo
 
 **More than one computer**
 - A new chat that waits for a computer goes only to that one, unless you tap **Send to** another. What waited for more than a day asks before it goes out. Before a chat is copied, or one that waits for another computer is moved or deleted, the app asks you.
-- Files keep their own place when a chat moves back and forth. Fewer kinds of hidden and settings files come along, and the chat says which stayed behind.
+- Files keep their own place when a chat moves back and forth. A file that changed on both computers is kept twice, side by side. Settings files, files that may hold secrets, such as `.env`, and shortcuts and programs stay on their computer, and the chat says which.
 - Removing a computer also deletes what this phone kept of it: copies of its chats, drafts, and messages that weren't sent yet.
 
 **Better on a slow or broken connection**

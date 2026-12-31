@@ -51,3 +51,10 @@ test('a waiting message that you send now stays on the list until it went out', 
   const after = later("console.log(JSON.stringify(o.view('c5').map(({ problem, sending }) => ({ problem, sending }))))"); assert.deepEqual(after, [{ problem: 'unsure', sending: false }]); // the bridge stopped halfway: you decide
   outbox.settle(m, false); assert.equal(outbox.view('c5').length, 1); outbox.settle(outbox.take('k5-send-now'), true); assert.equal(outbox.view('c5').length, 0);
 });
+
+test('a waiting message goes out once, also when you tap, remove or stop just as it goes out by itself', async () => {
+  const sent = [], during = async (key, act) => { outbox.add(mk(key, 'c6', 'phoneE')); await outbox.deliverWaiting(async m => { if (m.key === key) { await new Promise(r => setTimeout(r, 10)); act(key); } return m.key === key; }, async m => { sent.push(m.key); return {}; }); };
+  let taken; await during('k6-tapped', k => { taken = outbox.take(k); }); assert.deepEqual(sent, []); outbox.settle(taken, true);
+  await during('k6-removed', k => outbox.remove(k)); await during('k6-unpaired', () => outbox.dropPhone('phoneE')); await during('k6-stopped', () => outbox.hold('c6', 'stopped')); assert.deepEqual(sent, []); outbox.remove('k6-stopped');
+  await during('k6-plain', () => {}); assert.deepEqual(sent, ['k6-plain']); assert.equal(outbox.view('c6').length, 0);
+});

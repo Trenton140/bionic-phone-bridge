@@ -126,3 +126,33 @@ test('files that an editor, a shell or an agent could act on are not placed', ()
   assert.deepEqual(h.files.map(f => f.placed).filter(Boolean).sort(), good.map(f => '.moved-in/' + f.replace(/^\.moved-in\//, '')).sort()); assert.equal(h.skipped.length, bad.length);
   fs.rmSync(work, { recursive: true, force: true });
 });
+
+test('a file that changed on both computers is kept twice, side by side, and the copies never pile up', () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'bp-moved-both-')), main = path.join(work, '.moved-in/src/report.txt'), side = path.join(work, '.moved-in/src/report (from Laptop).txt'), read = f => fs.readFileSync(f, 'utf8'), names = () => fs.readdirSync(path.join(work, '.moved-in/src')).sort();
+  const pack = () => moved.pack({ name: 'Study', project: 'p', id: 'both', title: 't', items: [], files: here(work, 'both') }), text = p => p.files.map(f => [f.path, Buffer.from(f.data, 'base64').toString(), !!f.apart]);
+  bring(chat('thread-both', 'Laptop', [['src/report.txt', 'v1']]), work, 'both');
+  for (let n = 1; n <= 5; n++) {
+    fs.writeFileSync(main, 'study ' + n); const { words } = bring(chat('thread-both', 'Laptop', [['src/report.txt', 'laptop ' + n]]), work, 'both');
+    assert.deepEqual([read(main), read(side), names().length], ['study ' + n, 'laptop ' + n, 2]); assert.match(words, /changed on both computers/);
+    const p = pack(); assert.deepEqual(text(p), [['src/report.txt', 'study ' + n, true]]); assert.deepEqual(p.skipped, ['.moved-in/src/report (from Laptop).txt']); // the laptop has its own version
+  }
+  // worked on in the copy beside it: that one goes along, under the file's own name, and is never overwritten
+  fs.writeFileSync(side, 'both together'); const soon = Date.now() / 1000 + 60; fs.utimesSync(side, soon, soon); let p = pack(); assert.deepEqual(text(p), [['src/report.txt', 'both together', true]]); assert.deepEqual(p.skipped, ['.moved-in/src/report.txt (an older copy)']);
+  bring(chat('thread-both', 'Laptop', [['src/report.txt', 'laptop 9']]), work, 'both'); assert.deepEqual([names().length, read(side), read(main)], [2, 'both together', 'laptop 9']); // it had the one it replaces
+  fs.writeFileSync(main, 'x'); fs.writeFileSync(side, 'y'); bring(chat('thread-both', 'Laptop', [['src/report.txt', 'laptop 10']]), work, 'both'); assert.deepEqual(names(), ['report (from Laptop 2).txt', 'report (from Laptop).txt', 'report.txt']); assert.deepEqual([read(main), read(side)], ['x', 'y']);
+  // two versions over there: this computer keeps its own as well
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'bp-moved-other-')); bring(chat('thread-apart', 'Laptop', [['a.txt', 'same']]), other, 'apart'); const b = chat('thread-apart', 'Laptop', [['a.txt', 'theirs']]); b.files[0].apart = true; bring(b, other, 'apart');
+  assert.deepEqual(fs.readdirSync(path.join(other, '.moved-in')).sort(), ['a (from Laptop).txt', 'a.txt']); assert.equal(read(path.join(other, '.moved-in/a.txt')), 'same');
+  // copies from an older version of the bridge are not carried on
+  const { h } = bring(chat('thread-old', 'Laptop', [['.moved-in/from-Study-PC-42de19/from-A-aaaaaa/a.txt', 'x'], ['b.txt', 'y']]), other, 'old'); assert.deepEqual(h.files.map(f => f.placed), ['.moved-in/b.txt']); assert.equal(h.skipped.length, 1);
+  for (const d of [work, other]) fs.rmSync(d, { recursive: true, force: true });
+});
+
+test('files with secrets, and files that start something, stay on their computer and are listed', () => {
+  const bad = ['.env', '.env.local', 'config/prod.env', 'server.pem', 'keys/id_rsa', 'id_ed25519.pub', 'app.jks', 'credentials.json', 'secrets.yaml', 'client_secret_1.json', 'terraform.tfstate', '.npmrc', 'Notes.lnk', 'site.URL', 'x.scf', 'a.library-ms', 'sub/desktop.ini', 'setup.exe', 'run.bat', 'x.hta', 'x.reg', 'a.vbs', 'AGENTS.md', '.claude/settings.json'], good = ['environment.md', 'src/secrets.js', 'keyboard.txt', 'src/tokens.css', 'main.py', 'run.js', 'key.md', 'package.json'];
+  for (const f of bad) assert.equal(moved.staysBehind(f), true, f); for (const f of good) assert.equal(moved.staysBehind(f), false, f);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'bp-moved-secret-')), files = [...bad, ...good].map(rel => { const full = path.join(work, rel); fs.mkdirSync(path.dirname(full), { recursive: true }); fs.writeFileSync(full, 'top secret'); return { rel, name: path.basename(rel), full, size: 10 }; });
+  const p = moved.pack({ name: 'Study', project: 'p', id: 'secret', title: 't', items: [], files }); assert.deepEqual(p.files.map(f => f.path).sort(), [...good].sort()); assert.deepEqual(p.skipped, bad); // they don't leave this computer
+  const { h, words } = bring(chat('thread-secret', 'Laptop', [...bad, ...good].map(f => [f, 'x'])), path.join(work, 'src'), 'secret2'); assert.equal(h.skipped.length, bad.length); assert.equal(h.files.filter(f => f.placed).length, good.length); assert.match(words, /stayed on Laptop/); // and none is put down here
+  fs.rmSync(work, { recursive: true, force: true });
+});

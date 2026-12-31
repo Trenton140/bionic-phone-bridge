@@ -48,6 +48,7 @@ export async function deliverWaiting(isFree, deliver) {
     for (const id of new Set(list.map(m => m.id))) {
       const m = waitingIn(id)[0];
       if (!m || m.problem || m.sending || Date.now() < (m.after ?? 0) || !await isFree(m)) continue;
+      if (waitingIn(id)[0] !== m || m.problem || m.sending) continue; // while that was looked up, it was sent by a tap, removed or held
       m.sending = true; write(file, list);
       let r;
       try { r = await deliver(m); } catch { r = { error: 'failed' }; }
