@@ -24,7 +24,8 @@ const vManifest = match('tray/app.manifest', /<assemblyIdentity[^>]*version="([^
 const vAndroid = match('app/AndroidManifest.xml', /android:versionName="([^"]+)"/, 'android:versionName');
 
 const norm = v => v ? v.replace(/\.0\.0$/, '') : v;
-const expected4 = vBridge ? (vBridge.split('.').length === 2 ? `${vBridge}.0.0` : vBridge) : null;
+const pad4 = v => { const p = v.split('.'); while (p.length < 4) p.push('0'); return p.join('.'); };
+const expected4 = vBridge ? pad4(vBridge) : null;
 for (const [label, got, exp] of [
   ['tray/Version.cs AssemblyInformationalVersion', vCsInfo, vBridge],
   ['tray/Version.cs AssemblyVersion', vCsVer, expected4],
