@@ -68,11 +68,27 @@ final class Relay {
 
     static Response request(Pcs.One pc, String method, String path, Map<String, String> headers, byte[] body) throws Exception {
         if (pc == null || pc.relay == null || pc.relay.isEmpty() || pc.token == null || pc.token.isEmpty()) throw new Pc.Unpaired();
+        try {
+            return requestVia(pc, pc.relay, pc.mailbox, method, path, headers, body);
+        } catch (Pc.Unpaired e) {
+            throw e;
+        } catch (Exception e) {
+            // B1 change-over: the current relay didn't answer. If we had moved off a previous address (onto the new
+            // relay) and the PC was rolled back to 4.8, it answers only the old relay at the old v1 mailbox. Fall back
+            // to it so a rollback can't strand us. A PC's own 401 still unpairs; a relay that just won't answer does not.
+            if (pc.relayPrev != null && !pc.relayPrev.isEmpty() && !pc.relayPrev.equals(pc.relay)) {
+                return requestVia(pc, pc.relayPrev, "", method, path, headers, body);
+            }
+            throw e;
+        }
+    }
+
+    private static Response requestVia(Pcs.One pc, String relayUrl, String mailbox, String method, String path, Map<String, String> headers, byte[] body) throws Exception {
         for (int attempt = 0; attempt < 2; attempt++) {
-            String key = pc.id + "|" + pc.relay;
+            String key = pc.id + "|" + relayUrl;
             Tunnel cached = TUNNELS.get(key);
             boolean reused = cached != null && cached.isAlive();
-            Tunnel t = tunnel(pc);
+            Tunnel t = tunnelFor(pc.id, pc.token, relayUrl, mailbox);
             try {
                 InputStream in = body == null ? null : new ByteArrayInputStream(body);
                 return t.request(method, path, headers, in, body == null ? 0 : body.length);
@@ -109,13 +125,17 @@ final class Relay {
     }
 
     private static Tunnel tunnel(Pcs.One pc) throws Exception {
-        String key = pc.id + "|" + pc.relay;
+        return tunnelFor(pc.id, pc.token, pc.relay, pc.mailbox);
+    }
+
+    private static Tunnel tunnelFor(String pcId, String token, String relayUrl, String mailbox) throws Exception {
+        String key = pcId + "|" + relayUrl;
         Tunnel existing = TUNNELS.get(key);
         if (existing != null && existing.isAlive()) return existing;
         synchronized (TUNNELS) {
             existing = TUNNELS.get(key);
             if (existing != null && existing.isAlive()) return existing;
-            Tunnel created = new Tunnel(pc.id, pc.token, pc.relay);
+            Tunnel created = new Tunnel(pcId, token, relayUrl, mailbox);
             TUNNELS.put(key, created);
             try { created.connect(); }
             catch (Exception e) { TUNNELS.remove(key, created); created.close(); throw e; }
@@ -215,11 +235,11 @@ final class Relay {
 
     // ---- persistent E2EE WebSocket tunnel ----
     private static final class Tunnel {
-        private final String pcId, token, relayUrl;
+        private final String pcId, token, relayUrl, mailbox;
         private final AtomicInteger nextStream = new AtomicInteger(1);
         private final Map<Integer, StreamState> streams = new ConcurrentHashMap<>();
         private final Object sendLock = new Object();
-        private volatile boolean alive, closed;
+        private volatile boolean alive, ready, closed; // C6: `ready` is set only once the AES keys exist, so a half-connected tunnel is never handed out as usable
         private Socket socket;
         private OutputStream rawOut;
         private SecretKeySpec sendKey, recvKey;
@@ -228,14 +248,16 @@ final class Relay {
         private volatile String welcomeText;
         private volatile int closeCode;
 
-        Tunnel(String pcId, String token, String relayUrl) { this.pcId = pcId; this.token = token; this.relayUrl = relayUrl; }
-        boolean isAlive() { return alive && !closed; }
+        Tunnel(String pcId, String token, String relayUrl, String mailbox) { this.pcId = pcId; this.token = token; this.relayUrl = relayUrl; this.mailbox = mailbox; }
+        boolean isAlive() { return alive && ready && !closed; }
 
         void connect() throws Exception {
             String tokenHash = sha256Hex(token);
-            String mailbox = sha256Hex("bionic-mailbox-v1|" + pcId);
+            // B1: use the mailbox the PC told us over /api/ping. With none (a 4.8 PC, or before the first ping, or after a
+            // rollback), fall back to the old fingerprint-derived mailbox so we can still reach it at the old address.
+            String mb = (mailbox != null && !mailbox.isEmpty()) ? mailbox : sha256Hex("bionic-mailbox-v1|" + pcId);
             String relayKey = hmacHex(tokenHash, "bionic-relay-auth-v1|" + pcId);
-            URI uri = new URI(relayUrl + "/v1/phone/" + mailbox);
+            URI uri = new URI(relayUrl + "/v1/phone/" + mb);
             boolean tls = "wss".equalsIgnoreCase(uri.getScheme());
             String host = uri.getHost();
             int port = uri.getPort() > 0 ? uri.getPort() : (tls ? 443 : 80);
@@ -304,12 +326,15 @@ final class Relay {
             sendWs(0x1, new JSONObject().put("t", "hello").put("pub", Base64.encodeToString(pubP, Base64.NO_WRAP)).put("nonce", noncePHex).put("auth", auth).toString().getBytes(StandardCharsets.UTF_8));
 
             if (!welcomeLatch.await(10, TimeUnit.SECONDS)) {
-                if (closeCode == 4403) throw new Pc.Unpaired();
+                // B1: a 4403 from the relay edge means the relay refused this connection (wrong/stale mailbox, a
+                // change-over in progress, revoked at the relay). It is transient, not proof the PC dropped us: only
+                // the PC's own 401 response unpairs. So retry rather than tell the user to pair again.
+                if (closeCode == 4403) throw new IOException("relay refused");
                 throw new IOException("relay timeout");
             }
             String wRaw = welcomeText;
             if (wRaw == null) {
-                if (closeCode == 4403) throw new Pc.Unpaired();
+                if (closeCode == 4403) throw new IOException("relay refused");
                 throw new IOException("relay closed");
             }
             JSONObject w = new JSONObject(wRaw);
@@ -336,6 +361,7 @@ final class Relay {
             byte[] okm = hkdfSha256(ikm, salt, ("bionic-phone-e2ee-v1|" + pcId).getBytes(StandardCharsets.UTF_8), 64);
             sendKey = new SecretKeySpec(Arrays.copyOfRange(okm, 0, 32), "AES");
             recvKey = new SecretKeySpec(Arrays.copyOfRange(okm, 32, 64), "AES");
+            ready = true; // C6: keys are set, so the tunnel may now be reused by other requests
         }
 
         private void readLoop(BufferedInputStream in) {
@@ -586,7 +612,8 @@ final class Relay {
             String[] parts = line.split(" ");
             if (parts.length < 2) return;
             String method = parts[0], path = parts[1];
-            reqPath = path;
+            // C7: log the path without its query string, so a proxy key passed as ?_bp=... never lands in the log.
+            reqPath = path.indexOf('?') >= 0 ? path.substring(0, path.indexOf('?')) : path;
             Map<String, String> headers = new HashMap<>();
             long contentLen = 0;
             boolean reqChunked = false;

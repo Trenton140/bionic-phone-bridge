@@ -32,6 +32,7 @@ function encodeWsFrame(opcode, payload) {
 function makeWsConn(socket, headBuf, maxFrame, onMessage, onClose) {
   let buf = headBuf && headBuf.length ? Buffer.from(headBuf) : Buffer.alloc(0);
   let closed = false;
+  let alive = true; // any byte from the peer (data, ping or pong) proves it is still there; the heartbeat reaps the rest
   let fragOp = 0;
   let fragParts = [];
   let fragLen = 0;
@@ -120,6 +121,7 @@ function makeWsConn(socket, headBuf, maxFrame, onMessage, onClose) {
   const deliver = (isText, raw) => { try { onMessage(isText, raw); } catch { close(1011, 'handler error'); } }; // a bad message closes only this connection, never the process
   socket.on('data', chunk => {
     if (closed) return;
+    alive = true;
     buf = Buffer.concat([buf, chunk]);
     drain();
   });
@@ -130,10 +132,18 @@ function makeWsConn(socket, headBuf, maxFrame, onMessage, onClose) {
   });
 
   if (buf.length) queueMicrotask(drain);
-  return { sendText, sendBinary, close, get closed() { return closed; } };
+  // B6/finding 3: the heartbeat sends ping() each round after beat(); a peer that vanished without a goodbye
+  // never sets alive again and is reaped, so a half-open socket can't keep its slot forever.
+  return {
+    sendText, sendBinary, close,
+    ping: () => send(0x9, Buffer.alloc(0)),
+    beat: () => { alive = false; },
+    get alive() { return alive; },
+    get closed() { return closed; },
+  };
 }
 
-export function createRelay({ maxPhones = 8, maxFrame = 2 * 1024 * 1024, onFrame = null } = {}) {
+export function createRelay({ maxPhones = 8, perPhone = 3, maxFrame = 2 * 1024 * 1024, heartbeatMs = 30000, onFrame = null } = {}) {
   const boxes = new Map(); // mailbox -> { secret, pc, allow: Set<string>, nextConn, phones: Map<connId, { ws, authHash }> }
 
   const getBox = id => {
@@ -193,7 +203,9 @@ export function createRelay({ maxPhones = 8, maxFrame = 2 * 1024 * 1024, onFrame
           if (msg.t !== 'register' || typeof msg.secret !== 'string' || !/^[a-f0-9]{64}$/.test(msg.secret) || !Array.isArray(msg.allow)) {
             return ws.close(4401, 'bad register');
           }
-          if (box.secret && !safeEq(box.secret, msg.secret)) return ws.close(4403, 'mailbox taken');
+          // B1: ownership is proven, never stored. The mailbox in the URL must equal sha256("bionic-mailbox-v2|"+secret),
+          // so only the PC that holds the secret can register here. An idle sweep no longer leaves a secret to take over.
+          if (sha256Hex('bionic-mailbox-v2|' + msg.secret) !== id) return ws.close(4403, 'mailbox mismatch');
           box.secret = msg.secret;
           if (box.pc && box.pc !== ws) box.pc.close(4000, 'replaced');
           box.pc = ws;
@@ -264,6 +276,11 @@ export function createRelay({ maxPhones = 8, maxFrame = 2 * 1024 * 1024, onFrame
           if (!box.allow.has(h) || !box.pc || box.pc.closed) return ws.close(4403, 'forbidden');
           authed = true;
           clearTimeout(authTimer);
+          // Finding 2: cap connections per phone, evicting that phone's oldest, so one phone (or one being
+          // removed, still holding sockets) can't use up the places of the others.
+          let mine = 0, oldestId = 0, oldestWs = null;
+          for (const [cid2, p2] of box.phones) if (p2.authHash === h) { mine++; if (!oldestId || cid2 < oldestId) { oldestId = cid2; oldestWs = p2.ws; } }
+          if (mine >= perPhone) { oldestWs?.close(4429, 'replaced by a newer connection'); box.phones.delete(oldestId); }
           connId = box.nextConn++;
           if (box.nextConn > 0xffff) box.nextConn = 1;
           box.phones.set(connId, { ws, authHash: h });
@@ -288,6 +305,22 @@ export function createRelay({ maxPhones = 8, maxFrame = 2 * 1024 * 1024, onFrame
     }
   });
 
+  // Finding 3: a WebSocket ping each round; a connection that sent nothing back since the last round has gone
+  // half-open and is closed, freeing its slot. Covers phones and the PC alike.
+  const heartbeat = setInterval(() => {
+    for (const b of boxes.values()) {
+      const conns = b.pc ? [b.pc] : [];
+      for (const p of b.phones.values()) conns.push(p.ws);
+      for (const c of conns) {
+        if (c.closed) continue;
+        if (!c.alive) { c.close(4000, 'ping timeout'); continue; }
+        c.beat();
+        c.ping();
+      }
+    }
+  }, heartbeatMs);
+  heartbeat.unref?.();
+
   return {
     server,
     listen: (port = 8790, host = '127.0.0.1') => new Promise((ok, no) => {
@@ -295,6 +328,7 @@ export function createRelay({ maxPhones = 8, maxFrame = 2 * 1024 * 1024, onFrame
       server.listen(port, host, () => { server.off('error', no); ok(server.address()); });
     }),
     close: () => new Promise(ok => {
+      clearInterval(heartbeat);
       for (const b of boxes.values()) {
         b.pc?.close(1001, 'shutdown');
         for (const p of b.phones.values()) p.ws.close(1001, 'shutdown');

@@ -10,6 +10,8 @@ const usual = {
   answers: false,       // may a paired phone answer Bionic's questions, such as allowing a command?
   remoteAnswers: false, // may a paired phone answer Bionic's questions over the remote relay?
   relay: '',            // optional blind E2EE relay URL (e.g. https://your-relay.workers.dev)
+  relayOld: '',         // during a relay change-over, an old relay to also answer (at the old v1 mailbox) so a pre-B1 phone stays connected ('' otherwise)
+  relayConfirmed: [],   // ids of paired phones already seen on the new relay; the old relay is retired once every paired phone is in here
   keepAwake: 'work',    // 'work': while the model works or a phone is connected, 'always', or 'never'
   models: {},           // your own names and limits for models. The models themselves are found by the bridge
 };
@@ -29,6 +31,8 @@ export function normalizeRelay(raw) {
 export const machine = { ...usual, ...readJson(file, {}) };
 machine.name = String(machine.name || os.hostname()).slice(0, 30);
 machine.relay = normalizeRelay(machine.relay) || '';
+machine.relayOld = normalizeRelay(machine.relayOld) || '';
+if (!Array.isArray(machine.relayConfirmed)) machine.relayConfirmed = [];
 // A bad shape (array, string, ...) must not take the bridge down: fall back to no saved model settings.
 if (!machine.models || typeof machine.models !== 'object' || Array.isArray(machine.models)) machine.models = {};
 export function setMachine(name, value) { machine[name] = value; writeJson(file, { ...readJson(file, {}), [name]: value }, 2); }

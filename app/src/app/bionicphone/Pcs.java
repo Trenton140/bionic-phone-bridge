@@ -16,12 +16,14 @@ final class Pcs {
         String id, name, token;                        // id: the certificate's fingerprint
         int port = PORT;                               // the bridge port chosen at pairing (BIONIC_PHONE_PORT on the PC)
         String relay = "";                             // optional blind E2EE relay URL
+        String mailbox = "";                           // B1: the relay mailbox, learned from the PC over /api/ping ("" => fall back to the old fingerprint-derived one)
+        String relayPrev = "";                          // B1 change-over: the relay address we moved off, tried as a fallback so a rolled-back PC on the old address stays reachable
         List<String> hosts = new ArrayList<>();        // newest first
         volatile String works;                         // the address that answered last, or "relay"
         JSONArray wake = new JSONArray();              // [{ mac, to }]: how to wake it
         JSONObject json() throws JSONException { return base().put("token", seal(token)); } // seal() throws if the key store can't protect the token
         JSONObject jsonWithoutToken() throws JSONException { return base().put("token", ""); } // used only when the token can't be protected: keep the entry, store no token, re-pair needed
-        private JSONObject base() throws JSONException { return new JSONObject().put("id", id).put("name", name).put("port", port).put("relay", relay == null ? "" : relay).put("hosts", new JSONArray(hosts)).put("wake", wake); }
+        private JSONObject base() throws JSONException { return new JSONObject().put("id", id).put("name", name).put("port", port).put("relay", relay == null ? "" : relay).put("mailbox", mailbox == null ? "" : mailbox).put("relayPrev", relayPrev == null ? "" : relayPrev).put("hosts", new JSONArray(hosts)).put("wake", wake); }
     }
     private static final String ENC_PREFIX = "enc:";
     private static SecretKey tokenKey() throws Exception {
@@ -79,6 +81,9 @@ final class Pcs {
                     int savedPort = o.optInt("port", PORT); if (savedPort >= 1 && savedPort <= 65535) p.port = savedPort; // paired with an older version: default port
                     String savedRelay = Relay.normalize(o.optString("relay", ""));
                     p.relay = savedRelay == null ? "" : savedRelay;
+                    p.mailbox = o.optString("mailbox", "");
+                    String savedPrev = Relay.normalize(o.optString("relayPrev", ""));
+                    p.relayPrev = savedPrev == null ? "" : savedPrev;
                     JSONArray h = o.getJSONArray("hosts");
                     for (int k = 0; k < h.length(); k++) p.hosts.add(h.getString(k));
                     if (o.optJSONArray("wake") != null) p.wake = o.getJSONArray("wake");
@@ -127,9 +132,26 @@ final class Pcs {
         List<String> now = new ArrayList<>(h);
         JSONArray w = says.optJSONArray("wake"); boolean wakes = w != null && w.length() > 0 && !w.toString().equals(p.wake.toString()); if (wakes) p.wake = w;
         boolean relayed = false;
-        if (says.has("relay")) {
-            String nr = Relay.normalize(says.optString("relay", ""));
-            if (nr != null && !nr.equals(p.relay)) { p.relay = nr; relayed = true; }
+        // B1 / change-over: a new PC sends `mailbox` (the v2 mailbox) and, during a change-over, `relayNext` (the new
+        // address to move to). A PC with no `mailbox` field is a 4.8 PC, or one the watchdog rolled back: fall back to
+        // the old fingerprint-derived mailbox and the old address. `relayPrev` keeps the address we moved off so a
+        // rolled-back PC that answers only the old relay stays reachable. We never learn the mailbox from the relay.
+        if (says.has("mailbox")) {
+            String mb = says.optString("mailbox", "");
+            if (!mb.equals(p.mailbox)) { p.mailbox = mb; relayed = true; }
+            String next = Relay.normalize(says.optString("relayNext", ""));
+            if (next != null && !next.isEmpty()) {
+                if (!next.equals(p.relay)) { if (p.relay != null && !p.relay.isEmpty()) p.relayPrev = p.relay; p.relay = next; relayed = true; }
+            } else if (says.has("relay")) {
+                String nr = Relay.normalize(says.optString("relay", ""));
+                if (nr != null && !nr.equals(p.relay)) { p.relay = nr; relayed = true; }
+            }
+        } else {
+            if (p.mailbox != null && !p.mailbox.isEmpty()) { p.mailbox = ""; relayed = true; } // a 4.8 / rolled-back PC: back to the v1 mailbox
+            if (says.has("relay")) {
+                String nr = Relay.normalize(says.optString("relay", ""));
+                if (nr != null && !nr.equals(p.relay)) { if (p.relay != null && !p.relay.isEmpty()) p.relayPrev = p.relay; p.relay = nr; relayed = true; }
+            }
         }
         if (renamed || wakes || relayed || !now.equals(p.hosts)) { p.hosts = now; if (list != null && list.contains(p)) save(prefs); }
         p.works = host;

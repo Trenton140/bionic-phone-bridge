@@ -6,7 +6,7 @@ import {
   acceptPhoneHello,
   decodeMux,
   encodeMux,
-  mailboxOf,
+  mailboxV2Of,
   relayAuthHash,
 } from './e2ee.mjs';
 
@@ -14,13 +14,17 @@ export function createTunnel({
   relayUrl,
   pcId,
   pcSecret,
+  mailbox,
   getPhones,
   dispatch,
   onState = () => {},
   wsFactory = url => new WebSocket(url),
 }) {
-  const mailbox = mailboxOf(pcId);
-  const endpoint = `${relayUrl.replace(/\/+$/, '')}/v1/pc/${mailbox}`;
+  // B1: the mailbox is derived from the PC's secret (v2), so the relay can prove we own it. pcId still keys the phone
+  // auth and E2EE below; only the relay address changes. The phone learns this mailbox from /api/ping, never computes it.
+  // A caller may pass an explicit mailbox (e.g. the old fingerprint-derived v1 mailbox) to serve an old relay in parallel.
+  const mb = mailbox || mailboxV2Of(pcSecret);
+  const endpoint = `${relayUrl.replace(/\/+$/, '')}/v1/pc/${mb}`;
   let ws = null;
   let closed = false;
   let retryTimer = null;

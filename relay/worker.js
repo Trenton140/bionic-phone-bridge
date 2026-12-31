@@ -4,6 +4,7 @@
 // It never sees pairing tokens, chats, files, or keys: only SHA-256 auth hashes and opaque ciphertext.
 
 const MAX_PHONES = 8;        // authenticated phones
+const PER_PHONE = 3;         // connections one phone may hold, so it can't use up the others' slots
 const MAX_PENDING = 16;      // sockets still waiting to authenticate
 const AUTH_TIMEOUT_MS = 10000; // close a socket that never authenticates
 const CLEANUP_MS = 600000;   // sweep an idle mailbox so its secret doesn't linger
@@ -118,7 +119,7 @@ export class Mailbox {
     const [client, server] = Object.values(new WebSocketPair());
     this.state.acceptWebSocket(server, [role]);
     server.serializeAttachment(role === 'pc'
-      ? { role: 'pc', registered: false, at: Date.now() }
+      ? { role: 'pc', registered: false, at: Date.now(), mbox: m[2] }
       : { role: 'phone', authed: false, connId: 0, authHash: '', at: Date.now() });
     await this.armSweep(AUTH_TIMEOUT_MS); // both a pending phone and an unregistered pc get the register/auth timeout
 
@@ -143,12 +144,12 @@ export class Mailbox {
           ws.close(4401, 'bad register');
           return;
         }
-        const savedSecret = await this.state.storage.get('secret');
-        if (savedSecret && !safeEq(savedSecret, msg.secret)) {
-          ws.close(4403, 'mailbox taken');
+        // B1: ownership is proven, never stored. The mailbox must equal sha256("bionic-mailbox-v2|"+secret), so only
+        // the PC that holds the secret can register here, and the idle sweep no longer leaves a secret to take over.
+        if ((await sha256Hex('bionic-mailbox-v2|' + msg.secret)) !== att.mbox) {
+          ws.close(4403, 'mailbox mismatch');
           return;
         }
-        if (!savedSecret) await this.state.storage.put('secret', msg.secret);
         const allow = msg.allow.filter(isHex64);
         await this.state.storage.put('allow', allow);
         for (const other of this.state.getWebSockets('pc')) {
@@ -201,6 +202,11 @@ export class Mailbox {
       const h = await sha256Hex(msg.key);
       const allow = (await this.state.storage.get('allow')) || [];
       if (!allow.includes(h)) { ws.close(4403, 'forbidden'); return; }
+      // Finding 2: cap connections per phone, evicting that phone's oldest, so one phone (or one being removed,
+      // still holding sockets) can't use up the places of the others.
+      const mine = [];
+      for (const pws of this.state.getWebSockets('phone')) { const pa = pws.deserializeAttachment(); if (pa?.authed && pa.authHash === h) mine.push([pa.connId || 0, pws]); }
+      if (mine.length >= PER_PHONE) { mine.sort((a, b) => a[0] - b[0]); try { mine[0][1].close(4429, 'replaced by a newer connection'); } catch { /* ignore */ } }
       let nextConn = (await this.state.storage.get('nextConn')) || 1;
       const connId = nextConn;
       nextConn = nextConn >= 0xffff ? 1 : nextConn + 1;

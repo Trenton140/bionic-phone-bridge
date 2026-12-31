@@ -29,6 +29,8 @@ import * as labels from './labels.mjs';
 import { rollBack, fork, carryOn, setShell, SHELL } from './controls.mjs';
 import { machine, setMachine, normalizeRelay, DEFAULT_RELAY } from './machine.mjs';
 import { createTunnel } from './tunnel.mjs';
+import { mailboxV2Of, mailboxOf } from './e2ee.mjs';
+import * as watchdog from './watchdog.mjs';
 import * as carry from './carryon.mjs';
 import { VERSION, here, dataDir, lmHome, readJson, writeJson } from './paths.mjs';
 import { identity } from './cert.mjs';
@@ -569,8 +571,8 @@ const trackTimer = t => { t.unref?.(); timers.push(t); return t; };
 const stopTimers = () => { for (const t of timers) clearInterval(t); timers.length = 0; };
 process.on('uncaughtException', e => console.error(new Date().toISOString(), 'uncaught', e?.stack || e?.message || e));
 process.on('unhandledRejection', e => console.error(new Date().toISOString(), 'unhandled', e?.stack || e?.message || e));
-process.once('SIGINT', () => { tunnel?.close(); stopTimers(); server.close(); process.exit(0); });
-process.once('SIGTERM', () => { tunnel?.close(); stopTimers(); server.close(); process.exit(0); });
+process.once('SIGINT', () => { tunnel?.close(); tunnelOld?.close(); stopTimers(); server.close(); process.exit(0); });
+process.once('SIGTERM', () => { tunnel?.close(); tunnelOld?.close(); stopTimers(); server.close(); process.exit(0); });
 trackTimer(setInterval(() => { if (Date.now() - lastAsk < 15000) pollGpu(); }, 4000));
 trackTimer(setInterval(() => { if (Date.now() - lastAsk < 15000) { checkSend(); look(); } }, 5000));
 // Runs whether or not the phone is connected. Anything still going on in a chat counts as use.
@@ -732,7 +734,10 @@ const readRaw = (req, most, timeoutMs = 60000) => new Promise((ok, no) => {
 });
 let tunnelPort = 0;
 const PC_RELAY_SECRET = crypto.createHmac('sha256', ownKey).update('bionic-relay-pc-v1|' + fingerprint).digest('hex');
-let tunnel = null, relayState = 'off';
+// B1: the relay mailbox the phone must use. The phone learns this from /api/ping over its signed-in encrypted
+// connection; it never computes it and never gets it from the relay. Stable across restarts (keyed by key.pem).
+const RELAY_MAILBOX = mailboxV2Of(PC_RELAY_SECRET);
+let tunnel = null, tunnelOld = null, relayState = 'off';
 function dispatchTunneled(reqMeta, phone, sink) {
   const fwdHeaders = {};
   for (const [k, v] of Object.entries(reqMeta.headers)) {
@@ -783,16 +788,71 @@ function dispatchTunneled(reqMeta, phone, sink) {
 }
 function startTunnel() {
   tunnel?.close(); tunnel = null;
+  tunnelOld?.close(); tunnelOld = null;
   const url = normalizeRelay(process.env.BIONIC_PHONE_RELAY || machine.relay);
   if (!url) { relayState = 'off'; push(); return; }
+  // The new (v2) relay: the mailbox is proven from the secret, and the phone learns it from /api/ping.
   tunnel = createTunnel({
     relayUrl: url,
     pcId: fingerprint,
     pcSecret: PC_RELAY_SECRET,
+    mailbox: mailboxV2Of(PC_RELAY_SECRET),
     getPhones: () => phones,
-    dispatch: dispatchTunneled,
+    // Change-over clear end: once a phone actually talks to us through the new relay, stop serving the old one, and
+    // persist that so a restart doesn't bring it back. The old Cloudflare relay stays deployed until the user retires it.
+    dispatch: (reqMeta, phone, sink) => { confirmNewRelay(phone); confirmWatchdog(); return dispatchTunneled(reqMeta, phone, sink); },
     onState: s => { relayState = s; push(); },
   });
+  const old = normalizeRelay(machine.relayOld);
+  if (old && old !== url) {
+    // Also answer the OLD relay at the OLD (fingerprint-derived v1) mailbox, so a phone still on the pre-B1 app stays
+    // connected while the user installs the new one. It bootstraps there, reads the new address + mailbox from
+    // /api/ping, and moves. This parallel tunnel is retired by confirmNewRelay().
+    tunnelOld = createTunnel({
+      relayUrl: old,
+      pcId: fingerprint,
+      pcSecret: PC_RELAY_SECRET,
+      mailbox: mailboxOf(fingerprint),
+      getPhones: () => phones,
+      dispatch: dispatchTunneled,
+      onState: () => {},
+    });
+  }
+}
+// The install arms the watchdog (bridge/watchdog.mjs) and sets BIONIC_PHONE_UPGRADE_BACKUP to the backup folder.
+// A phone reaching us through the new relay is the proof the new version works, so tell the watchdog to stand down.
+let watchdogDone = false;
+function confirmWatchdog() {
+  if (watchdogDone) return;
+  const dir = process.env.BIONIC_PHONE_UPGRADE_BACKUP;
+  if (!dir) { watchdogDone = true; return; }
+  watchdogDone = watchdog.confirm(dir);
+}
+// Which paired phones are still to be seen on the new relay. The old relay must keep serving until EACH paired phone
+// has turned up on the new one, or a phone that is away would be cut off. A phone that never comes back keeps the old
+// relay listed as needed and itself as "waiting", with a clear end in the user's hands: unpair that phone, or retire
+// the old relay knowing it won't return. (Retiring the old Cloudflare relay is the user's step regardless.)
+function relayWaiting() {
+  if (!machine.relayOld) return [];
+  const confirmed = new Set(Array.isArray(machine.relayConfirmed) ? machine.relayConfirmed : []);
+  return phones.filter(p => !confirmed.has(p.id));
+}
+function confirmNewRelay(phone) {
+  // Only a completed, authenticated request from a known paired phone counts — dispatch is called after the E2EE
+  // handshake and auth succeed, so a retry or half-finished connection never gets here.
+  if (!machine.relayOld || !phone || !phone.id || !phones.some(p => p.id === phone.id)) return;
+  const confirmed = new Set(Array.isArray(machine.relayConfirmed) ? machine.relayConfirmed : []);
+  if (confirmed.has(phone.id)) return;
+  confirmed.add(phone.id);
+  if (phones.every(p => confirmed.has(p.id))) {
+    // every paired phone has shown up on the new relay: retire the old one, persistently (survives a restart)
+    setMachine('relayConfirmed', []);
+    setMachine('relayOld', '');
+    tunnelOld?.close(); tunnelOld = null;
+  } else {
+    setMachine('relayConfirmed', [...confirmed]);
+  }
+  push();
 }
 /** Whether this request may answer Bionic's questions. Over the relay that needs its own switch as well. */
 const mayApprove = viaTunnel => machine.answers === true && (!viaTunnel || machine.remoteAnswers === true);
@@ -1034,7 +1094,13 @@ const handleRequest = async (req, res, viaTunnel) => {
       res.keep = 'private, no-cache';
       return send(res, 200, body, url.pathname === '/' ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8');
     }
-    if (url.pathname === '/api/ping') return send(res, 200, { name: machine.name, host: os.hostname(), addresses: addresses(), wake: wake(), relay: machine.relay || '', version: VERSION });
+    // During a change-over machine.relayOld is the old address we also serve. A 4.8 phone reads `relay`, so that stays
+    // the OLD address until the change-over ends; the new app reads `relayNext` (the new address) and `mailbox` (v2).
+    // Normally relayOld is "" and `relay` is the single address, relayNext "". No `mailbox` field => a 4.8 PC.
+    if (url.pathname === '/api/ping') {
+      const servingOld = machine.relayOld || '';
+      return send(res, 200, { name: machine.name, host: os.hostname(), addresses: addresses(), wake: wake(), relay: servingOld || machine.relay || '', relayNext: servingOld ? (machine.relay || '') : '', mailbox: RELAY_MAILBOX, version: VERSION });
+    }
     if (url.pathname === '/api/check') return send(res, 200, await checkSetup(checkWith()));
     if (url.pathname === '/api/addons') return send(res, 200, addons.list());
     if (url.pathname === '/api/phones') return send(res, 200, phoneList(who));
@@ -1172,7 +1238,7 @@ function push() {
   let busy = false;
   try { busy = chats().some(c => c.working) || outbox.anyReady(); } catch { /* shown by the setup check */ }
   const near = Date.now() - lastPhone < 120000;
-  const now = JSON.stringify({ state: { version: VERSION, name: machine.name, phones: phoneList(), near, busy, awake: machine.keepAwake === 'always' || machine.keepAwake !== 'never' && (busy || near), keepAwake: machine.keepAwake, answers: machine.answers === true, remoteAnswers: machine.remoteAnswers === true, relay: machine.relay || '', relayState, key: hasKey(), addresses: addresses(), bionic: bionic.state } });
+  const now = JSON.stringify({ state: { version: VERSION, name: machine.name, phones: phoneList(), near, busy, awake: machine.keepAwake === 'always' || machine.keepAwake !== 'never' && (busy || near), keepAwake: machine.keepAwake, answers: machine.answers === true, remoteAnswers: machine.remoteAnswers === true, relay: machine.relay || '', relayState, relayOld: machine.relayOld || '', relayWaiting: relayWaiting().map(p => p.name || p.id), key: hasKey(), addresses: addresses(), bionic: bionic.state } });
   if (now !== pushed) { pushed = now; tell(JSON.parse(now)); }
 }
 async function command(c) {

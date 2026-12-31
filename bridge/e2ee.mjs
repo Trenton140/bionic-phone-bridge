@@ -27,6 +27,9 @@ const timingSafeEq = (a, b) => {
 };
 
 export const mailboxOf = pcId => sha256Hex(`bionic-mailbox-v1|${pcId}`);
+// v2: the mailbox is derived from the PC's private relay secret, not its public fingerprint, so the relay can
+// prove ownership by re-hashing the secret on every register (no stored secret, no sweep-then-takeover window).
+export const mailboxV2Of = pcSecret => sha256Hex(`bionic-mailbox-v2|${pcSecret}`);
 export const relayKeyOf = (tokenHash, pcId) => hmacHex(tokenHash, `bionic-relay-auth-v1|${pcId}`);
 export const relayAuthHash = (tokenHash, pcId) => sha256Hex(relayKeyOf(tokenHash, pcId));
 
