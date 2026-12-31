@@ -10,12 +10,16 @@ let list = read(file, []).map(m => ({ ...m, sending: false, problem: m.sending ?
 const done = new Map(read(doneFile, [])), going = new Map();
 
 export const isKey = k => typeof k === 'string' && /^[\w-]{8,64}$/.test(k);
-/** Runs something once for each key, and gives the same answer to every later try. Answers that mean "nothing was sent" may be tried again. */
+const keepDone = () => { try { write(doneFile, [...done, ...[...going.keys()].filter(k => !done.has(k)).map(k => [k, UNSURE])]); } catch (e) { console.error(`${new Date().toLocaleTimeString()}  Couldn't note which messages were sent (${e.code ?? e.message})`); } };
+const UNSURE = { code: 409, body: { error: 'unsure' } };
+/** Runs something once for each key, and gives the same answer to every later try. Answers that mean "nothing was sent" may be tried again.
+ * The key is written down before it starts. If the bridge stops halfway, only the person can tell whether it arrived, so a later try with that key gets "unsure" and doesn't send it again. */
 export async function once(key, run) {
   if (!isKey(key)) return run();
   if (done.has(key)) return done.get(key);
   if (going.has(key)) return going.get(key);
-  const p = run().then(r => { if (!r.body.error || r.body.error === 'unsure') { done.set(key, r); while (done.size > 300) done.delete(done.keys().next().value); write(doneFile, [...done]); } return r; }).finally(() => going.delete(key));
+  going.set(key, null); keepDone();
+  const p = (async () => run())().then(r => { if (!r.body.error || r.body.error === 'unsure') { done.set(key, r); while (done.size > 300) done.delete(done.keys().next().value); } return r; }).finally(() => { going.delete(key); keepDone(); });
   going.set(key, p);
   return p;
 }

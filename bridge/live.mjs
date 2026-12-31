@@ -112,8 +112,9 @@ export const press = (id, expected, choice, step, words) => {
   // What a finger or mouse sends, because some buttons listen for more than a click.
   const tap = b => {
     const l = globalThis.__phoneAsksNow ??= new Map(); if (l.size > 50) l.clear(); l.set(expected, Object.assign(globalThis.__phoneAsks.get(g), { g }));
-    if (typeof PointerEvent === 'function') for (const [E, type, buttons] of [[PointerEvent, 'pointerdown', 1], [MouseEvent, 'mousedown', 1], [PointerEvent, 'pointerup', 0], [MouseEvent, 'mouseup', 0]]) b.dispatchEvent(new E(type, { bubbles: true, cancelable: true, composed: true, button: 0, buttons, detail: 1, ...(E === PointerEvent ? { pointerId: 1, pointerType: 'mouse', isPrimary: true } : {}) }));
-    b.click(); return 'ok';
+    const same = () => b.isConnected && JSON.stringify(readAsk(boxOf(id))) === expected; // looked at before each of them: the first may have answered it already, and the next question can be in its place at once
+    if (typeof PointerEvent === 'function') for (const [E, type, buttons] of [[PointerEvent, 'pointerdown', 1], [MouseEvent, 'mousedown', 1], [PointerEvent, 'pointerup', 0], [MouseEvent, 'mouseup', 0]]) if (!same()) return 'ok'; else b.dispatchEvent(new E(type, { bubbles: true, cancelable: true, composed: true, button: 0, buttons, detail: 1, ...(E === PointerEvent ? { pointerId: 1, pointerType: 'mouse', isPrimary: true } : {}) }));
+    if (same()) b.click(); return 'ok';
   };
   if (step === 'look') return { selected, submit };
   if (step === 'renew') { const marks = globalThis.__phoneAsks, was = marks.get(g); marks.set(g, { ...was, id: Math.random().toString(36).slice(2) + Date.now().toString(36), again: true }); return 'ok'; }

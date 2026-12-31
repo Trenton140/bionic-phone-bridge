@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,4 +27,21 @@ test('dropPhone with no phone id removes nothing', () => {
   assert.equal(outbox.dropPhone(null), 0);
   assert.equal(outbox.dropPhone(undefined), 0);
   assert.equal(outbox.known('k4'), true);
+});
+
+const later = code => JSON.parse(execFileSync(process.execPath, ['--no-warnings', '--input-type=module', '-e', `const o = await import(${JSON.stringify(new URL('./outbox.mjs', import.meta.url).href)}); ${code}`], { env: { ...process.env, BIONIC_PHONE_DATA: tmp }, encoding: 'utf8' })); // a bridge that starts anew
+
+test('a message that was on its way when the bridge stopped is not sent again', async () => {
+  let finish; const first = outbox.once('key-half-way', () => new Promise(r => { finish = r; }));
+  const after = later(`let ran = 0; const r = await o.once('key-half-way', async () => { ran++; return { code: 200, body: { ok: true } }; }); console.log(JSON.stringify({ r, ran, known: o.known('key-half-way') }))`);
+  assert.deepEqual(after, { r: { code: 409, body: { error: 'unsure' } }, ran: 0, known: true });
+  finish({ code: 200, body: { ok: true, id: 'c1' } }); assert.deepEqual((await first).body, { ok: true, id: 'c1' });
+});
+
+test('one that was finished keeps its answer, and one that was not sent may be tried again', async () => {
+  await outbox.once('key-finished', async () => ({ code: 200, body: { ok: true, id: 'c2' } })); await outbox.once('key-refused', async () => ({ code: 409, body: { error: 'busy' } }));
+  await assert.rejects(outbox.once('key-broken', async () => { throw new Error('x'); })); await assert.rejects(outbox.once('key-broken2', () => { throw new Error('x'); }));
+  const again = later(`const out = {}; for (const k of ['key-finished', 'key-refused', 'key-broken', 'key-broken2']) out[k] = (await o.once(k, async () => ({ code: 200, body: { again: true } }))).body; console.log(JSON.stringify(out))`);
+  assert.deepEqual(again, { 'key-finished': { ok: true, id: 'c2' }, 'key-refused': { again: true }, 'key-broken': { again: true }, 'key-broken2': { again: true } });
+  let ran = 0; const run = async () => { ran++; return { code: 200, body: {} }; }; await Promise.all([outbox.once('key-at-once', run), outbox.once('key-at-once', run)]); assert.equal(ran, 1);
 });

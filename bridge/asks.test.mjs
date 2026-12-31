@@ -12,14 +12,14 @@ class Ev { constructor(type) { this.type = type; } }
 
 const QUESTION = '[role=group][aria-labelledby]', document = { getElementById: () => null, activeElement: null, execCommand: (_, __, words) => { if (!document.activeElement?.write) return false; document.activeElement.write(words); return true; } };
 /** A button or text field: which question it is in (of), and whether it belongs to the message box. */
-const make = (o, attrs = {}) => ({ ariaLabel: null, title: '', disabled: false, of: null, composer: false, getAttribute: k => attrs[k]?.() ?? null, dispatchEvent(e) { this.got?.(e.type); }, focus() { document.activeElement = this; }, querySelector: () => null, contains(x) { return x === this; }, closest(s) { return s === QUESTION ? this.of : s.includes('composer-primary-action') && this.composer ? this : null; }, ...o });
+const make = (o, attrs = {}) => ({ ariaLabel: null, title: '', disabled: false, isConnected: true, of: null, composer: false, getAttribute: k => attrs[k]?.() ?? null, dispatchEvent(e) { this.got?.(e.type); }, focus() { document.activeElement = this; }, querySelector: () => null, contains(x) { return x === this; }, closest(s) { return s === QUESTION ? this.of : s.includes('composer-primary-action') && this.composer ? this : null; }, ...o });
 /** A question as Bionic shows it: a Cancel sign, choices that show whether they are selected, and sometimes Submit.
- * by: what a choice reacts to ('click', 'pointer' or 'nothing'). submit: 'none', 'inside', 'sign' (inside, without words), 'beside', 'twice', 'later' (after a choice). grey: how long Submit stays grey, in ms. shows: whether the choices show what is selected. */
+ * by: what a choice reacts to ('click', 'pointer', 'both' or 'nothing'). submit: 'none', 'inside', 'sign' (inside, without words), 'beside', 'twice', 'later' (after a choice). grey: how long Submit stays grey, in ms. shows: whether the choices show what is selected. */
 function question({ text = 'Allow the model to edit files in this folder: Garden?', choices = ['Allow', 'No, tell the agent to do something else'], by = 'click', submit = 'none', grey = 0, shows = true, selected = -1, field = false } = {}) {
   const q = { selected, given: null, presses: 0, words: '', open: true, at: 0 }, give = i => { q.given = { choice: i, words: q.words }; if (q.gone) q.gone(); else q.open = false; };
   const choose = i => { q.presses++; if (by === 'nothing') return; if (submit === 'none' && !q.twice) return give(i); if (q.twice && q.selected === i) return give(i); q.selected = i; q.at = Date.now(); };
   const group = { innerText: text, querySelector: s => s === 'h2' ? { innerText: 'Allow changes?' } : null, querySelectorAll: s => s === 'button' ? [cancel, ...buttons, ...inside()] : field && q.selected === 1 ? [editor] : [] };
-  const buttons = choices.map((name, i) => make({ of: group, innerText: name, click() { if (by === 'click') choose(i); else if (by === 'nothing') q.presses++; }, got(t) { if (by === 'pointer' && t === 'pointerdown') choose(i); } }, { ...(shows ? { 'aria-pressed': () => String(q.selected === i) } : {}), 'data-state': () => 'closed' }));
+  const buttons = choices.map((name, i) => make({ of: group, innerText: name, click() { if (['click', 'both'].includes(by)) choose(i); else if (by === 'nothing') q.presses++; }, got(t) { if (['pointer', 'both'].includes(by) && t === 'pointerdown') choose(i); } }, { ...(shows ? { 'aria-pressed': () => String(q.selected === i) } : {}), 'data-state': () => 'closed' }));
   const press = () => { const s = make({ of: submit === 'beside' ? null : group, innerText: submit === 'sign' ? '' : 'Submit', ariaLabel: submit === 'sign' ? 'Submit' : null, click() { if (!this.disabled) give(q.selected); } }); Object.defineProperty(s, 'disabled', { get: () => q.selected < 0 || Date.now() - q.at < grey }); return s; }, sends = [press(), press()];
   const cancel = make({ of: group, innerText: '', ariaLabel: 'Cancel', click() { throw new Error('Cancel was pressed'); } }), editor = Object.defineProperty(make({ of: group, write(x) { q.words += x; } }), 'innerText', { get: () => q.words });
   const inside = () => ['inside', 'sign'].includes(submit) || submit === 'later' && q.selected >= 0 ? sends.slice(0, 1) : submit === 'twice' ? sends : [];
@@ -102,6 +102,14 @@ test('a choice that wants a second press gets it with your next answer, not by i
 test('words for a refusal go into the box of the question, or back to you', async () => {
   const none = question({ submit: 'inside' }); assert.equal(await answer(show(none), 1, 'Use the other folder'), 'nodetail'); assert.deepEqual(none.given, { choice: 1, words: '' });
   const full = question({ submit: 'inside', field: true }); full.words = 'something else'; assert.equal(await answer(show(full), 1, 'Use the other folder'), 'nosubmit'); assert.equal(full.given, null);
+});
+
+test('a choice that reacts to the press and to the click never answers the next question as well', async () => {
+  for (const choice of [0, 1]) { // the next question is there the moment the first one is answered, in a new place or with new words in the old one
+    const first = question({ by: 'both' }), next = question({ by: 'both', text: 'Do you want to run npm test?' }), w = show(first); first.gone = () => { first.open = false; first.group.innerText = 'Do you want to run npm test?'; w.next(next); };
+    assert.equal(await answer(w, choice), true); assert.deepEqual([first.given.choice, first.presses, next.presses, next.given], [choice, 1, 0, null]);
+    const same = question({ by: 'both' }), s = show(same); same.gone = () => { same.group.innerText = 'Do you want to run npm test?'; }; assert.equal(await answer(s, choice), true); assert.equal(same.presses, 1);
+  }
 });
 
 test('the same question in the same box, after something was added to the chat, is a new one', async () => {

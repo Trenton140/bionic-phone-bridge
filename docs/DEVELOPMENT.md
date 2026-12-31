@@ -31,7 +31,7 @@ Tray program  --starts it, JSON lines--^              -->  LM Studio (loading mo
 
 Keep these when you change something:
 
-- A message is stored on the phone before it is sent, and only removed when the PC confirmed it. Each one has a key, and the PC takes a key once, so it is always safe to send it again.
+- A message is stored on the phone before it is sent, and only removed when the PC confirmed it. Each one has a key, and the PC takes a key once, so it is always safe to send it again. The key is written down before the message goes out. After a stop halfway the PC answers "unsure", and only the person decides.
 - When the PC refuses a message, it is kept with the reason and what to do. It is never tried again by itself.
 - An answer to a question fits one appearance of that question. `readAsk` marks each one, and the mark is part of the key. The mark also changes when something is added to the chat. Every press goes to a button inside that question, never to one beside it, in another question, or in the message box, and no key is ever pressed. Submit is pressed only when the chosen answer, and no other, is selected. When any of this can't be shown, nothing is pressed.
 - What waits for a computer goes to that computer only, and asks first after a day. The page of another computer can't change it: `askChat` in the app asks before it is moved or deleted.

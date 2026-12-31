@@ -80,17 +80,27 @@ export const goodName = n => String(n).replace(/[^\p{L}\p{N} ._'-]+/gu, ' ').tri
 // Which messages the other computer already has: those it sent, and those it was sent before.
 const from = (id, name) => new Set([...threads[threadOf(id)]?.gave?.[name] ?? [], ...fs.readdirSync(dir).filter(f => /^m-[\w-]+\.json$/.test(f)).map(f => handoff(f.slice(0, -5))).filter(h => h && h.from === name && threads[h.thread]?.id === id).flatMap(h => h.items.map(uid))]);
 export const newsFor = (id, name, items) => { const had = from(id, name); return items.filter(i => !had.has(uid(i))); };
+const MOVED_DIR = '.moved-in'; // moved files land in a hidden folder, never at the work-folder root where an editor or agent would pick them up
+const plainPath = p => { while (p.toLowerCase().startsWith(MOVED_DIR + '/')) p = p.slice(MOVED_DIR.length + 1); return p; }; // a file keeps its own path on its way, however often it moves
+// The copy of each file that goes along: with the same path twice, one here and one that arrived, that is the newest.
+const OLDER = ' (an older copy)';
+function newest(files) {
+  const by = new Map(), left = [], at = f => { try { return fs.statSync(f.full).mtimeMs; } catch { return 0; } };
+  for (const f of files) { const k = plainPath(f.rel).toLowerCase(), was = by.get(k); if (!was) by.set(k, f); else if (at(f) > at(was)) { by.set(k, f); left.push(was.rel + OLDER); } else left.push(f.rel + OLDER); }
+  return { files: [...by.values()], left };
+}
 export function pack({ name, project, id, title, items, files, to, summary }) {
   let t = threadOf(id);
   if (!t) threads[t = crypto.randomUUID()] = { title, project, id, sent: {} };
-  const out = [], skipped = [];
+  const { files: go, left } = newest(files), out = [], skipped = left;
   let total = 0;
-  for (const f of files) {
+  for (const f of go) {
     if (f.size > FILE_MOST || total + f.size > ALL_MOST || out.length >= COUNT_MOST) { skipped.push(f.rel); continue; }
     const b = fs.readFileSync(f.full);
     total += b.length;
-    out.push({ path: f.rel, sha: sha(b), data: b.toString('base64') });
-    threads[t].sent[f.rel] = sha(b);
+    const p = plainPath(f.rel) || f.rel;
+    out.push({ path: p, sha: sha(b), data: b.toString('base64') });
+    threads[t].sent[f.rel] = sha(b); (threads[t].same ??= {})[p] = sha(b);
   }
   save();
   let size = 0;
@@ -120,7 +130,7 @@ export function arrive(b, exists, itemsOf, roomIn = () => Infinity) {
   let items = newer();
   // The chat that is already here has no room left for the news: go on in a new chat instead of overfilling it.
   if (local && items.length) { const room = roomIn(local.project, local.id); if (room < 4000 && sizeOf(items) > room) { local = null; items = newer(); } }
-  const files = b.files.map(f => ({ path: f.path, body: Buffer.from(f.data, 'base64') })).map(f => ({ ...f, sha: sha(f.body) })).filter(f => !local || t.sent?.[f.path] !== f.sha);
+  const files = b.files.map(f => ({ path: plainPath(f.path) || f.path, body: Buffer.from(f.data, 'base64') })).map(f => ({ ...f, sha: sha(f.body) })).filter(f => !local || (t.same?.[f.path] ?? t.sent?.[f.path]) !== f.sha);
   t ??= threads[b.thread] = { project: null, id: null, sent: {}, first: b.from };
   t.title = b.title;
   save();
@@ -132,14 +142,14 @@ export function arrive(b, exists, itemsOf, roomIn = () => Infinity) {
   return { ...(local ?? { project: 'moved', id }), title: b.title };
 }
 
-const MOVED_DIR = '.moved-in'; // moved files land in a hidden folder, never at the work-folder root where an editor or agent would pick them up
-const isInstructionFile = p => {
-  const parts = String(p).toLowerCase().split('/'), base = parts[parts.length - 1];
-  if (/^(agents|claude|gemini|copilot-instructions|cursorrules)\.md$/.test(base)) return true;
-  if (['.cursorrules', '.windsurfrules', '.clinerules', '.aiderrules'].includes(base)) return true;
-  return ['.vscode', '.github', '.idea', '.cursor', '.devcontainer'].some(d => parts.includes(d));
+// Files that an editor, a shell or an agent could act on by themselves. New tools keep adding names, and nearly all start with a dot, so of those only the harmless ones pass.
+const DOTS = ['.gitignore', '.gitattributes', '.editorconfig', '.nojekyll', '.prettierrc', '.prettierignore', '.dockerignore'];
+export const isInstructionFile = p => {
+  const parts = String(p).toLowerCase().split('/'), base = parts.pop();
+  return parts.some(d => d.startsWith('.')) || base.startsWith('.') && !DOTS.includes(base)
+    || /^(agents?|claude|gemini|qwen|codex|copilot-instructions|cursorrules|skill)([._-][^/]*)?\.(md|mdx|mdc|txt)$/.test(base) || /\.(mdc|(instructions|prompt|chatmode|agent)\.md|code-workspace)$/.test(base);
 };
-// Puts the moved files into a hidden folder inside the chat's work folder. Instruction files for an editor or agent are refused.
+// Puts the moved files into a hidden folder inside the chat's work folder. Files that something could act on are refused.
 function placeFiles(h, root) {
   const t = threads[h.thread], placed = [], base = fs.realpathSync.native(root), under = base.toLowerCase().replace(/\\+$/, '') + path.sep;
   const put = (rel, body) => {
@@ -163,14 +173,14 @@ function placeFiles(h, root) {
     const here = path.resolve(base, rel);
     if (fs.existsSync(here)) {
       const now = fs.lstatSync(here).isFile() ? sha(fs.readFileSync(here)) : null;
-      if (now === f.sha) { f.placed = rel; t.sent[rel] = f.sha; fs.rmSync(stored); placed.push(rel); return; }
+      if (now === f.sha) { f.placed = rel; t.sent[rel] = f.sha; (t.same ??= {})[f.path] = f.sha; fs.rmSync(stored); placed.push(rel); return; }
       if (now && now === t.sent[rel]) { // unchanged here since both had the same copy; the old one is kept
         const old = path.join(dir, h.id, 'replaced', f.path);
         fs.mkdirSync(path.dirname(old), { recursive: true }); fs.copyFileSync(here, old);
       } else { rel = `${MOVED_DIR}/from-${h.from.replace(/[^\p{L}\p{N}_-]+/gu, '-')}-${h.id.slice(2, 8)}/${f.path}`; }
     }
     if (!put(rel, body)) { h.skipped.push(f.path); return; }
-    f.placed = rel; t.sent[rel] = f.sha;
+    f.placed = rel; t.sent[rel] = f.sha; (t.same ??= {})[f.path] = f.sha;
     fs.rmSync(stored); placed.push(rel);
   });
   save(); keep(h);

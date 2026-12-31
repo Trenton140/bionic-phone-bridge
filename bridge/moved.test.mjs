@@ -94,3 +94,35 @@ test('moved files land in a hidden folder and agent/editor instruction files are
   }
   fs.rmSync(work, { recursive: true, force: true });
 });
+
+const chat = (thread, from, files) => ({ v: 1, thread, title: 't', from, items: [{ who: 'you', text: 'hi ' + from + Math.random(), at: Date.now() }], files: files.map(([p, text]) => ({ path: p, data: Buffer.from(text).toString('base64') })), skipped: [] });
+/** Brings a chat in and continues it. Gives what arrived, and the files that would leave again. */
+function bring(b, work, id) {
+  assert.equal(moved.check(b), true); moved.arrive(b, () => true, () => []); const h = moved.waiting().find(x => x.thread === b.thread); if (!h) return { h: null };
+  const words = moved.compose(h, work, 100000); moved.continued(h, 'p', id); return { h, words };
+}
+const here = (work, id) => moved.movedPaths(id).map(rel => ({ rel, name: path.basename(rel), full: path.join(work, rel), size: fs.statSync(path.join(work, rel)).size }));
+
+test('a file keeps its own path, however often its chat moves', () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'bp-moved-trips-'));
+  bring(chat('thread-trips', 'Laptop', [['src/report.txt', 'v1'], ['.moved-in/.moved-in/old.txt', 'from an older version']]), work, 'trips');
+  assert.deepEqual(fs.readdirSync(path.join(work, '.moved-in')).sort(), ['old.txt', 'src']);
+  const out = moved.pack({ name: 'Study', project: 'p', id: 'trips', title: 't', items: [], files: here(work, 'trips') }); assert.deepEqual(out.files.map(f => f.path).sort(), ['old.txt', 'src/report.txt']);
+  // it comes back changed, and one that didn't change isn't put down again
+  const { h } = bring(chat('thread-trips', 'Laptop', [['src/report.txt', 'v2'], ['old.txt', 'from an older version']]), work, 'trips'); assert.deepEqual(h.files.map(f => f.placed), ['.moved-in/src/report.txt']);
+  assert.equal(fs.readFileSync(path.join(work, '.moved-in/src/report.txt'), 'utf8'), 'v2');
+  // the chat's own file with the same path: the newest goes along, and it says so
+  fs.mkdirSync(path.join(work, 'src')); const own = path.join(work, 'src/report.txt'); fs.writeFileSync(own, 'mine'); fs.utimesSync(own, 1, 1); const both = [...here(work, 'trips'), { rel: 'src/report.txt', name: 'report.txt', full: own, size: 4 }];
+  const pack = () => moved.pack({ name: 'Study', project: 'p', id: 'trips', title: 't', items: [], files: both }), text = p => Buffer.from(p.files.find(f => f.path === 'src/report.txt').data, 'base64').toString();
+  let p = pack(); assert.equal(text(p), 'v2'); assert.equal(p.files.length, 2); assert.deepEqual(p.skipped, ['src/report.txt (an older copy)']);
+  const soon = Date.now() / 1000 + 60; fs.utimesSync(own, soon, soon); p = pack(); assert.equal(text(p), 'mine'); assert.deepEqual(p.skipped, ['.moved-in/src/report.txt (an older copy)']);
+  fs.rmSync(work, { recursive: true, force: true });
+});
+
+test('files that an editor, a shell or an agent could act on are not placed', () => {
+  const bad = ['AGENTS.md', 'a/AGENTS.override.md', 'CLAUDE.local.md', '.claude/settings.json', '.mcp.json', '.clinerules/a.md', 'skills/x/SKILL.md', '.envrc', '.vscode/tasks.json', '.moved-in/.claude/x', 'x/.husky/pre-commit', '.npmrc', '.github/workflows/x.yml', 'rules/a.mdc', 'x.instructions.md', 'GEMINI.md', '.roorules', 'my.code-workspace'], good = ['notes.md', 'src/agents.js', '.gitignore', 'a/b/claude.png', 'skills.md', 'README.md', '.moved-in/plan.md'];
+  for (const f of bad) assert.equal(moved.isInstructionFile(f), true, f); for (const f of good.filter(f => !f.startsWith('.moved-in'))) assert.equal(moved.isInstructionFile(f), false, f);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'bp-moved-bad-')), { h } = bring(chat('thread-bad', 'Laptop', [...bad, ...good].map(f => [f, 'x'])), work, 'bad');
+  assert.deepEqual(h.files.map(f => f.placed).filter(Boolean).sort(), good.map(f => '.moved-in/' + f.replace(/^\.moved-in\//, '')).sort()); assert.equal(h.skipped.length, bad.length);
+  fs.rmSync(work, { recursive: true, force: true });
+});

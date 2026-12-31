@@ -22,7 +22,7 @@ import { talk, warm } from './talk.mjs';
 import { liveChat, questions, answer } from './live.mjs';
 import { remote } from './sender.mjs';
 import { catchUp, speed, live as liveSpeed, lastModel, learnFile, RANGES } from './speed.mjs';
-import { findFile, listFolder, onePage, zip, typeOf } from './files.mjs';
+import { findFile, listFolder, onePage, PAGE_MOST, zip, typeOf } from './files.mjs';
 import * as outbox from './outbox.mjs';
 import * as uploads from './uploads.mjs';
 import * as labels from './labels.mjs';
@@ -1111,7 +1111,7 @@ const handleRequest = async (req, res, viaTunnel) => {
       const f = chatFile(p, s, asked);
       if (!f) return send(res, 404, { error: 'not found' });
       if (url.pathname === '/api/file-info') return send(res, 200, { path: f.rel, name: f.name, size: f.size, type: typeOf(f.full) });
-      if (url.searchParams.get('page') === '1' && typeOf(f.full) === 'text/html') { const b = Buffer.from(onePage(f.root, f)); return sendFile(res, f.name, 'text/html; charset=utf-8', b, b.length); }
+      if (url.searchParams.get('page') === '1' && typeOf(f.full) === 'text/html' && f.size <= PAGE_MOST) { const b = Buffer.from(onePage(f.root, f)); return sendFile(res, f.name, 'text/html; charset=utf-8', b, b.length); }
       // A download that was cut off goes on where it stopped, as long as the file is still the same.
       const tag = '"' + crypto.createHash('sha1').update(`${f.full}|${f.size}|${fs.statSync(f.full).mtimeMs}`).digest('hex').slice(0, 20) + '"', range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
       const about = { etag: tag, 'accept-ranges': 'bytes' }, from = range ? +range[1] : 0, to = range?.[2] ? Math.min(+range[2], f.size - 1) : f.size - 1;

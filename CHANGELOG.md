@@ -15,7 +15,7 @@ A follow-up to the 4.8 security update. Please update both your PC bridge and yo
 
 **New**
 - **All, PC and Phone:** the chat list has three tabs, so you can see the chats you started on your PC and the ones you started on your phone apart. Chats that need you, or are working, are on top. Chats from before this version are under PC. To move one, hold it and choose **List under phone chats**.
-- **Messages no longer get lost.** Until your PC has confirmed a message, it stays in its chat and on your phone, with its photos and files. That holds when you leave the chat, lose the connection, change from Wi-Fi to mobile data, or close the app. It goes out by itself, and never twice.
+- **Messages no longer get lost.** Until your PC has confirmed a message, it stays in its chat and on your phone, with its photos and files. That holds when you leave the chat, lose the connection, change from Wi-Fi to mobile data, or close the app. It goes out by itself, and never twice. If your PC's bridge stopped just as a message was going out, the app asks you to check the chat instead of sending it again.
 - Photos and files that you added but didn't send yet are still there when you come back.
 - If your voice recording can't be written down because the connection is gone, it is kept, with **Try again**.
 - If your PC refuses a message, it is kept with the reason and what you can do about it, and isn't tried again by itself. One that was refused because you're away waits until you're home, and goes out with **Send now**.
@@ -28,6 +28,7 @@ A follow-up to the 4.8 security update. Please update both your PC bridge and yo
 
 **More than one computer**
 - A new chat that waits for a computer goes only to that one, unless you tap **Send to** another. What waited for more than a day asks before it goes out. Before a chat is copied, or one that waits for another computer is moved or deleted, the app asks you.
+- Files keep their own place when a chat moves back and forth. Fewer kinds of hidden and settings files come along, and the chat says which stayed behind.
 - Removing a computer also deletes what this phone kept of it: copies of its chats, drafts, and messages that weren't sent yet.
 
 **Better on a slow or broken connection**
@@ -36,6 +37,7 @@ A follow-up to the 4.8 security update. Please update both your PC bridge and yo
 - An answer stays on screen while the app reconnects. Before, it disappeared for a moment.
 - Through a relay, the app notices a connection that went dead, for example in an elevator, and is back soon after you are. Large files also arrive over a slow line.
 - Switches and settings show when they wait for your PC, and only move when your PC has confirmed it.
+- Large web pages that the model made open quickly. One over 5 MB is shown as it is.
 - The app no longer fetches its screens again at every start.
 
 **Better to use**

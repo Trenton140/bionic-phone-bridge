@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { findFile, listFolder, onePage, typeOf, zip } from './files.mjs';
+import { findFile, listFolder, onePage, PAGE_MOST, typeOf, zip } from './files.mjs';
 
 let root;
 before(() => {
@@ -48,6 +48,20 @@ test('onePage only replaces the href attribute value on non-stylesheet links', (
   const html = onePage(root, file);
   assert.match(html, /data-name="icon\.png"/);
   assert.match(html, /href="data:image\/png;base64,/);
+});
+
+test('onePage builds in styles, scripts and pictures', () => {
+  fs.writeFileSync(path.join(root, 'look.css'), `a { background: url(icon.png) } b { background: url( "icon.png" ) } c { background: url('https://x.example/a.png') }`); fs.writeFileSync(path.join(root, 'run.js'), 'go()');
+  fs.writeFileSync(path.join(root, 'whole.html'), '<link rel="stylesheet" href="look.css"><script src="run.js"></script><img alt="x" src="icon.png">');
+  const html = onePage(root, findFile(root, 'whole.html')); assert.equal(html.match(/data:image\/png;base64,/g).length, 3); assert.match(html, /go\(\)/); assert.match(html, /https:\/\/x\.example/); assert.doesNotMatch(html, /<link|src="run/);
+});
+
+test('onePage stays quick, whatever is in the file', () => {
+  fs.writeFileSync(path.join(root, 'one.css'), 'a{}');
+  const n = 2e6, slow = { link: '<link ', script: '<script ', img: '<img ', both: '<script>  ', src: '<img src=', local: '<img src="icon.png">', sheet: '<link rel="stylesheet" href="one.css">' };
+  for (const [name, part] of Object.entries(slow)) { fs.writeFileSync(path.join(root, 'slow.html'), part.repeat(n / part.length)); const at = performance.now(); onePage(root, findFile(root, 'slow.html')); assert.ok(performance.now() - at < 10000, name); }
+  for (const part of ['url(', "url('", 'url("a', 'url(a ', 'url( ' + ' '.repeat(5000), 'url(a' + ' '.repeat(5000)]) { fs.writeFileSync(path.join(root, 'slow.css'), part.repeat(n / part.length)); fs.writeFileSync(path.join(root, 'slow.html'), '<link rel="stylesheet" href="slow.css">'); const at = performance.now(); onePage(root, findFile(root, 'slow.html')); assert.ok(performance.now() - at < 10000, part.trim()); }
+  const big = '<img src="icon.png">'.repeat(PAGE_MOST / 20 + 1); fs.writeFileSync(path.join(root, 'big.html'), big); assert.equal(onePage(root, findFile(root, 'big.html')), big); // too large to build: as it is
 });
 
 test('zip creates a valid PK archive containing entries', () => {
