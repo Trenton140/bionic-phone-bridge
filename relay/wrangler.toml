@@ -6,7 +6,7 @@ compatibility_date = "2026-04-01"
 enabled = true
 
 [observability.traces]
-enabled = true
+enabled = false   # don't keep per-request traces (mailbox ids, IPs)
 
 [durable_objects]
 bindings = [

@@ -3,7 +3,10 @@
 // Deploy with: cd relay && npx wrangler deploy
 // It never sees pairing tokens, chats, files, or keys: only SHA-256 auth hashes and opaque ciphertext.
 
-const MAX_PHONES = 8;
+const MAX_PHONES = 8;        // authenticated phones
+const MAX_PENDING = 16;      // sockets still waiting to authenticate
+const AUTH_TIMEOUT_MS = 10000; // close a socket that never authenticates
+const CLEANUP_MS = 600000;   // sweep an idle mailbox so its secret doesn't linger
 const MAX_FRAME = 2 * 1024 * 1024;
 const isHex64 = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
 
@@ -42,6 +45,28 @@ export class Mailbox {
     this.state = state;
   }
 
+  async armSweep(ms) {
+    if (!this.state.storage.setAlarm) return;
+    const when = Date.now() + ms;
+    const cur = await this.state.storage.getAlarm?.();
+    if (cur == null || cur > when) await this.state.storage.setAlarm(when);
+  }
+
+  async alarm() {
+    const now = Date.now();
+    let pending = 0, phones = 0;
+    for (const w of this.state.getWebSockets('phone')) {
+      const a = w.deserializeAttachment();
+      if (a && !a.authed) {
+        if (now - (a.at || 0) >= AUTH_TIMEOUT_MS) { try { w.close(4408, 'auth timeout'); } catch { /* ignore */ } continue; }
+        pending++;
+      }
+      phones++;
+    }
+    if (pending > 0) { await this.state.storage.setAlarm(now + AUTH_TIMEOUT_MS); return; }
+    if (phones === 0 && this.state.getWebSockets('pc').length === 0) { try { await this.state.storage.deleteAll(); } catch { /* ignore */ } }
+  }
+
   getPcSocket() {
     for (const ws of this.state.getWebSockets('pc')) {
       const att = ws.deserializeAttachment();
@@ -66,16 +91,19 @@ export class Mailbox {
 
     if (role === 'phone') {
       if (!this.getPcSocket()) return new Response('pc offline', { status: 503 });
-      if (this.state.getWebSockets('phone').length >= MAX_PHONES) {
-        return new Response('too many connections', { status: 429 });
-      }
+      let authed = 0, pending = 0;
+      for (const w of this.state.getWebSockets('phone')) { const a = w.deserializeAttachment(); if (a?.authed) authed++; else pending++; }
+      // Only authenticated phones count toward the limit, so idle unauthenticated sockets can't lock the real phone out.
+      if (authed >= MAX_PHONES) return new Response('too many connections', { status: 429 });
+      if (pending >= MAX_PENDING) return new Response('too many pending connections', { status: 429 });
     }
 
     const [client, server] = Object.values(new WebSocketPair());
     this.state.acceptWebSocket(server, [role]);
     server.serializeAttachment(role === 'pc'
       ? { role: 'pc', registered: false }
-      : { role: 'phone', authed: false, connId: 0, authHash: '' });
+      : { role: 'phone', authed: false, connId: 0, authHash: '', at: Date.now() });
+    if (role === 'phone') await this.armSweep(AUTH_TIMEOUT_MS);
 
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -194,5 +222,6 @@ export class Mailbox {
     } else if (att.role === 'phone' && att.authed && att.connId) {
       try { this.getPcSocket()?.send(JSON.stringify({ t: 'close', conn: att.connId })); } catch { /* ignore */ }
     }
+    this.armSweep(CLEANUP_MS).catch(() => {}); // an idle mailbox is swept so its stored secret doesn't linger
   }
 }
