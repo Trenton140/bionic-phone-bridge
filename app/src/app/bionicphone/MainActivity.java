@@ -811,6 +811,7 @@ public class MainActivity extends Activity {
             cm.setAcceptThirdPartyCookies(web, true);
             cm.setCookie(url, "bproxy=" + proxyCookie + "; Path=/; HttpOnly; SameSite=Lax", ok -> { cm.flush(); if (web == current) web.loadUrl(url + "/"); });
         } else {
+            // session cookie (no Max-Age/Expires) and never flushed, so the token stays in WebView memory and is not written to the cookie store on disk; the only persistent copy is the key-store-sealed entry in Pcs
             cm.setCookie(url, "bp=" + using.token + "; Path=/; Secure; HttpOnly; SameSite=Strict", ok -> { if (web == current) web.loadUrl(url + "/"); });
         }
         new Thread(() -> {

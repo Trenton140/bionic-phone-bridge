@@ -19,7 +19,9 @@ final class Pcs {
         List<String> hosts = new ArrayList<>();        // newest first
         volatile String works;                         // the address that answered last, or "relay"
         JSONArray wake = new JSONArray();              // [{ mac, to }]: how to wake it
-        JSONObject json() throws JSONException { return new JSONObject().put("id", id).put("name", name).put("token", seal(token)).put("port", port).put("relay", relay == null ? "" : relay).put("hosts", new JSONArray(hosts)).put("wake", wake); }
+        JSONObject json() throws JSONException { return base().put("token", seal(token)); } // seal() throws if the key store can't protect the token
+        JSONObject jsonWithoutToken() throws JSONException { return base().put("token", ""); } // used only when the token can't be protected: keep the entry, store no token, re-pair needed
+        private JSONObject base() throws JSONException { return new JSONObject().put("id", id).put("name", name).put("port", port).put("relay", relay == null ? "" : relay).put("hosts", new JSONArray(hosts)).put("wake", wake); }
     }
     private static final String ENC_PREFIX = "enc:";
     private static SecretKey tokenKey() throws Exception {
@@ -36,7 +38,7 @@ final class Pcs {
         try {
             Cipher c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.ENCRYPT_MODE, tokenKey());
             return ENC_PREFIX + Base64.encodeToString(c.getIV(), Base64.NO_WRAP) + "." + Base64.encodeToString(c.doFinal(plain.getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
-        } catch (Exception e) { return plain; }
+        } catch (Exception e) { throw new RuntimeException("token could not be protected by the key store", e); } // never fall back to storing the token unprotected
     }
     private static String unseal(String stored) {
         if (stored == null || !stored.startsWith(ENC_PREFIX)) return stored;
@@ -155,10 +157,13 @@ final class Pcs {
     }
 
     private static void save(SharedPreferences prefs) {
-        try {
-            JSONArray a = new JSONArray();
-            for (One p : list) a.put(p.json());
-            prefs.edit().putString("pcs", a.toString()).putString("current", current == null ? "" : current).remove("token").remove("fingerprint").remove("host").commit();
-        } catch (JSONException ignored) { }
+        JSONArray a = new JSONArray();
+        for (One p : list) {
+            try { a.put(p.json()); }
+            catch (Exception protect) { // key store couldn't protect this token: keep the computer, store no token (the phone re-pairs) rather than store it in the clear
+                try { a.put(p.jsonWithoutToken()); } catch (JSONException ignored) { }
+            }
+        }
+        prefs.edit().putString("pcs", a.toString()).putString("current", current == null ? "" : current).remove("token").remove("fingerprint").remove("host").commit();
     }
 }

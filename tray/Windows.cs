@@ -85,7 +85,13 @@ sealed class Tray : ApplicationContext {
         var a = new ToolStripMenuItem("Keep this PC awake") { Enabled = up };
         foreach (var o in new[] { new[] { "work", "While the model works or a phone is connected" }, new[] { "always", "Always" }, new[] { "never", "Never" } }) { string v = o[0]; a.DropDownItems.Add(Item(o[1], () => Send("keepAwake", v), App.Str(App.Get(s, "keepAwake")) == v)); }
         set.DropDownItems.Add(a);
-        set.DropDownItems.Add(Item("Allow phones that come in through a VPN", () => { bool v = !Setting("Vpn", false); if (App.Elevated("--firewall" + (v ? " --vpn" : ""))) Set("Vpn", v); }, Setting("Vpn", false)));
+        set.DropDownItems.Add(Item("Allow phones that come in through a VPN", () => {
+            bool v = !Setting("Vpn", false);
+            if (Firewall.ApplyElevated(v)) {
+                Set("Vpn", v);
+                if (v) MessageBox.Show("VPN access is on.\n\nIf your phone still can't reach this PC over the VPN, open Windows network settings and set the VPN connection to Private. Public Wi-Fi stays blocked either way.", App.Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }, Setting("Vpn", false)));
         bool hasRelay = App.Str(App.Get(s, "relay")) != "";
         set.DropDownItems.Add(Item("Work away from home without a VPN", () => ToggleRelay(!hasRelay), hasRelay, up));
         set.DropDownItems.Add(Item("Custom relay address...", RelaySetup, false, up));
@@ -140,7 +146,7 @@ sealed class Tray : ApplicationContext {
         Balloon("Gemini key saved", "Voice typing and the natural voices are ready in the app.", null);
     }
     void Pair() { if (bridge.State == null) { Balloon(App.Name, bridge.Problem ?? "The bridge is starting. Try again in a moment.", null); return; } if (pair == null || pair.IsDisposed) { pair = new PairForm(bridge); pair.FormClosed += (s, e) => pair = null; pair.Show(); } pair.Activate(); }
-    void Check() { if (check == null || check.IsDisposed) { check = new CheckForm(bridge, () => OpenBionic(false, false), Pair, () => Send("keepAwake", "always"), () => App.Elevated("--firewall" + (Setting("Vpn", false) ? " --vpn" : ""))); check.FormClosed += (s, e) => check = null; check.Show(); } check.Activate(); }
+    void Check() { if (check == null || check.IsDisposed) { check = new CheckForm(bridge, () => OpenBionic(false, false), Pair, () => Send("keepAwake", "always"), () => Firewall.ApplyElevated(Setting("Vpn", false))); check.FormClosed += (s, e) => check = null; check.Show(); } check.Activate(); }
     void Quit() {
         if (quitting) return;
         quitting = true;
