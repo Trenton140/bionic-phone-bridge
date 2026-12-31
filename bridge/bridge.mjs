@@ -674,7 +674,7 @@ async function sendNow({ project, id, text, photos = [], files = [], model, leve
   const isNew = id === 'new' || project === 'moved';
   if (isNew && !modelState().canAnswer) return no('unloaded'); // otherwise LM Studio would load it without the memory check
   // From away, without the remote-approval switch, don't feed a chat that is already set to auto-approve: that would run commands with no approval.
-  if (!isNew && viaTunnel && !mayApprove(viaTunnel) && !(shell && autoApproves(shell))) { const cur = await liveChat(id); if (cur && autoApproves(cur.shell)) return { code: 403, body: { error: 'answersoff' } }; }
+  const enforce = viaTunnel && !mayApprove(viaTunnel); // away with approvals off: the deliver gate refuses a chat whose mode approves on its own, or one we can't read, once it is open (new chats included: their real mode is read after creation)
   if (Date.now() - lastSend < 1500) await new Promise(r => setTimeout(r, 1500));
   if (!files.every(uploads.complete)) return no('nofile');
   lastSend = Date.now();
@@ -684,14 +684,14 @@ async function sendNow({ project, id, text, photos = [], files = [], model, leve
   // A chat with a model on this computer needs that model in memory. One in the cloud can always go.
   const allowed = s => { needs = byLabel(s.model.split('\n')[0].trim(), s.title) ?? null; return !needs || isLoaded(needs); };
   try {
-    if (isNew) { sent = h?.made ?? await newChat(inProject && projects().find(p => p.id === inProject)?.name); const own = MODELS[MODELS[model] ? model : modelState().key]; if (own || level) sent = (await setChat(project, sent, { model: own?.label, quant: own?.quant, level })).id; /* always this computer's own model, when it has one: Bionic can start a new chat with another computer's */ if (shell) sent = (await setShell(project, sent, shell)).id; /* never send under another approval setting than the one chosen */ if (h) h.made = sent; }
+    if (isNew) { sent = h?.made ?? await newChat(inProject && projects().find(p => p.id === inProject)?.name); const own = MODELS[MODELS[model] ? model : modelState().key]; if (own || level) sent = (await setChat(project, sent, { model: own?.label, quant: own?.quant, level })).id; /* always this computer's own model, when it has one: Bionic can start a new chat with another computer's */ const want = shell ?? (enforce ? 'Ask every time' : undefined); if (want) { try { sent = (await setShell(project, sent, want)).id; } catch (e) { if (!enforce) throw e; } } /* the chosen mode, or from away a mode that still asks; a failure from away is non-fatal because the deliver gate still refuses an unsafe mode */ if (h) h.made = sent; }
     let words = text.trim();
     if (h) { // the earlier conversation goes first, as much of it as fits
       const root = isNew ? newHome(sent)?.folder : folderOf(project);
       if (!root) throw Object.assign(new Error('no folder'), { code: 'notopen' });
       words = moved.compose(h, root, isNew ? roomLeft() : roomIn(project, id)) + words;
     }
-    try { sent = await sendMessage(project, sent, words, things, allowed); } catch (e) {
+    try { sent = await sendMessage(project, sent, words, things, allowed, enforce); } catch (e) {
       if (e.code === 'notlisted' && h) delete h.made;
       if (e.code !== 'unsure' || !h) throw e;
       await new Promise(r => setTimeout(r, 1500)); // a long message can take a moment to show up
@@ -980,6 +980,7 @@ const handleRequest = async (req, res, viaTunnel) => {
         if (isId(project) && isId(id) && workingNow(project, id)) { // "Send now" stops the model first
           try { await stopChat(project, id); } catch (e) { if (e.code !== 'notrunning') { outbox.add(m, true); return send(res, 409, { error: e.code ?? 'failed' }); } }
         }
+        m.viaTunnel = m.viaTunnel || viaTunnel; // a message sent on from away is treated as from away, whoever queued it
         const r = await sendNow(m);
         if (r.body.error) { outbox.add(m, true); outbox.hold(m.id, r.body.error); }
         return send(res, r.code, r.body);
@@ -988,9 +989,9 @@ const handleRequest = async (req, res, viaTunnel) => {
         if (!isId(project) || !isId(id) || url.pathname === '/api/fork' && !isId(entry)) return send(res, 400, { error: 'bad' });
         const r = await outbox.once(key, async () => {
           try {
-            if (url.pathname === '/api/fork') { const made = await fork(project, id, entry); let home = null; for (let i = 0; i < 20 && !(home = homeOf(made)); i++) await new Promise(r => setTimeout(r, 150)); return { code: 200, body: { ok: true, id: made, project: home?.id ?? project } }; }
+            if (url.pathname === '/api/fork') { const made = await fork(project, id, entry, viaTunnel && !mayApprove(viaTunnel)); let home = null; for (let i = 0; i < 20 && !(home = homeOf(made)); i++) await new Promise(r => setTimeout(r, 150)); return { code: 200, body: { ok: true, id: made, project: home?.id ?? project } }; }
             if (!await canGo(id)) return { code: 409, body: { error: 'unloaded' } };
-            await carryOn(project, id);
+            await carryOn(project, id, viaTunnel && !mayApprove(viaTunnel));
             return { code: 200, body: { ok: true } };
           } catch (e) { return { code: 409, body: { error: e.code ?? 'failed' } }; }
         });
@@ -1011,7 +1012,7 @@ const handleRequest = async (req, res, viaTunnel) => {
         const r = await outbox.once(message.key, async () => {
           if (!await canGo(id)) return { code: 409, body: { error: 'unloaded' } }; // checked first, so nothing is removed for a message that can't be sent
           if (!files.every(uploads.complete)) return { code: 409, body: { error: 'nofile' } };
-          try { await rollBack(project, id, entry); } catch (e) { return { code: 409, body: { error: e.code ?? 'failed' } }; }
+          try { await rollBack(project, id, entry, viaTunnel && !mayApprove(viaTunnel)); } catch (e) { return { code: e.code === 'answersoff' ? 403 : 409, body: { error: e.code ?? 'failed' } }; }
           outbox.hold(id, 'stopped');
           const r = await sendNow(message);
           return r.body.error ? { code: 409, body: { ...r.body, rolled: true } } : r;

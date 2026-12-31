@@ -121,6 +121,7 @@ export class Mailbox {
         if (!isText) { ws.close(4401, 'register first'); return; }
         let msg;
         try { msg = JSON.parse(data); } catch { ws.close(4400, 'bad json'); return; }
+        if (!msg || typeof msg !== 'object') { ws.close(4400, 'bad json'); return; }
         if (msg.t !== 'register' || !isHex64(msg.secret) || !Array.isArray(msg.allow)) {
           ws.close(4401, 'bad register');
           return;
@@ -144,6 +145,7 @@ export class Mailbox {
       if (isText) {
         let msg;
         try { msg = JSON.parse(data); } catch { return; }
+        if (!msg || typeof msg !== 'object') return;
         if (msg.t === 'allow' && Array.isArray(msg.allow)) {
           const allow = msg.allow.filter(isHex64);
           await this.state.storage.put('allow', allow);
@@ -177,6 +179,7 @@ export class Mailbox {
       if (!isText) { ws.close(4401, 'auth first'); return; }
       let msg;
       try { msg = JSON.parse(data); } catch { ws.close(4400, 'bad json'); return; }
+      if (!msg || typeof msg !== 'object') { ws.close(4400, 'bad json'); return; }
       if (msg.t !== 'auth' || !isHex64(msg.key)) { ws.close(4401, 'bad auth'); return; }
       const h = await sha256Hex(msg.key);
       const allow = (await this.state.storage.get('allow')) || [];

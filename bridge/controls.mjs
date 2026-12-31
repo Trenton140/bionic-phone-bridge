@@ -1,5 +1,5 @@
 // The other things you can do with a chat in Bionic: go back to a message, copy the chat up to an answer, continue one that was stopped, and choose how commands are approved.
-import { withChat, SendError, boxIds, emptyChat, emptyBox } from './sender.mjs';
+import { withChat, SendError, boxIds, emptyChat, emptyBox, guardShell } from './sender.mjs';
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 // ---- these run inside Bionic's window ----
@@ -46,7 +46,8 @@ async function pressOn(c, id, what, entry) {
   if (r !== 'ok') throw new SendError('nomessage');
 }
 // Takes the chat back to just before one of your messages. Bionic puts that message in its box; it is cleared, because the phone sends the new one.
-export const rollBack = (project, id, entry) => withChat(project, id, async c => {
+export const rollBack = (project, id, entry, enforce) => withChat(project, id, async c => {
+  guardShell(await c.run(shellNow, id), enforce); // refuse from away before anything is rolled back
   if (await c.run(inChat, id, 'text')) throw new SendError('draft');
   await pressOn(c, id, 'Rollback and Edit', entry);
   let r = 'none';
@@ -59,13 +60,14 @@ export const rollBack = (project, id, entry) => withChat(project, id, async c =>
   return words;
 }, true);
 // A new chat that has everything up to that answer. Gives its id.
-export const fork = (project, id, entry) => withChat(project, id, async c => {
+export const fork = (project, id, entry, enforce) => withChat(project, id, async c => {
+  guardShell(await c.run(shellNow, id), enforce);
   const before = await c.run(boxIds);
   await pressOn(c, id, 'Fork', entry);
   for (let i = 0; i < 40; i++) { await wait(200); const made = (await c.run(boxIds)).find(x => !before.includes(x)); if (made) return made; }
   throw new SendError('unsure');
 }, true);
-export const carryOn = (project, id) => withChat(project, id, async c => { if (await c.run(inChat, id, 'continue') !== 'ok') throw new SendError('nomessage'); return true; });
+export const carryOn = (project, id, enforce) => withChat(project, id, async c => { guardShell(await c.run(shellNow, id), enforce); if (await c.run(inChat, id, 'continue') !== 'ok') throw new SendError('nomessage'); return true; });
 
 export const SHELL = ['Off', 'Ask every time', 'Auto Review', 'Allow all'];
 // Gives the chat's id too: Bionic swaps an empty chat for a new one, with a new id, when this changes.

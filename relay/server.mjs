@@ -101,7 +101,7 @@ function makeWsConn(socket, headBuf, maxFrame, onMessage, onClose) {
           const full = Buffer.concat(fragParts);
           const kind = fragOp;
           fragOp = 0; fragParts = []; fragLen = 0;
-          onMessage(kind === 0x1, full);
+          deliver(kind === 0x1, full);
         }
       } else if (op === 0x1 || op === 0x2) {
         if (!fin) {
@@ -109,7 +109,7 @@ function makeWsConn(socket, headBuf, maxFrame, onMessage, onClose) {
           fragParts = [raw];
           fragLen = raw.length;
         } else {
-          onMessage(op === 0x1, raw);
+          deliver(op === 0x1, raw);
         }
       } else {
         return close(1003, 'unsupported opcode');
@@ -117,6 +117,7 @@ function makeWsConn(socket, headBuf, maxFrame, onMessage, onClose) {
     }
   };
 
+  const deliver = (isText, raw) => { try { onMessage(isText, raw); } catch { close(1011, 'handler error'); } }; // a bad message closes only this connection, never the process
   socket.on('data', chunk => {
     if (closed) return;
     buf = Buffer.concat([buf, chunk]);
@@ -144,7 +145,8 @@ export function createRelay({ maxPhones = 8, maxFrame = 2 * 1024 * 1024, onFrame
   };
 
   const server = http.createServer((req, res) => {
-    const url = new URL(req.url || '/', 'http://relay');
+    let url;
+    try { url = new URL(req.url || '/', 'http://relay'); } catch { res.writeHead(400, { 'content-type': 'application/json' }); return res.end('{"error":"bad request"}'); }
     if (req.method === 'GET' && url.pathname === '/health') {
       const body = JSON.stringify({ ok: true });
       res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
@@ -153,13 +155,16 @@ export function createRelay({ maxPhones = 8, maxFrame = 2 * 1024 * 1024, onFrame
     res.writeHead(404, { 'content-type': 'application/json' });
     res.end('{"error":"not found"}');
   });
+  server.on('clientError', (err, socket) => { try { socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); } catch { try { socket.destroy(); } catch { /* ignore */ } } });
 
   server.on('upgrade', (req, socket, head) => {
+    socket.on('error', () => { try { socket.destroy(); } catch { /* ignore */ } }); // a reset during or after a refused upgrade must not end the process
     const reject = code => {
       try { socket.end(`HTTP/1.1 ${code} Rejected\r\nConnection: close\r\n\r\n`); } catch { socket.destroy(); }
     };
     const key = req.headers['sec-websocket-key'];
-    const url = new URL(req.url || '/', 'http://relay');
+    let url;
+    try { url = new URL(req.url || '/', 'http://relay'); } catch { return reject(400); }
     const m = /^\/v1\/(pc|phone)\/([a-f0-9]{64})$/.exec(url.pathname);
     if (!m || !key || !isMailbox(m[2])) return reject(404);
     const [, role, id] = m;
@@ -183,6 +188,7 @@ export function createRelay({ maxPhones = 8, maxFrame = 2 * 1024 * 1024, onFrame
           if (!isText) return ws.close(4401, 'register first');
           let msg;
           try { msg = JSON.parse(data.toString('utf8')); } catch { return ws.close(4400, 'bad json'); }
+          if (!msg || typeof msg !== 'object') return ws.close(4400, 'bad json');
           if (msg.t !== 'register' || typeof msg.secret !== 'string' || !/^[a-f0-9]{64}$/.test(msg.secret) || !Array.isArray(msg.allow)) {
             return ws.close(4401, 'bad register');
           }
@@ -199,6 +205,7 @@ export function createRelay({ maxPhones = 8, maxFrame = 2 * 1024 * 1024, onFrame
         if (isText) {
           let msg;
           try { msg = JSON.parse(data.toString('utf8')); } catch { return; }
+          if (!msg || typeof msg !== 'object') return;
           if (msg.t === 'allow' && Array.isArray(msg.allow)) {
             box.allow = new Set(msg.allow.filter(h => typeof h === 'string' && /^[a-f0-9]{64}$/.test(h)));
             for (const [cid, p] of [...box.phones]) {
@@ -248,6 +255,7 @@ export function createRelay({ maxPhones = 8, maxFrame = 2 * 1024 * 1024, onFrame
           if (!isText) return ws.close(4401, 'auth first');
           let msg;
           try { msg = JSON.parse(data.toString('utf8')); } catch { return ws.close(4400, 'bad json'); }
+          if (!msg || typeof msg !== 'object') return ws.close(4400, 'bad json');
           if (msg.t !== 'auth' || typeof msg.key !== 'string' || !/^[a-f0-9]{64}$/.test(msg.key)) {
             return ws.close(4401, 'bad auth');
           }
