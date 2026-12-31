@@ -105,4 +105,4 @@ async function copy(text, button) {
   setTimeout(() => { button.textContent = 'Copy'; }, 1800);
 }
 let toastTimer;
-function toast(m) { const t = document.getElementById('toast'); t.textContent = m; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, Math.max(2200, m.length * 75)); }
+function toast(m) { const t = toastNode; onTop(); t.textContent = m; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, Math.max(2200, m.length * 75)); }

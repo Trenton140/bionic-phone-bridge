@@ -60,8 +60,8 @@ final class Pc {
             String rel = tryRelay(prefs, pc);
             if (rel != null) return rel;
         }
-        long lanBudget = hasRelay ? Math.min(budgetNs, 3_500_000_000L) : budgetNs;
-        int lanEach = hasRelay ? Math.min(eachMs, 2500) : eachMs;
+        long lanBudget = hasRelay ? Math.min(budgetNs, 2_500_000_000L) : budgetNs; // at home an answer takes a fraction of a second, so away from home the relay's turn comes soon
+        int lanEach = hasRelay ? Math.min(eachMs, 2000) : eachMs;
         String lan = reachLan(prefs, pc, lanBudget, lanEach);
         if (lan != null) return lan;
         if (hasRelay && !cellularOnly) {

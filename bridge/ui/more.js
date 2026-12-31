@@ -38,18 +38,18 @@ async function phoneSends(p, fail) {
   const c = p.chat;
   if (online && !unpaired && (c.project === 'phone' ? status?.canSend : true) && c.project !== 'phone') return false;
   if (online && !unpaired && c.project === 'phone' && status?.canSend && !p.stay) return handOver(p, fail);
-  if (p.photos.length || p.clips.length) { fail('files', `Photos and files need a connection to ${pcName()}.`); return true; }
+  if (p.photos.length || p.clips.length) { if (phone?.offline?.()) fail('files', 'Photos and files need a computer. Connect one first.'); else { p.state = 'held'; drawPending(p); drawSend(); } return true; } // they go out by themselves when the PC is back
   if (!isNew(c) || c.project === 'moved') { // an existing Bionic chat: it waits here
     if (p.edit) { fail('nolink', `Editing needs a connection to ${pcName()}.`); return true; }
     onPhone(); later.push({ key: p.key, chat: { id: c.id, project: c.project, title: c.title }, text: p.text, at: Date.now() }); store.set('later', later);
-    clearPending(); listKey = ''; draw(); return true;
+    clearPending(p); if (open) draw(); else drawList(); return true;
   }
   // a new chat, or one that is already on this phone
   let mine = c.project === 'phone' ? phoneChat(c.id) : null;
   if (!mine) { mine = newPhoneChat(p.text); mine.place = p.place; }
   mine.items.push({ who: 'you', text: p.text, at: Date.now() }); mine.updated = Date.now(); mine.waits = !phone?.hasKey?.(); keepPhone();
-  clearPending();
-  if (open === c) { const now = { id: mine.id, project: 'phone', title: mine.title }; if (c.project !== 'phone') { history.replaceState({ ...history.state, chat: now }, ''); open = now; $('title').textContent = now.title; } await loadPhoneChat(open); follow = true; }
+  clearPending(p);
+  if (open?.id === c.id) { const now = { id: mine.id, project: 'phone', title: mine.title }; if (c.project !== 'phone') becomes(now); await loadPhoneChat(open); follow = true; }
   if (!mine.waits) await geminiAnswers(mine, false).catch(() => { mine.waits = true; keepPhone(); draw(); });
   return true;
 }
@@ -78,19 +78,19 @@ const geminiWhy = { badkey: 'Google refused the Gemini key on this phone.', limi
 async function handOver(p, fail) {
   const c = phoneChat(p.chat.id);
   if (!c) { fail('gone', 'This chat was deleted.'); return true; }
-  p.state = 'sending'; p.from = Date.now(); drawPending(); drawSend();
+  p.state = 'sending'; p.from = Date.now(); drawPending(p); drawSend();
   const uploaded = [];
   if (p.clips?.length) {
     try {
       for (const f of p.clips) {
-        if (!f.done) { await upload(f, () => {}, () => pending !== p); f.done = true; }
+        if (!f.done) { await upload(f, () => {}, () => !!p.stop?.signal.aborted); f.done = true; }
         uploaded.push({ id: f.id, name: f.name, size: f.blob.size, type: f.blob.type });
       }
     } catch (e) { fail(e.message, why[e.message] ?? "Couldn't send that file."); return true; }
   }
-  const r = await toBionic(c, p.text, p.key, { photos: p.photos ?? [], files: uploaded, dropLastIfSame: false });
+  const r = await toBionic(c, p.text, p.key, { photos: (p.photos ?? []).map(x => x.data ?? x), files: uploaded, dropLastIfSame: false });
   if (r.error) { fail(r.error, why[r.error] ?? "It wasn't sent."); return true; }
-  finishMove(c, r, p.chat);
+  clearPending(p); finishMove(c, r, p.chat);
   return true;
 }
 async function ready() { // a model has to be loaded, unless there are only cloud models
@@ -112,26 +112,30 @@ async function toBionic(c, text, key, { photos = [], files = [], dropLastIfSame 
 }
 function finishMove(c, r, was) {
   dropPhoneChat(c.id);
-  if (open && open.id === (was?.id ?? c.id)) { const now = { id: r.id, project: r.project, title: c.title }; pending = null; pendingNode = null; store.set('outgoing', null); history.replaceState({ ...history.state, chat: now }, ''); open = null; show(now); }
+  if (open && open.id === (was?.id ?? c.id)) { const now = { id: r.id, project: r.project, title: c.title }; history.replaceState({ ...history.state, chat: now }, ''); open = null; show(now); }
   chatsTag = ''; fetchChats().then(() => { listKey = ''; if (!open) drawList(); }, () => {});
 }
-let bringing = false;
+let bringing = false, broughtAt = 0;
+const laterWaits = () => (onPhone(), later.length > 0 || phoneChats.some(c => c.waits)) && !!status?.canSend;
+const PASSING = ['nolink', 'unloaded', 'off', 'slow', 'notopen', 'busy', 'full']; // these pass by themselves, so the message just keeps waiting
 async function backOnline() {
   if (bringing || talking) return;
-  bringing = true;
+  bringing = true; broughtAt = Date.now();
   try {
     onPhone();
     for (const m of [...later]) {
       if (!online || !status?.canSend) break;
       let r = await post('/api/send', { project: m.chat.project, id: m.chat.id, key: m.key, queue: true, text: m.text, files: [] }, { quiet: true });
-      if (r.error === 'nolink' || r.error === 'unloaded') break;
+      if (PASSING.includes(r.error)) { if (['notopen', 'full'].includes(r.error)) continue; break; }
       if (r.error === 'othermodel' && !m.tried) { // that chat needs its own model
-        m.tried = true; if (chats.some(c => c.working)) break;
+        if (chats.some(c => c.working)) break;
+        m.tried = true;
         await setModel('load', false, r.model); for (let i = 0; i < 180 && online && !(modelState() === 'loaded' && status.model.key === r.model) && !status?.model?.problem; i++) { await rest(1000); await tick(); }
         r = await post('/api/send', { project: m.chat.project, id: m.chat.id, key: m.key + 'b', queue: true, text: m.text, files: [] }, { quiet: true });
       }
+      if (r.error === 'nolink') break;
       later = later.filter(x => x !== m); store.set('later', later);
-      if (r.error) { drafts[m.chat.id] ||= m.text; store.set('drafts', drafts); toast(`A message in "${m.chat.title}" wasn't sent. It's kept in its message box.`); }
+      if (r.error) { sendings.push({ key: newKey(), chat: m.chat, text: m.text, photos: [], clips: [], files: [], at: m.at, from: 0, state: 'sending' }); sendFailed(sendings.at(-1), r.error, why[r.error] ?? "It wasn't sent."); }
       if (open?.id === m.chat.id) { version = ''; loadChat().catch(() => {}); }
     }
     for (const c of phoneChats.filter(c => c.waits)) {
@@ -140,6 +144,7 @@ async function backOnline() {
       if (last?.who !== 'you') { c.waits = false; keepPhone(); continue; }
       c.key ??= newKey(); keepPhone();
       const r = await toBionic(c, last.text, c.key);
+      if (r.error === 'unsure') { c.waits = false; keepPhone(); toast(`"${c.title}" may have reached ${pcName()} already. Check your chats.`); continue; }
       if (r.error) { if (r.error !== 'nolink') { c.key = null; keepPhone(); } break; }
       toast(`"${c.title}" went to ${pcName()}`); finishMove(c, r);
     }
@@ -161,17 +166,17 @@ async function fixBionic(force) {
   toast(status?.bionic === 'plain' || force ? 'Restarting Bionic' : 'Opening Bionic');
   const r = await post('/api/pc', { action: status?.bionic === 'closed' ? 'open-bionic' : 'restart-bionic', force: !!force });
   if (r.error === 'working') return openSheet(() => sure('Restart Bionic?', 'A chat is still working or waiting for your answer. Restarting stops it.', 'Restart', () => fixBionic(true)));
-  toast(r.error ? why[r.error] ?? why.failed : 'Bionic is ready'); await tick(); if (sheet.open && sheetDraw) sheetDraw();
+  toast(r.error ? problem(r) : 'Bionic is ready'); await tick(); if (sheet.open && sheetDraw) sheetDraw();
 }
 function sure(title, words, yes, go) { const d = el('div', 'acts'); d.style.padding = '0 22px 10px'; d.append(button('Cancel', closeOver), button(yes, () => closeThen(go), 'btn main')); fillSheet(title, el('p', 'about', words), d); }
 async function draftSheet(c) {
   const tok = draftSheet.t = {}, wait = el('div', 'about'), calm2 = slowly(wait); openSheet(() => fillSheet('Unsent text on your PC', wait));
   const r = await post('/api/pc', { action: 'draft', project: c.project, id: c.id }); calm2();
   if (!sheet.open || draftSheet.t !== tok) return;
-  if (r.error) return fillSheet('Unsent text on your PC', el('p', 'about', why[r.error] ?? why.failed));
+  if (r.error) return fillSheet('Unsent text on your PC', el('p', 'about', problem(r)), button('Try again', () => draftSheet(c), 'link inSheet'));
   if (!r.text && !r.files) return fillSheet('Unsent text on your PC', el('p', 'about', 'The message box is empty now. Try sending again.'));
   const d = el('div', 'acts'); d.style.padding = '0 22px 10px';
-  const go = button('Remove it', () => pressing(go, async () => { const x = await post('/api/pc', { action: 'clear-draft', project: c.project, id: c.id }); closeOver(); toast(x.error ? why[x.error] ?? why.failed : 'Removed. You can send now.'); if (!x.error && pending?.state === 'failed') deliver(); }), 'btn main');
+  const go = button('Remove it', () => pressing(go, async () => { const x = await post('/api/pc', { action: 'clear-draft', project: c.project, id: c.id }); closeOver(); toast(x.error ? problem(x) : 'Removed. You can send now.'); const p = sendingIn(c.id).find(p => p.error === 'draft'); if (!x.error && p) deliver(p); }), 'btn main');
   d.append(...(r.text ? [button('Copy', () => copy(r.text))] : [button('Cancel', closeOver)]), go);
   fillSheet('Unsent text on your PC', el('p', 'about', `This is in the chat's message box in Bionic${r.files ? `, with ${plural(r.files, 'file')}` : ''}:`), ...(r.text ? [el('div', 'free', r.text.slice(0, 3000))] : []), d);
 }

@@ -66,6 +66,9 @@ final class Relay {
         } catch (URISyntaxException e) { return null; }
     }
 
+    /** The connection is fine, but this one answer took too long. Nothing else that is going on may suffer from it. */
+    static final class TooLong extends IOException { TooLong() { super("no answer yet"); } }
+
     static Response request(Pcs.One pc, String method, String path, Map<String, String> headers, byte[] body) throws Exception {
         if (pc == null || pc.relay == null || pc.relay.isEmpty() || pc.token == null || pc.token.isEmpty()) throw new Pc.Unpaired();
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -76,7 +79,7 @@ final class Relay {
             try {
                 InputStream in = body == null ? null : new ByteArrayInputStream(body);
                 return t.request(method, path, headers, in, body == null ? 0 : body.length);
-            } catch (Pc.Unpaired e) {
+            } catch (Pc.Unpaired | TooLong e) {
                 throw e;
             } catch (Exception e) {
                 TUNNELS.remove(key, t);
@@ -99,7 +102,7 @@ final class Relay {
         Tunnel t = tunnel(pc);
         try {
             return t.request(method, path, headers, body, bodyLen);
-        } catch (Pc.Unpaired e) {
+        } catch (Pc.Unpaired | TooLong e) {
             throw e;
         } catch (Exception e) {
             TUNNELS.remove(pc.id + "|" + pc.relay, t);
@@ -213,6 +216,9 @@ final class Relay {
         return out;
     }
 
+    /** Whether a line counts as dead. What is still on its way out gets time too: 2 KB a second is a very slow line, but not a dead one. */
+    static boolean tooQuiet(long quietMs, long sentBytes) { return quietMs > 15000 + sentBytes / 2; }
+
     // ---- persistent E2EE WebSocket tunnel ----
     private static final class Tunnel {
         private final String pcId, token, relayUrl;
@@ -227,9 +233,27 @@ final class Relay {
         private CountDownLatch welcomeLatch = new CountDownLatch(1);
         private volatile String welcomeText;
         private volatile int closeCode;
+        private volatile long heardAt = System.nanoTime(), busySince; // when something last arrived, and since when an answer is awaited
+        private volatile long sentSince; // bytes sent since then
+        private final Object work = new Object();
 
         Tunnel(String pcId, String token, String relayUrl) { this.pcId = pcId; this.token = token; this.relayUrl = relayUrl; }
         boolean isAlive() { return alive && !closed; }
+
+        /** While something is awaited, the PC is asked every few seconds whether it is still there. A line that went dead without a word, for example in a tunnel or an elevator, is noticed that way. */
+        private void beatLoop() {
+            long asked = 0;
+            try {
+                while (!closed) {
+                    synchronized (work) { while (streams.isEmpty() && !closed) work.wait(); }
+                    Thread.sleep(1000);
+                    if (closed || streams.isEmpty()) continue;
+                    long now = System.nanoTime(), quiet = (now - Math.max(heardAt, busySince)) / 1_000_000L;
+                    if (tooQuiet(quiet, sentSince)) { close(); return; }
+                    if (quiet > 4000 && now - asked > 4_000_000_000L) { asked = now; new Thread(() -> { try { sendEncrypted(MUX_PING, 0, new byte[]{1}); } catch (Exception e) { close(); } }, "relay-ping").start(); } // on its own: while a big upload is going out, this has to wait its turn
+                }
+            } catch (InterruptedException ignored) { }
+        }
 
         void connect() throws Exception {
             String tokenHash = sha256Hex(token);
@@ -336,6 +360,7 @@ final class Relay {
             byte[] okm = hkdfSha256(ikm, salt, ("bionic-phone-e2ee-v1|" + pcId).getBytes(StandardCharsets.UTF_8), 64);
             sendKey = new SecretKeySpec(Arrays.copyOfRange(okm, 0, 32), "AES");
             recvKey = new SecretKeySpec(Arrays.copyOfRange(okm, 32, 64), "AES");
+            Thread beat = new Thread(this::beatLoop, "relay-beat"); beat.setDaemon(true); beat.start();
         }
 
         private void readLoop(BufferedInputStream in) {
@@ -346,6 +371,7 @@ final class Relay {
                     int b0 = in.read();
                     int b1 = in.read();
                     if (b0 < 0 || b1 < 0) break;
+                    heardAt = System.nanoTime(); sentSince = 0;
                     boolean fin = (b0 & 0x80) != 0;
                     int op = b0 & 0x0f;
                     boolean masked = (b1 & 0x80) != 0;
@@ -422,6 +448,7 @@ final class Relay {
                 byte[] masked = new byte[data.length];
                 for (int i = 0; i < data.length; i++) masked[i] = (byte) (data[i] ^ mask[i & 3]);
                 rawOut.write(masked);
+                sentSince += data.length;
                 rawOut.flush();
             }
         }
@@ -457,7 +484,7 @@ final class Relay {
         Response request(String method, String path, Map<String, String> headers, InputStream body, long bodyLen) throws Exception {
             int sid = nextStream.getAndIncrement();
             StreamState st = new StreamState();
-            streams.put(sid, st);
+            synchronized (work) { if (streams.isEmpty()) { busySince = System.nanoTime(); sentSince = 0; } streams.put(sid, st); work.notifyAll(); }
             JSONObject h = new JSONObject();
             h.put("cookie", "bp=" + token);
             if (headers != null) for (Map.Entry<String, String> e : headers.entrySet()) {
@@ -478,10 +505,10 @@ final class Relay {
                 }
             }
             sendEncrypted(MUX_REQ_END, sid, null);
-            if (!st.headLatch.await(30, TimeUnit.SECONDS)) {
+            if (!st.headLatch.await(100, TimeUnit.SECONDS)) { // a dead line ends this much sooner, see beatLoop
                 streams.remove(sid);
                 try { sendEncrypted(MUX_RST, sid, null); } catch (Exception ignored) { }
-                throw new IOException("relay timeout");
+                throw new TooLong();
             }
             if (st.error != null) throw st.error;
             Runnable closer = () -> {
@@ -495,6 +522,7 @@ final class Relay {
             closed = true;
             alive = false;
             welcomeLatch.countDown();
+            synchronized (work) { work.notifyAll(); }
             try { if (socket != null) socket.close(); } catch (IOException ignored) { }
             for (StreamState st : streams.values()) st.onFail(new IOException("closed"));
             streams.clear();

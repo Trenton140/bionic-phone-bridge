@@ -19,6 +19,14 @@ const save = () => writeJson(threadsFile, threads);
 export const threadOf = id => Object.keys(threads).find(t => threads[t].id === id);
 export const localThreads = () => Object.entries(threads).filter(([, t]) => t.id).map(([thread, t]) => ({ thread, project: t.project, id: t.id })).slice(-60);
 export const titleOf = id => { const t = threadOf(id); return t && Object.hasOwn(threads, t) ? threads[t].title ?? null : null; };
+/** The computer a chat first came from. A chat that began in the phone app came from "Phone". */
+let phoneOnes = null; // from before this was written down
+export const cameFrom = id => {
+  const t = threadOf(id);
+  if (!t || !Object.hasOwn(threads, t)) return null;
+  phoneOnes ??= new Set(fs.readdirSync(dir).filter(f => /^m-[\w-]+\.json$/.test(f)).map(f => handoff(f.slice(0, -5))).filter(h => h?.from === 'Phone').map(h => h.thread));
+  return threads[t].first ?? (phoneOnes.has(t) ? 'Phone' : null);
+};
 export const movedPaths = id => { const t = threadOf(id); return t && Object.hasOwn(threads, t) ? Object.keys(threads[t].sent ?? {}) : []; };
 
 export const FILE_MOST = 10e6, ALL_MOST = 25e6, COUNT_MOST = 300;
@@ -113,7 +121,7 @@ export function arrive(b, exists, itemsOf, roomIn = () => Infinity) {
   // The chat that is already here has no room left for the news: go on in a new chat instead of overfilling it.
   if (local && items.length) { const room = roomIn(local.project, local.id); if (room < 4000 && sizeOf(items) > room) { local = null; items = newer(); } }
   const files = b.files.map(f => ({ path: f.path, body: Buffer.from(f.data, 'base64') })).map(f => ({ ...f, sha: sha(f.body) })).filter(f => !local || t.sent?.[f.path] !== f.sha);
-  t ??= threads[b.thread] = { project: null, id: null, sent: {} };
+  t ??= threads[b.thread] = { project: null, id: null, sent: {}, first: b.from };
   t.title = b.title;
   save();
   if (local && !items.some(i => i.who !== 'steps') && !files.length) return { ...local, title: b.title }; // nothing new happened on the other computer

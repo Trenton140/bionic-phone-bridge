@@ -1,0 +1,164 @@
+// The app's screens against a pretend computer: what happens on a bad connection, and when the app is closed in the middle of something.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { test } from 'node:test';
+
+const ui = path.join(import.meta.dirname, 'ui'), FILES = ['text.js', 'net.js', 'speed.js', 'more.js', 'talk.js', 'extras.js', 'app.js'];
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const until = async (is, most = 5000) => { for (const from = Date.now(); Date.now() - from < most; await wait(5)) if (is()) return true; return false; };
+
+/** Just enough of a web page to run the screens' code. It draws nothing. */
+class Node {
+  constructor(tag) { Object.assign(this, { tagName: tag.toUpperCase(), nodes: [], parentNode: null, attrs: {}, dataset: {}, style: { setProperty() {} }, hidden: false, className: '', value: '', scrollTop: 0, scrollHeight: 0, clientHeight: 0, on: {} }); }
+  get childNodes() { return this.nodes; } get children() { return this.nodes.filter(n => n instanceof Node); } get firstChild() { return this.nodes[0] ?? null; } get lastChild() { return this.nodes.at(-1) ?? null; } get lastElementChild() { return this.children.at(-1) ?? null; } get firstElementChild() { return this.children[0] ?? null; }
+  get isConnected() { for (let n = this; n; n = n.parentNode) if (n.root) return true; return false; }
+  get textContent() { return this.nodes.map(n => n instanceof Node ? n.textContent : n).join(''); } set textContent(t) { this.replaceChildren(...(t === '' ? [] : [String(t)])); }
+  get classList() { const list = () => this.className.split(' ').filter(Boolean), set = l => { this.className = [...new Set(l)].join(' '); }; return { add: c => set([...list(), c]), remove: c => set(list().filter(x => x !== c)), contains: c => list().includes(c), toggle: (c, on = !list().includes(c)) => set(on ? [...list(), c] : list().filter(x => x !== c)) }; }
+  setAttribute(k, v) { this.attrs[k] = String(v); } getAttribute(k) { return this.attrs[k] ?? null; }
+  remove() { if (this.parentNode) this.parentNode.nodes = this.parentNode.nodes.filter(n => n !== this); this.parentNode = null; }
+  append(...l) { for (const n of l) { if (n instanceof Node) { if (n.tagName === '#FRAGMENT') { this.append(...n.nodes.slice()); continue; } n.remove(); n.parentNode = this; } this.nodes.push(n instanceof Node ? n : String(n)); } }
+  prepend(...l) { const was = this.nodes; this.nodes = []; this.append(...l); this.nodes.push(...was); }
+  replaceChildren(...l) { for (const n of this.children) n.parentNode = null; this.nodes = []; this.append(...l); }
+  addEventListener(k, f) { (this.on[k] ??= []).push(f); } removeEventListener() {}
+  all() { return this.children.flatMap(n => [n, ...n.all()]); }
+  querySelectorAll(s) { return this.all().filter(n => s === 'button' ? n.tagName === 'BUTTON' : s.startsWith('.') && n.classList.contains(s.slice(1))); } querySelector(s) { return this.querySelectorAll(s)[0] ?? null; }
+  contains(n) { return n === this || this.all().includes(n); }
+  click() { if (!this.disabled) this.onclick?.({ target: this, preventDefault() {} }); } focus() {} select() {} blur() {} scrollTo() {} getContext() { return null; }
+  showModal() { this.open = true; } close() { this.open = false; }
+}
+
+/** One start of the app. saved: what the phone kept from the time before. pc(path, body, signal): what the computer answers. */
+function start(pc, saved = {}) {
+  const ids = {}, listeners = {}, calls = [], timers = new Set(), body = new Node('body'); body.root = true;
+  const byId = id => ids[id] ??= (() => { const n = new Node(['text', 'find'].includes(id) ? 'textarea' : ['sheet', 'big'].includes(id) ? 'dialog' : 'div'); n.id = id; body.append(n); return n; })();
+  byId('chat').hidden = true;
+  const keep = f => (...a) => { const t = f(...a); timers.add(t); t.unref?.(); return t; };
+  const ctx = vm.createContext({
+    console, performance, TextDecoder, TextEncoder, URL, AbortController, AbortSignal, Blob, Event, atob, btoa, crypto: globalThis.crypto, queueMicrotask, structuredClone, devicePixelRatio: 1,
+    setTimeout: keep(setTimeout), setInterval: keep(setInterval), clearTimeout, clearInterval, requestAnimationFrame: () => 0, getComputedStyle: () => ({ getPropertyValue: () => '' }), matchMedia: () => ({ matches: true, addEventListener() {} }),
+    ResizeObserver: class { observe() {} }, EventSource: class { close() {} }, navigator: { onLine: true, userAgent: 'test' }, location: { reload() {} },
+    history: { state: null, replaceState(s) { this.state = s; }, pushState(s) { this.state = s; }, back() {} },
+    addEventListener: (k, f) => { (listeners[k] ??= new Set()).add(f); }, removeEventListener: (k, f) => { listeners[k]?.delete(f); }, dispatchEvent: e => { for (const f of [...listeners[e.type] ?? []]) f(e); },
+    document: { hidden: false, body, documentElement: new Node('html'), activeElement: null, createElement: t => new Node(t), createElementNS: (_, t) => new Node(t), createDocumentFragment: () => new Node('#fragment'), getElementById: byId, addEventListener() {}, querySelectorAll: () => [] },
+    fetch: async (url, o = {}) => {
+      const sent = o.body && typeof o.body === 'string' ? JSON.parse(o.body) : null; calls.push({ url, body: sent });
+      const out = await Promise.race([pc(url, sent, o.signal), new Promise((_, no) => { o.signal?.addEventListener('abort', () => no(new Error('aborted'))); if (o.signal?.aborted) no(new Error('aborted')); })]);
+      if (out === undefined) throw new Error('no connection');
+      return { ok: !out.status, status: out.status ?? 200, headers: { get: () => 'application/json' }, json: async () => out };
+    },
+  });
+  ctx.window = ctx; ctx.Phone = { load: k => saved[k] ?? '', save: (k, v) => { saved[k] = v; }, ownLoad: () => '', ownSave() {}, files: () => true, pcs: () => '[]' };
+  for (const f of FILES) vm.runInContext(fs.readFileSync(path.join(ui, f), 'utf8'), ctx, { filename: f });
+  return { run: code => vm.runInContext(code, ctx), $: byId, saved, calls, list: () => byId('rows').querySelectorAll('.row'), log: () => byId('log').textContent, open: title => byId('rows').querySelectorAll('.row').find(r => r.textContent.includes(title)).click(), write(t) { byId('text').value = t; byId('text').oninput(); }, send: () => byId('go').click(), fire: k => ctx.dispatchEvent(new Event(k)), close() { for (const t of timers) clearTimeout(t); } };
+}
+const now = Date.now(), CHATS = [
+  { project: 'p1', projectName: 'No Project', id: 'c1', title: 'Garden plan', updated: now - 1000, preview: 'Hello' },
+  { project: 'p1', projectName: 'No Project', id: 'c2', title: 'Bike lights', updated: now - 2000, preview: 'Hello', by: 'phone' },
+];
+/** A computer that works. "said" holds what arrived, once for each key. */
+function computer(more = {}) {
+  const said = new Map(), items = { c1: [{ key: 'a', entry: 'e1', who: 'you', text: 'First question', at: now }, { key: 'b', who: 'qwen', text: 'First answer' }], c2: [{ key: 'c', entry: 'e2', who: 'you', text: 'Which lights?', at: now }] };
+  const pc = async (url, body, signal) => {
+    const at = new URL(url, 'https://pc'), special = await more[at.pathname]?.(at, body, signal);
+    if (special !== undefined) return special === 'lost' ? undefined : special;
+    if (at.pathname === '/api/status') return { version: 'x', ui: 'u', canSend: true, bionic: 'ready', context: 1000, model: { state: 'loaded', canAnswer: true, name: 'Test', key: 'm' }, pc: { name: 'PC' } };
+    if (at.pathname === '/api/chats') return { list: CHATS, tag: 't' };
+    if (at.pathname === '/api/models' || at.pathname === '/api/projects') return [];
+    if (at.pathname === '/api/chat') { const id = at.searchParams.get('id'); return { version: id + items[id]?.length, items: [...items[id] ?? []], start: 0, working: false }; }
+    if (at.pathname === '/api/sent') return { sent: said.has(at.searchParams.get('key')) };
+    if (at.pathname === '/api/send') {
+      const id = body.id === 'new' ? 'c9' : body.id;
+      if (!said.has(body.key)) { said.set(body.key, body.text); (items[id] ??= []).push({ key: body.key, entry: 'n' + said.size, who: 'you', text: body.text, at: Date.now() }); }
+      return { ok: true, id, project: 'p1' };
+    }
+    return {};
+  };
+  return { pc, said, times: t => [...said.values()].filter(x => x === t).length };
+}
+
+test('chats are listed by where they began, and "All" shows both', async () => {
+  const { pc } = computer(), app = start(pc);
+  assert.ok(await until(() => app.list().length === 2));
+  const [, onPc, onPhone] = app.$('tabs').children;
+  onPhone.click(); assert.deepEqual(app.list().map(r => /Bike lights/.test(r.textContent)), [true]);
+  onPc.click(); assert.deepEqual(app.list().map(r => /Garden plan/.test(r.textContent)), [true]);
+  app.close();
+  const again = start(pc, app.saved); // the choice is remembered
+  assert.ok(await until(() => again.list().length === 1)); again.close();
+});
+
+test('a message shows at once, stays while it is on its way, and is never shown as sent too early', async () => {
+  let let1; const gate = new Promise(r => { let1 = r; }), c = computer({ '/api/send': async () => { await gate; } }), app = start(c.pc);
+  await until(() => app.list().length === 2); app.open('Garden plan'); await until(() => /First answer/.test(app.log()));
+  app.write('Second question'); app.send();
+  assert.match(app.log(), /Second question/);
+  assert.equal(app.$('log').querySelectorAll('.wait').length, 1);
+  assert.match(app.saved.outgoing, /Second question/);
+  app.run('show(null)'); assert.match(app.$('rows').textContent, /Working now.*Garden plan.*Sending/); // you can leave the chat meanwhile
+  app.run("show({ id: 'c1', project: 'p1', title: 'Garden plan' })"); assert.match(app.log(), /Second question/);
+  let1(); assert.ok(await until(() => app.$('log').querySelectorAll('.wait').length === 0 && c.times('Second question') === 1));
+  assert.ok(await until(() => app.saved.outgoing === '[]')); app.close();
+});
+
+test('an answer that got lost on the way does not send a message twice', async () => {
+  let lost = 2; const c = computer(), real = c.pc, app = start(async (url, body, s) => { const r = await real(url, body, s); return url.startsWith('/api/send') && lost-- > 0 ? undefined : r; });
+  await until(() => app.list().length === 2); app.open('Garden plan'); await until(() => /First answer/.test(app.log()));
+  app.write('Only once'); app.send();
+  assert.ok(await until(() => app.calls.filter(x => x.url === '/api/send').length >= 1 && app.saved.outgoing === '[]', 9000));
+  assert.equal(c.times('Only once'), 1); app.close();
+});
+
+test('the app was closed while sending: the message is there again and goes out once', async () => {
+  const dead = computer({ '/api/send': () => new Promise(() => {}) }), first = start(dead.pc);
+  await until(() => first.list().length === 2); first.open('Garden plan'); await until(() => /First answer/.test(first.log()));
+  first.write('Do not lose me'); first.send(); await wait(20); first.close();
+  const c = computer(), app = start(c.pc, first.saved);
+  assert.ok(await until(() => c.times('Do not lose me') === 1)); await wait(50);
+  assert.equal(c.times('Do not lose me'), 1); assert.ok(await until(() => app.saved.outgoing === '[]')); app.close();
+});
+
+test('an old message, or one whose files are gone, is kept and waits for you', async () => {
+  const saved = { outgoing: JSON.stringify([{ key: 'key-old-1', chat: { id: 'c1', project: 'p1', title: 'Garden plan' }, text: 'From this morning', files: [], arrived: false, at: Date.now() - 36e5 }, { key: 'key-file-1', chat: { id: 'c2', project: 'p1', title: 'Bike lights' }, text: 'See this photo', files: [{ id: 'u-12345678', name: 'a.jpg', size: 5, type: 'image/jpeg' }], arrived: false, at: Date.now() }]) };
+  const c = computer(), app = start(c.pc, saved);
+  assert.ok(await until(() => /Needs you/.test(app.$('rows').textContent))); await wait(30);
+  assert.equal(c.said.size, 0); app.open('Garden plan'); assert.match(app.log(), /From this morning/); assert.match(app.log(), /Try again/);
+  app.run('show(null)'); app.open('Bike lights'); assert.match(app.log(), /See this photo/); assert.match(app.log(), /Add them again/); app.close();
+});
+
+test('a chat that hangs does not hold up the next one', async () => {
+  const c = computer({ '/api/chat': at => at.searchParams.get('id') === 'c1' ? new Promise(() => {}) : undefined }), app = start(c.pc);
+  await until(() => app.list().length === 2); app.open('Garden plan'); await wait(20); app.run('show(null)'); app.open('Bike lights');
+  assert.ok(await until(() => /Which lights/.test(app.log()), 1000)); app.close();
+});
+
+test('without a connection a chat that is not on the phone says so, and opens by itself later', async () => {
+  let there = true; const c = computer(), app = start((...a) => there ? c.pc(...a) : Promise.resolve(undefined));
+  await until(() => app.list().length === 2); there = false; app.open('Garden plan');
+  assert.ok(await until(() => /can't be reached/.test(app.log()), 9000)); there = true; app.fire('online');
+  assert.ok(await until(() => /First answer/.test(app.log()), 9000)); app.close();
+});
+
+test('a slow answer is fine as long as something arrives, and a silent one is given up', async () => {
+  const listeners = {}, ctx = vm.createContext({ performance, TextDecoder, AbortController, navigator: { onLine: true }, setTimeout, clearTimeout, crypto: globalThis.crypto, document: { getElementById: () => ({ hidden: true }) }, addEventListener: (k, f) => { (listeners[k] ??= new Set()).add(f); }, removeEventListener: (k, f) => listeners[k]?.delete(f), URL, fetch: null });
+  vm.runInContext(fs.readFileSync(path.join(ui, 'net.js'), 'utf8'), ctx);
+  const pieces = ms => async (_, o) => { let i = 0; return { ok: true, status: 200, headers: { get: () => 'application/json' }, body: { getReader: () => ({ read: () => new Promise((ok, no) => { o.signal.addEventListener('abort', () => no(new Error('aborted'))); setTimeout(() => ok(i < 6 ? { done: false, value: new TextEncoder().encode('{"a":1}'[i++] + (i === 6 ? '}' : '')) } : { done: true }), ms); }) }) } }; };
+  ctx.fetch = pieces(30); assert.equal((await vm.runInContext("get('/x', { quiet: true, most: 120 })", ctx)).a, 1); // 210 ms in all, but never 120 ms of silence
+  ctx.fetch = pieces(400); await assert.rejects(vm.runInContext("get('/x', { quiet: true, most: 120 })", ctx));
+  ctx.fetch = (_, o) => new Promise((ok, no) => o.signal.addEventListener('abort', () => no(new Error('aborted'))));
+  const going = vm.runInContext("get('/x', { most: 60000, tries: 1 })", ctx); await wait(10); for (const f of listeners.lost) f(); await assert.rejects(going); // the app noticed that the PC is gone
+  assert.equal([...Object.values(listeners)].reduce((n, s) => n + s.size, 0), 0);
+});
+
+test('a file goes on from what already arrived', async () => {
+  const got = []; let have = 40000, broken = 1;
+  const ctx = vm.createContext({ performance, TextDecoder, AbortController, navigator: { onLine: true }, setTimeout: (f, ms) => setTimeout(f, Math.min(ms, 20000) / 50), clearTimeout, crypto: globalThis.crypto, document: { getElementById: () => ({}) }, addEventListener() {}, removeEventListener() {}, URL, fetch: async (u, o) => {
+    if (o.method !== 'POST') return { ok: true, status: 200, json: async () => ({ got: have }) };
+    if (broken-- > 0) return { ok: false, status: 502, json: async () => ({ error: 'relay' }) }; // the way to the PC broke for a moment
+    const at = +new URL(u, 'https://x').searchParams.get('at'); got.push(at); assert.equal(at, have); have += o.body.byteLength; return { ok: true, status: 200, json: async () => ({ got: have }) };
+  } });
+  vm.runInContext(fs.readFileSync(path.join(ui, 'net.js'), 'utf8'), ctx);
+  await ctx.upload({ id: 'u-1', begun: true, blob: new Blob([Buffer.alloc(200000)]) }, () => {});
+  assert.equal(got[0], 40000); assert.equal(have, 200000);
+});

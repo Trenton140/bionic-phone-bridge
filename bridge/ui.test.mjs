@@ -42,6 +42,8 @@ function makeSandbox(extra = {}) {
     console,
     performance: { now: () => Date.now() },
     AbortSignal: { timeout: () => undefined },
+    AbortController,
+    navigator: { onLine: true },
     TextDecoder,
     URL,
     Date,

@@ -69,8 +69,14 @@ public class MainActivity extends Activity {
         CheckJob.plan(this, prefs.getBoolean("notify", false) && pc != null);
         initNetworkWatch();
         openCurrent();
-        if (b == null) take(getIntent());
+        String chat = b == null ? "" : b.getString("chat", "");
+        if (b == null) take(getIntent()); else if (!chat.isEmpty()) reopen(chat);
+        new Thread(() -> keep().dropOld(System.currentTimeMillis())).start();
     }
+    /** Android can close the app in the background, or start it over when the phone turns dark. Then the chat that was open comes back. */
+    @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putString("chat", currentChat); }
+    private void reopen(String chat) { try { tell("open", new org.json.JSONObject(chat).toString()); } catch (org.json.JSONException ignored) { } }
+    private Keep keep() { return new Keep(new java.io.File(getNoBackupFilesDir(), "unsent")); }
 
     private void initNetworkWatch() {
         try {
@@ -121,7 +127,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (pc != mine || web == null || TalkService.going()) return;
                     showChats();
-                    if (keep != null && !keep.isEmpty()) try { tell("open", new org.json.JSONObject(keep).toString()); } catch (org.json.JSONException ignored) { }
+                    if (keep != null && !keep.isEmpty()) reopen(keep);
                 });
             } catch (Pc.Unpaired ignored) {
             } finally {
@@ -197,6 +203,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void save(String k, String v) { memory().edit().putString(k, v).apply(); }
         @JavascriptInterface public String ownLoad(String k) { return getSharedPreferences("own", MODE_PRIVATE).getString(k, ""); }
         @JavascriptInterface public void ownSave(String k, String v) { getSharedPreferences("own", MODE_PRIVATE).edit().putString(k, v).apply(); }
+        /** Photos and files of a message stay here until the PC has them. Gives how much is kept, or -1. */
+        @JavascriptInterface public long keepFile(String id, long from, String part) { try { return kept.add(id, from, android.util.Base64.decode(part, android.util.Base64.DEFAULT)); } catch (IllegalArgumentException e) { return -1; } }
+        @JavascriptInterface public String keptFile(String id, long from) { return android.util.Base64.encodeToString(kept.read(id, from), android.util.Base64.NO_WRAP); }
+        @JavascriptInterface public void keepOnly(String ids) { try { org.json.JSONArray a = new org.json.JSONArray(ids); java.util.Set<String> s = new java.util.HashSet<>(); for (int i = 0; i < a.length(); i++) s.add(a.getString(i)); kept.only(s); } catch (org.json.JSONException ignored) { } }
+        private final Keep kept = keep();
         /** The computer has newer screens than the ones kept here. */
         @JavascriptInterface public void refresh() { if (mine != null) new Thread(() -> { if (Screens.update(MainActivity.this, prefs, mine)) runOnUiThread(() -> { if (web != null && pc == mine) web.reload(); }); }).start(); }
         @JavascriptInterface public boolean canWake() { return mine != null && mine.wake.length() > 0; }
@@ -468,12 +479,19 @@ public class MainActivity extends Activity {
         else { getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback) backCallback); backCallback = null; }
     }
 
+    private final java.util.Map<String, long[]> othersAsked = new java.util.HashMap<>(); // id -> { being asked now, misses in a row, not before }
+    /** One question at a time for each computer, and a computer that is off is asked less and less often, up to once in 2 minutes. */
+    private boolean othersTurn(String id) { synchronized (othersAsked) { long[] a = othersAsked.computeIfAbsent(id, k -> new long[3]); if (a[0] != 0 || android.os.SystemClock.elapsedRealtime() < a[2]) return false; a[0] = 1; return true; } }
+    private void othersDone(String id, boolean there) { synchronized (othersAsked) { long[] a = othersAsked.computeIfAbsent(id, k -> new long[3]); a[0] = 0; a[1] = there ? 0 : a[1] + 1; a[2] = there ? 0 : android.os.SystemClock.elapsedRealtime() + Math.min(120000, 10000L << Math.min(4, a[1])); } }
+
     /** Stays connected to the other computers too: every 10 seconds it asks each one what it is doing, while the app is on screen. */
     private void keepUp() {
         int mine = ++round;
+        synchronized (othersAsked) { for (long[] a : othersAsked.values()) a[1] = a[2] = 0; } // you just opened the app: ask all of them again
         new Thread(() -> {
             while (visible && round == mine) {
-                for (Pcs.One p : Pcs.all(prefs)) if (p != pc) new Thread(() -> {
+                for (Pcs.One p : Pcs.all(prefs)) if (p != pc && othersTurn(p.id)) new Thread(() -> {
+                    boolean there = true;
                     try {
                         org.json.JSONObject o = new org.json.JSONObject().put("id", p.id).put("name", p.name);
                         try {
@@ -483,10 +501,11 @@ public class MainActivity extends Activity {
                             if (p != pc) WatchService.busy(p.id, both.toString()); // so notifications cover every computer
                             o.put("online", true).put("working", w.getJSONArray("working")).put("asks", w.getJSONArray("asks"));
                         } catch (Pc.Unpaired e) { o.put("online", false).put("unpaired", true);
-                        } catch (Exception e) { o.put("online", false); }
+                        } catch (Exception e) { o.put("online", false); there = false; }
                         String s = o.toString();
                         runOnUiThread(() -> { if (web != null && pageReady && p != pc) tell("watch", s); });
-                    } catch (org.json.JSONException ignored) { }
+                    } catch (org.json.JSONException ignored) {
+                    } finally { othersDone(p.id, there); }
                 }).start();
                 android.os.SystemClock.sleep(10000);
             }
@@ -502,9 +521,9 @@ public class MainActivity extends Activity {
         pairFor = repairing; pairBack = back;
         LinearLayout col = column();
         col.addView(text(repairing != null ? "Pair " + repairing.name + " again" : back != null ? "Add a computer" : "Connect your computer", 26, R.color.ink, true));
-        col.addView(text("On your computer, click the Bionic Phone icon next to the clock and choose Pair a phone.", 16, R.color.soft, false));
+        col.addView(text("1. Install Bionic Phone Bridge on your computer, if it isn't there yet.\n2. Click its icon next to the clock and choose Pair a phone.\n3. Scan the QR code it shows.", 16, R.color.soft, false));
         col.addView(button("Scan the QR code", this::startScan));
-        TextView or = text("Or type the code. Computers on this network show up here:", 16, R.color.soft, false);
+        TextView or = text("No camera? Choose your computer and type the code it shows.", 16, R.color.soft, false);
         or.setPadding(0, dp(14), 0, 0);
         LinearLayout found = new LinearLayout(this); found.setOrientation(LinearLayout.VERTICAL); found.setLayoutParams(gap());
         TextView none = text("Looking for computers", 16, R.color.ink, false);
@@ -517,6 +536,7 @@ public class MainActivity extends Activity {
         col.addView(or); found.addView(none); col.addView(found); col.addView(address); col.addView(code); col.addView(note); col.addView(go);
         if (back != null) col.addView(quiet("Cancel", back));
         else if (repairing == null) col.addView(quiet("Start without a computer", () -> { alone = true; pc = null; showChats(); }));
+        code.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO); code.setOnEditorActionListener((v, what, e) -> { if (what != android.view.inputmethod.EditorInfo.IME_ACTION_GO || !go.isEnabled()) return false; go.performClick(); return true; });
         go.setOnClickListener(v -> pair(address.getText().toString().trim(), code.getText().toString(), note, go, Pcs.PORT));
         show(col, back);
         java.util.Map<String, Button> rows = new java.util.HashMap<>();
@@ -550,7 +570,8 @@ public class MainActivity extends Activity {
         Pcs.One repairing = pairFor;
         new Thread(() -> {
             String error = null;
-            for (String[] x : all) { String h = x[0]; int at = x[1] == null ? port : Integer.parseInt(x[1]); try {
+            int n = 0;
+            for (String[] x : all) { if (all.size() > 1) { String step = "Connecting, trying address " + ++n + " of " + all.size(); runOnUiThread(() -> note.setText(step)); } String h = x[0]; int at = x[1] == null ? port : Integer.parseInt(x[1]); try {
                 Pairing.Result r = Pairing.pair(h, c, (android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL).trim(), at);
                 Pcs.One p = new Pcs.One();
                 p.id = r.fingerprint; p.token = r.token; p.port = at; p.name = repairing != null ? repairing.name : h; p.hosts.add(h);
@@ -843,6 +864,7 @@ public class MainActivity extends Activity {
     private TextView text(String t, int sp, int color, boolean bold) {
         TextView v = new TextView(this);
         v.setText(t); v.setTextSize(sp); v.setTextColor(getColor(color)); v.setLayoutParams(gap());
+        if (sp >= 26 && android.os.Build.VERSION.SDK_INT >= 28) v.setAccessibilityHeading(true);
         if (bold) v.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         return v;
     }

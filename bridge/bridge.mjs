@@ -204,7 +204,7 @@ function chats(most = 30) {
       const l = labels.of(r.id);
       let title = l.name || r.name || moved.titleOf(r.id) || (/^<moved-chat/.test(r.suggested ?? '') ? '' : r.suggested) || titles.get(r.id);
       if (!title) { title = firstUserText(db, r.head); if (title !== 'New chat') titles.set(r.id, title); }
-      out.push({ project: p.id, projectName: p.name, id: r.id, title, updated: r.t, working: isWorking(db, r.head, r.t), ask: asked.some(q => q.id === r.id), preview: preview(db, r.head), ...(l.pin ? { pin: true } : {}), ...(l.hide >= r.t ? { hidden: true } : {}), ...(outbox.waitingIn(r.id).length ? { queued: outbox.waitingIn(r.id).length, held: outbox.waitingIn(r.id).some(m => m.problem) } : {}) });
+      out.push({ project: p.id, projectName: p.name, id: r.id, title, updated: r.t, working: isWorking(db, r.head, r.t), ask: asked.some(q => q.id === r.id), preview: preview(db, r.head), ...(l.by === 'phone' || !l.by && moved.cameFrom(r.id) === 'Phone' ? { by: 'phone' } : {}), ...(l.pin ? { pin: true } : {}), ...(l.hide >= r.t ? { hidden: true } : {}), ...(outbox.waitingIn(r.id).length ? { queued: outbox.waitingIn(r.id).length, held: outbox.waitingIn(r.id).some(m => m.problem) } : {}) });
     }
   });
   for (const h of moved.waiting()) { // came from another computer and not continued yet
@@ -704,6 +704,7 @@ async function sendNow({ project, id, text, photos = [], files = [], model, leve
     return no(e.code ?? 'failed');
   } finally { sendingCount--; }
   console.log(`${new Date().toLocaleTimeString()}  Message sent from your phone`);
+  if (isNew && !h) labels.set(sent, { by: 'phone' }); // so the app can list it under phone chats
   uploads.drop(files);
   if (isNew) for (let i = 0; i < 20 && !(home = homeOf(sent)); i++) await new Promise(r => setTimeout(r, 150));
   if (h) moved.continued(h, home?.id ?? (isNew ? newHome(sent)?.id : project), sent);
@@ -866,7 +867,7 @@ const handleRequest = async (req, res, viaTunnel) => {
         console.log(`${new Date().toLocaleTimeString()}  A chat arrived from ${b.from}`);
         return send(res, 200, r);
       }
-      const { room, scope, project, id, text, action, force, on, value, phone, photos = [], files = [], items, spoken, voice, queue, entry, shell, name, pin, hide, inProject, key, choice, model, level, audio, type, detail = '' } = await readBody(req, ['/api/send', '/api/voice', '/api/edit'].includes(url.pathname) ? 12e6 : url.pathname === '/api/talk' ? 2e6 : 40000);
+      const { room, scope, project, id, text, action, force, on, value, phone, photos = [], files = [], items, spoken, voice, queue, entry, shell, name, pin, hide, by, inProject, key, choice, model, level, audio, type, detail = '' } = await readBody(req, ['/api/send', '/api/voice', '/api/edit'].includes(url.pathname) ? 12e6 : url.pathname === '/api/talk' ? 2e6 : 40000);
       if (url.pathname === '/api/talk') { // a quick exchange with the loaded model, outside Bionic
         if (action === 'warm') { warm(); if (isLocal(voice)) warmVoice(); return send(res, 200, { ok: true }); }
         if (!Array.isArray(items) || !items.length || items.length > 400 || !items.every(i => i && ['you', 'qwen'].includes(i.who) && typeof i.text === 'string' && i.text.length <= 100000)) return send(res, 400, { error: 'bad' });
@@ -967,8 +968,8 @@ const handleRequest = async (req, res, viaTunnel) => {
         try { return send(res, 200, { ok: true, ...await setChat(project, id, { model: MODELS[model]?.label, quant: MODELS[model]?.quant, level }) }); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
       }
       if (url.pathname === '/api/label') {
-        if (!isId(id) || name != null && typeof name !== 'string' || pin != null && typeof pin !== 'boolean' || hide != null && typeof hide !== 'boolean') return send(res, 400, { error: 'bad' });
-        labels.set(id, { name, pin, hide });
+        if (!isId(id) || name != null && typeof name !== 'string' || pin != null && typeof pin !== 'boolean' || hide != null && typeof hide !== 'boolean' || by != null && !['pc', 'phone'].includes(by)) return send(res, 400, { error: 'bad' });
+        labels.set(id, { name, pin, hide, by });
         return send(res, 200, { ok: true });
       }
       if (url.pathname === '/api/queue') {
@@ -988,7 +989,7 @@ const handleRequest = async (req, res, viaTunnel) => {
         if (!isId(project) || !isId(id) || url.pathname === '/api/fork' && !isId(entry)) return send(res, 400, { error: 'bad' });
         const r = await outbox.once(key, async () => {
           try {
-            if (url.pathname === '/api/fork') { const made = await fork(project, id, entry); let home = null; for (let i = 0; i < 20 && !(home = homeOf(made)); i++) await new Promise(r => setTimeout(r, 150)); return { code: 200, body: { ok: true, id: made, project: home?.id ?? project } }; }
+            if (url.pathname === '/api/fork') { const made = await fork(project, id, entry); if (labels.of(id).by) labels.set(made, { by: labels.of(id).by }); let home = null; for (let i = 0; i < 20 && !(home = homeOf(made)); i++) await new Promise(r => setTimeout(r, 150)); return { code: 200, body: { ok: true, id: made, project: home?.id ?? project } }; }
             if (!await canGo(id)) return { code: 409, body: { error: 'unloaded' } };
             await carryOn(project, id);
             return { code: 200, body: { ok: true } };
