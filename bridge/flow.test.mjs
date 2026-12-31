@@ -128,16 +128,28 @@ test('an old message, or one whose files are gone, is kept and waits for you', a
 });
 
 test('a message that the PC refuses is kept with the reason, and is not tried again by itself', async () => {
-  let tries = 0, allowed = false; const c = computer({ '/api/send': async () => { if (allowed) return; tries++; return { status: 403, error: 'answersoff' }; } }), app = start(c.pc);
+  let tries = 0, allowed = false; const c = computer({ '/api/status': async () => ({ version: 'x', ui: 'u', canSend: true, bionic: 'ready', context: 1000, model: { state: 'loaded', canAnswer: true, name: 'Test', key: 'm' }, pc: { name: 'PC', away: true } }), '/api/send': async () => { if (allowed) return; tries++; return { status: 403, error: 'answersoff' }; } }), app = start(c.pc);
   await until(() => app.list().length === 2); app.open('Garden plan'); await until(() => /First answer/.test(app.log()));
-  app.run("setText('Tidy my folder'); goBtn.onclick()"); assert.ok(await until(() => /runs commands without asking/.test(app.log())));
+  app.run("setText('Tidy my folder'); goBtn.onclick()"); assert.ok(await until(() => /run commands without asking/.test(app.log())));
   assert.match(app.log(), /Tidy my folder/); assert.match(app.log(), /Change/); assert.match(app.log(), /Try again/);
   app.run('resume(); backOnline()'); app.fire('reached'); await wait(60); assert.equal(tries, 1);
   const kept = { outgoing: app.saved.outgoing }; app.close();
   const next = start(c.pc, kept); await until(() => next.list().length === 2); await wait(60); assert.equal(tries, 1); // also after the app was closed
-  next.open('Garden plan'); assert.match(next.log(), /runs commands without asking/);
+  next.open('Garden plan'); assert.match(next.log(), /run commands without asking/);
   allowed = true; next.$('log').querySelectorAll('button').find(b => b.textContent === 'Try again').click();
   assert.ok(await until(() => c.times('Tidy my folder') === 1)); assert.ok(await until(() => next.saved.outgoing === '[]')); next.close();
+});
+
+test('a message refused from away waits until you are home, and goes out from there with one tap', async () => {
+  let away = true, tries = 0; // away: connected through the relay
+  const status = async () => ({ version: 'x', ui: 'u', canSend: true, bionic: 'ready', context: 1000, model: { state: 'loaded', canAnswer: true, name: 'Test', key: 'm' }, pc: { name: 'PC', answers: !away, ...(away ? { away: true, awayOff: true } : {}) } });
+  const c = computer({ '/api/status': status, '/api/send': async () => { if (!away) return; tries++; return { status: 403, error: 'answersoff' }; } }), app = start(c.pc), names = () => app.$('log').querySelectorAll('button').map(b => b.textContent);
+  await until(() => app.list().length === 2); app.open('Garden plan'); await until(() => /First answer/.test(app.log()));
+  app.run("setText('Tidy my folder'); goBtn.onclick()"); assert.ok(await until(() => /Waiting until you're home/.test(app.log()))); assert.ok(names().includes('Change')); assert.ok(!names().includes('Send now'));
+  app.run('show(null)'); assert.match(app.$('rows').textContent, /A message waits until you're home/); app.open('Garden plan');
+  away = false; await app.run('tick()'); await app.run('tick()'); await wait(40); assert.equal(c.said.size, 0); // being home doesn't send it by itself
+  assert.match(app.log(), /Ready to send/); assert.ok(!names().includes('Change')); app.run('show(null)'); await until(() => /A message is ready to send/.test(app.$('rows').textContent)); assert.match(app.$('rows').textContent, /A message is ready to send/); app.open('Garden plan');
+  app.$('log').querySelectorAll('button').find(b => b.textContent === 'Send now').click(); assert.ok(await until(() => c.times('Tidy my folder') === 1)); assert.equal(tries, 1); app.close();
 });
 
 test('a refusal also stops messages and new chats that waited for the PC, and keeps them', async () => {

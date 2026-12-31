@@ -181,8 +181,8 @@ function laterViews() {
   }
   if (p?.refused && !working) {
     const mine = p.pc?.id === herePc(), e = el('p', 'item foot bad long');
-    e.append(el('span', '', mine ? refusedFor(p.refused) : `${p.pc?.name ?? 'Another computer'} refused this, so it is kept here.`), ...(mine && p.refused === 'answersoff' ? [button('Change', changeCommands, 'link')] : []),
-      button(mine ? 'Try again' : `Send to ${thisPc()}`, () => { delete p.refused; waitHere(p); keepPhone(); draw(); backOnline(); }, 'link'));
+    e.append(el('span', '', mine ? refusedFor(p.refused) : `${p.pc?.name ?? 'Another computer'} refused this, so it is kept here.`), ...(mine && p.refused === 'answersoff' && isAway() ? [button('Change', changeCommands, 'link')] : []),
+      button(!mine ? `Send to ${thisPc()}` : p.refused === 'answersoff' && !isAway() ? 'Send now' : 'Try again', () => { delete p.refused; waitHere(p); keepPhone(); draw(); backOnline(); }, 'link'));
     return [e];
   }
   return laterIn(open.id).map(m => { const e = el('div', 'item you wait'), b = el('div', 'say md'), f = el('div', 'foot num'); b.append(render(m.text)); f.append(el('span', '', `Waiting for ${pcName()}`), button('Remove', () => { later = later.filter(x => x !== m); store.set('later', later); setText(text.value || m.text); draw(); }, 'link')); e.append(b, f); return e; });

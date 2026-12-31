@@ -1058,7 +1058,7 @@ const handleRequest = async (req, res, viaTunnel) => {
       if (out.working || c?.ask || now?.working || now?.ask) return send(res, 409, { error: 'working' });
       return send(res, 200, moved.pack({ name: machine.name, project: p, id: s, title: c?.title ?? 'Chat', items: out.items, files: madeFiles(p, s) ?? [], to: goingTo.get(s), summary: summary.jobOf(s, out.version)?.summary }));
     }
-    if (url.pathname === '/api/status') { await catchUp(logDirs); if (loadedName()) learnFile(modelState().key); const s = status(); s.pc.answers = mayApprove(viaTunnel); if (machine.answers === true && !s.pc.answers) s.pc.awayOff = true; /* on at home, off from away */ return send(res, 200, s); }
+    if (url.pathname === '/api/status') { await catchUp(logDirs); if (loadedName()) learnFile(modelState().key); const s = status(); s.pc.answers = mayApprove(viaTunnel); if (viaTunnel) s.pc.away = true; if (machine.answers === true && !s.pc.answers) s.pc.awayOff = true; /* on at home, off from away */ return send(res, 200, s); }
     if (url.pathname === '/api/speed') {
       const range = url.searchParams.get('range');
       if (!RANGES.includes(range)) return send(res, 400, { error: 'bad' });

@@ -28,7 +28,7 @@ Just keep going. A message you send stays in its chat, and goes out when the con
 | "Approvals from away are off" | The question still waits in Bionic. When you're home, turn on **Allow command approvals away from home**: right-click the bridge's icon, then **Settings**. See [Remote access](REMOTE.md) |
 | "Bionic didn't take your answer" | Nothing was allowed or refused. Try again, or answer in Bionic on your PC |
 | "Bionic still shows the question" | Give it a moment. If it stays, answer again or answer it in Bionic. An answer never counts for a newer question |
-| "This chat runs commands without asking" | The message is kept. Tap **Change**, choose **Ask every time**, then tap **Try again**. Or turn on **Allow command approvals away from home** in the bridge's menu on your PC. See [Remote access](REMOTE.md) |
+| "Waiting until you're home" | The chat may run commands without asking, and your PC doesn't start that from away. At home, tap **Send now**. To send it from away, tap **Change**, choose **Ask every time**, then **Try again**. See [Remote access](REMOTE.md) |
 | "This chat uses a model on another computer" | Tap the model's name and choose one of this PC |
 | "Free memory is ... and the model needs ..." | Close other programs on your PC, or use a smaller model |
 | "This bridge can't read your version of Bionic" | A Bionic update changed something. Look for a newer bridge |

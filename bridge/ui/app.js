@@ -496,7 +496,7 @@ const listBones = el('div', 'bones rowBones'); listBones.setAttribute('role', 's
 let listKey = '', hits = null, searchTimer;
 function drawList() {
   const q = $('find').value.trim().toLowerCase();
-  const key = JSON.stringify([q, tab, hits, onPhone().map(c => [c.id, c.updated, c.preview, c.waits, c.held]), later.length, sendings.map(p => [p.key, p.state, p.waiting]), chats.map(c => [c.id, c.updated, c.title, c.working, c.ask, c.preview, c.from, c.by, c.pin, c.hidden, c.queued, c.held]), howMany, showHidden, online, net.misses > 1, chatsTag === '']) + Math.floor(Date.now() / 60000);
+  const key = JSON.stringify([q, tab, hits, onPhone().map(c => [c.id, c.updated, c.preview, c.waits, c.held]), later.length, sendings.map(p => [p.key, p.state, p.waiting]), chats.map(c => [c.id, c.updated, c.title, c.working, c.ask, c.preview, c.from, c.by, c.pin, c.hidden, c.queued, c.held]), howMany, showHidden, online, net.misses > 1, chatsTag === '', isAway()]) + Math.floor(Date.now() / 60000);
   if (key === listKey) return;
   listKey = key;
   $('tabs').hidden = !!q; for (const b of $('tabs').children) b.setAttribute('aria-checked', String(b.dataset.k === tab));
@@ -516,7 +516,7 @@ function drawList() {
     l1.append(el('time', 'num', shortTime(c.updated)));
     const is = (cls, words) => { l2.className = 'l2 ' + cls; l2.append(el('i', 'dot ' + cls), words); };
     if (c.ask) is('ask', 'Needs your answer');
-    else if (lostOne(c) || c.held) is('ask', 'A message was not sent');
+    else if (lostOne(c) || c.held) is('ask', c.refused === 'answersoff' || lostOne(c) && sendingIn(c.id).filter(p => p.state === 'failed').every(p => p.error === 'answersoff' && !p.atHome) ? isAway() ? "A message waits until you're home" : 'A message is ready to send' : 'A message was not sent');
     else if (going(c)) is('on', sendingIn(c.id).some(p => p.waiting || p.state === 'resting' && !online) ? 'Sending, waiting for the connection' : 'Sending');
     else if (c.working) is('on', 'Working');
     else if (c.waits) l2.textContent = waitsHere(c) ? 'Waiting for ' + pcName() : c.pc?.name ? 'Waiting for ' + c.pc.name : 'Not sent yet';
@@ -813,7 +813,7 @@ async function earlier() {
 const heldWhy = { stopped: 'Not sent, because the chat was stopped.', unloaded: 'Not sent, because the model is unloaded.', unsure: 'It may have been sent. Check the chat first.' };
 let queueKey = '', queueNodes = [];
 function queueViews() {
-  const key = JSON.stringify([queue, working, open?.id]);
+  const key = JSON.stringify([queue, working, open?.id, isAway()]);
   if (key === queueKey) return queueNodes;
   queueKey = key;
   const c = open;
@@ -823,13 +823,13 @@ function queueViews() {
     if (q.text) { const b = el('div', 'say md'); b.append(render(q.text)); e.append(b); }
     const act = (word, action, then) => { const b = button(word, () => pressing(b, async () => { buzz('tap'); const r = await post('/api/queue', { key: q.key, action, project: c.project, id: c.id }, { again: action === 'remove' }); if (r.error && r.error !== 'gone') toast(refusedFor(r.error)); else then?.(r); if (open === c) { version = ''; await loadChat().catch(() => {}); } }), 'link'); return b; };
     f.append(el('span', '', q.sending ? 'Sending' : q.problem ? heldWhy[q.problem] ?? refusedFor(q.problem) : 'Waits until the model finishes'));
-    if (q.problem === 'answersoff') f.classList.add('long'), f.append(button('Change', changeCommands, 'link'));
-    if (!q.sending) f.append(act(working ? 'Send now' : 'Send', 'send'), ...(q.files.length ? [] : [act('Edit', 'remove', r => { if (open === c && r.text) { setText(r.text + (text.value ? '\n' + text.value : '')); text.focus(); } })]), act('Remove', 'remove'));
+    if (q.problem === 'answersoff') { f.classList.add('long'); if (isAway()) f.append(button('Change', changeCommands, 'link')); }
+    if (!q.sending) f.append(act(working || q.problem === 'answersoff' && !isAway() ? 'Send now' : q.problem === 'answersoff' ? 'Try again' : 'Send', 'send'), ...(q.files.length ? [] : [act('Edit', 'remove', r => { if (open === c && r.text) { setText(r.text + (text.value ? '\n' + text.value : '')); text.focus(); } })]), act('Remove', 'remove'));
     e.append(f); return e;
   });
 }
 const stoppedNode = el('div', 'item stopped'); stoppedNode.append(el('span', '', 'The model was stopped before it finished.'));
-{ const b = button('Continue', () => pressing(b, async () => { buzz('tap'); const c = open, r = await post('/api/continue', { project: c.project, id: c.id, key: newKey() }); if (r.error) toast(r.error === 'answersoff' ? refusedFor(r.error).replace('send this', 'continue') : why[r.error] ?? "It didn't continue. Try again."); })); stoppedNode.append(b); }
+{ const b = button('Continue', () => pressing(b, async () => { buzz('tap'); const c = open, r = await post('/api/continue', { project: c.project, id: c.id, key: newKey() }); if (r.error) toast(r.error === 'answersoff' ? `This chat may run commands without asking, so ${pcName()} doesn't let it continue while you're away.` : why[r.error] ?? "It didn't continue. Try again."); })); stoppedNode.append(b); }
 function hello() {
   const d = el('div', 'hello'), idea = (name, text, start) => { const b = el('button', 'tap'); b.append(icon(name), el('span', '', text)); b.onclick = start; return b; };
   d.append(el('h2', '', 'What should the model do?'), idea('idea', 'Explain something simply', () => { setText('Explain this simply: '); $('text').focus(); }), idea('code', 'Write a small script', () => { setText('Write a small script that '); $('text').focus(); }));
@@ -1010,7 +1010,11 @@ const anything = () => !!(text.value.trim() || pics.length || clips.length);
 const setting = { again: true, within: 30000, most: 20000 }; // for switches and settings: doing it twice is the same as once
 const problem = r => ['nolink', 'unsure', 'stopped'].includes(r.error) ? `${pcName().replace(/^y/, 'Y')} didn't confirm that. Check the connection and try again.` : why[r.error] ?? why.failed;
 /** Why the PC refused a message, and what to do about it. */
-const refusedFor = e => e === 'answersoff' ? `This chat runs commands without asking, and ${pcName()} doesn't allow that ${status?.pc?.answers === false && !status.pc.awayOff ? 'from a phone' : 'while you are away from home'}. Change it to "Ask every time" to send this now.`
+const isAway = () => !online || !!(status?.pc?.away ?? status?.pc?.answers === false); // through the relay. Without a connection nothing can be sent either
+/** A message that the PC refused because of how its chat runs commands. From home it can go out as it is. */
+const needsHome = (what = 'message') => !isAway() ? `Ready to send. Your PC refused this ${what} while you were away, and you're connected at home now.`
+  : `Waiting until you're home. This chat may run commands without asking, and ${pcName()} doesn't allow that from away. Send it from home, or change the chat to "Ask every time".`;
+const refusedFor = e => e === 'answersoff' ? needsHome()
   : e === 'noshell' ? "Bionic didn't accept your choice for commands. Try again." : why[e] ?? `${pcName().replace(/^y/, 'Y')} refused this message. Check the chat in Bionic, then try again.`;
 const changeCommands = () => { shellAsk = false; openSheet(drawShell); };
 const why = {
@@ -1132,7 +1136,7 @@ const sendingIn = id => sendings.filter(p => p.chat.id === id), underWay = p => 
 const about = ({ id, name, size, type }) => ({ id, name, size, type });
 function keepSendings() {
   pending = (open && sendings.find(p => p.chat.id === open.id && underWay(p))) ?? null; keepBox();
-  store.set('outgoing', sendings.filter(p => p.state !== 'sent').map(p => ({ key: p.key, chat: { id: p.chat.id, project: p.chat.project, title: p.chat.title }, text: p.text, files: (p.files ?? [...p.photos.map(photoClip), ...p.clips]).map(about), arrived: !!p.arrived, queue: p.queue, edit: p.edit, rolled: p.rolled, made: p.made, want: p.want, place: p.place, last: p.last, at: p.at, ...(p.state === 'failed' ? { error: p.error, why: p.why } : {}) })));
+  store.set('outgoing', sendings.filter(p => p.state !== 'sent').map(p => ({ key: p.key, chat: { id: p.chat.id, project: p.chat.project, title: p.chat.title }, text: p.text, files: (p.files ?? [...p.photos.map(photoClip), ...p.clips]).map(about), arrived: !!p.arrived, queue: p.queue, edit: p.edit, rolled: p.rolled, made: p.made, want: p.want, place: p.place, last: p.last, at: p.at, ...(p.state === 'failed' ? { error: p.error, why: p.why, atHome: p.atHome || undefined } : {}) })));
 }
 function clearPending(p) { sendings = sendings.filter(x => x !== p); keepSendings(); drawSend(); listKey = ''; }
 /** The open chat got its real place, for example in Bionic. */
@@ -1156,10 +1160,11 @@ function drawPending(p) {
   if (p.text) { const b = el('div', 'say md'); b.append(render(p.text)); e.append(b); }
   if (p.state === 'uploading' && p.total > 1e5) { const m = el('span', 'meter upload'), i = el('i'); i.style.width = p.share * 100 + '%'; m.append(i); e.append(m); }
   if (bad) {
-    f.append(el('span', '', p.why)); if (p.why?.length > 60) f.classList.add('long');
+    const why = p.error === 'answersoff' && !p.atHome ? needsHome() : p.why, goes = p.error === 'old' || p.error === 'answersoff' && !p.atHome && !isAway();
+    f.append(el('span', '', why)); if (why?.length > 60) f.classList.add('long');
     if (p.error === 'draft') stop('See and clear it', () => draftSheet(p.chat));
-    if (p.error === 'answersoff') stop('Change', changeCommands);
-    if (!['unsure', 'filesgone'].includes(p.error)) stop(p.error === 'old' ? 'Send now' : 'Try again', () => { if (p.error === 'old') p.at = Date.now(); deliver(p); }); // after "nolink" the same key goes out again, so it can't arrive twice
+    if (p.error === 'answersoff' && !goes) stop('Change', changeCommands);
+    if (!['unsure', 'filesgone'].includes(p.error)) stop(goes ? 'Send now' : 'Try again', () => { if (p.error === 'old') p.at = Date.now(); deliver(p); }); // after "nolink" the same key goes out again, so it can't arrive twice
     stop('Edit', () => takeBack(p)); if (p.error === 'unsure') stop('Remove', () => { clearPending(p); draw(); });
   } else if (p.state === 'held') { f.append(el('span', '', `Goes out when ${pcName()} is back. Keep the app open until then.`)); stop('Edit', () => takeBack(p)); }
   else {
@@ -1174,7 +1179,7 @@ function drawPending(p) {
 }
 function sendFailed(p, error, words) {
   if (!sendings.includes(p)) return;
-  p.state = 'failed'; p.error = error; p.why = words; p.waiting = false; listKey = ''; buzz('error'); drawPending(p); drawSend();
+  p.state = 'failed'; p.error = error; p.why = words; p.atHome = error === 'answersoff' && !isAway(); p.waiting = false; listKey = ''; buzz('error'); drawPending(p); drawSend();
   if (open?.id !== p.chat.id) toast(`A message in "${p.chat.title}" wasn't sent. It's kept there.`);
 }
 /** Sends one message, whatever screen you are on. */
@@ -1224,7 +1229,7 @@ async function deliver(p) {
   if (r.error === 'nofile') { p.arrived = false; if (p.files.every(f => f.blob)) p.files.forEach(f => { f.id = 'u-' + newKey(); }), keepFiles(p.files); else return fail('filesgone', "The files didn't arrive. Add them again."); }
   if (r.error === 'othermodel' && !p.want) { p.want = r.model; if (c.project === 'new') p.made = r.id; return again(); } // this chat uses the other model, so load that one first
   if (r.error === 'busy' && !isNew(c) && !p.queue && !p.edit) { p.queue = true; return again(); } // it started working just now, so wait for it
-  if (r.error) return fail(r.error, refusedFor(r.error));
+  if (r.error) return fail(r.error, r.error === 'answersoff' && !isAway() ? `${pcName().replace(/^y/, 'Y')} doesn't let phones start chats that run commands without asking. Change it to "Ask every time".` : refusedFor(r.error));
   p.state = 'sent'; p.queued = !!r.queued; p.node = null; drawPending(p);
   if (phone?.sent) phone.sent();
   if (isNew(c)) {
@@ -1411,7 +1416,8 @@ async function askPc(job) {
     const before = status?.ui, s = await get('/api/status', { quiet: true, most: patience(4500, 20000), signal: job.stop.signal });
     if (job.old) return;
     if (before && before !== s.ui && !text.value && !sendings.some(p => p.state !== 'failed') && !sheet.open && !clips.length && !pics.length && !editing && !saving.size && !recording && !talking) return phone?.refresh ? (status.ui = s.ui, phone.refresh()) : location.reload(); // the bridge was updated
-    const back = !online; status = s; online = true; unpaired = false; odd = ''; statusAt = Date.now();
+    const back = !online, wasAway = isAway(); status = s; online = true; unpaired = false; odd = ''; statusAt = Date.now();
+    if (wasAway !== isAway()) for (const p of sendings) if (p.state === 'failed' && p.error === 'answersoff') drawPending(p); // what waited for home can go out now, or has to wait again
     if (back) { listKey = ''; dispatchEvent(new Event('reached')); resume(); }
     if (open && !source && !isNew(open)) { relisten.n = 0; listen(); }
     if (back || Date.now() - broughtAt > 15000 && (laterWaits() || status.canSend && sendings.some(p => p.state === 'held'))) { if (!back) resume(); backOnline(); }

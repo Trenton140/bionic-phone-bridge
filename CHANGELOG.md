@@ -18,7 +18,7 @@ A follow-up to the 4.8 security update. Please update both your PC bridge and yo
 - **Messages no longer get lost.** Until your PC has confirmed a message, it stays in its chat and on your phone, with its photos and files. That holds when you leave the chat, lose the connection, change from Wi-Fi to mobile data, or close the app. It goes out by itself, and never twice.
 - Photos and files that you added but didn't send yet are still there when you come back.
 - If your voice recording can't be written down because the connection is gone, it is kept, with **Try again**.
-- If your PC refuses a message, it is kept with the reason and what you can do about it, and isn't tried again by itself.
+- If your PC refuses a message, it is kept with the reason and what you can do about it, and isn't tried again by itself. One that was refused because you're away waits until you're home, and goes out with **Send now**.
 
 **Questions from Bionic**
 - **Allow** works for questions about folders too, and the bridge waits up to 12 seconds for Bionic to take an answer. It selects your choice, checks that only that one is selected, and then presses Submit. "Answer sent" appears only when Bionic took it.
