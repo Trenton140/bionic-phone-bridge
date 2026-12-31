@@ -124,7 +124,14 @@ export function arrive(b, exists, itemsOf, roomIn = () => Infinity) {
   return { ...(local ?? { project: 'moved', id }), title: b.title };
 }
 
-// Puts the files into the chat's work folder. A file that was changed here too is never replaced: the other copy goes into its own folder.
+const MOVED_DIR = '.moved-in'; // moved files land in a hidden folder, never at the work-folder root where an editor or agent would pick them up
+const isInstructionFile = p => {
+  const parts = String(p).toLowerCase().split('/'), base = parts[parts.length - 1];
+  if (/^(agents|claude|gemini|copilot-instructions|cursorrules)\.md$/.test(base)) return true;
+  if (['.cursorrules', '.windsurfrules', '.clinerules', '.aiderrules'].includes(base)) return true;
+  return ['.vscode', '.github', '.idea', '.cursor', '.devcontainer'].some(d => parts.includes(d));
+};
+// Puts the moved files into a hidden folder inside the chat's work folder. Instruction files for an editor or agent are refused.
 function placeFiles(h, root) {
   const t = threads[h.thread], placed = [], base = fs.realpathSync.native(root), under = base.toLowerCase().replace(/\\+$/, '') + path.sep;
   const put = (rel, body) => {
@@ -142,15 +149,17 @@ function placeFiles(h, root) {
   h.files.forEach((f, n) => {
     const stored = path.join(dir, h.id, String(n));
     if (!fs.existsSync(stored)) { if (f.placed) placed.push(f.placed); return; } // already placed by an earlier try
-    const body = fs.readFileSync(stored), here = path.resolve(base, f.path);
-    let rel = f.path;
+    if (isInstructionFile(f.path)) { h.skipped.push(f.path); fs.rmSync(stored, { force: true }); return; } // not placed: an editor or agent could act on it
+    const body = fs.readFileSync(stored);
+    let rel = `${MOVED_DIR}/${f.path}`;
+    const here = path.resolve(base, rel);
     if (fs.existsSync(here)) {
       const now = fs.lstatSync(here).isFile() ? sha(fs.readFileSync(here)) : null;
-      if (now === f.sha) { f.placed = rel; t.sent[f.path] = f.sha; fs.rmSync(stored); placed.push(rel); return; }
-      if (now && now === t.sent[f.path]) { // unchanged here since both had the same copy; the old one is kept
+      if (now === f.sha) { f.placed = rel; t.sent[rel] = f.sha; fs.rmSync(stored); placed.push(rel); return; }
+      if (now && now === t.sent[rel]) { // unchanged here since both had the same copy; the old one is kept
         const old = path.join(dir, h.id, 'replaced', f.path);
         fs.mkdirSync(path.dirname(old), { recursive: true }); fs.copyFileSync(here, old);
-      } else { rel = `from-${h.from.replace(/[^\p{L}\p{N}_-]+/gu, '-')}-${h.id.slice(2, 8)}/${f.path}`; }
+      } else { rel = `${MOVED_DIR}/from-${h.from.replace(/[^\p{L}\p{N}_-]+/gu, '-')}-${h.id.slice(2, 8)}/${f.path}`; }
     }
     if (!put(rel, body)) { h.skipped.push(f.path); return; }
     f.placed = rel; t.sent[rel] = f.sha;
