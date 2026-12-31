@@ -21,6 +21,7 @@ final class Ears {
     /** Recognition from sound that an app brings itself exists since Android 13. */
     static boolean can(Activity a) { return Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isRecognitionAvailable(a); }
 
+    private static final Handler UI = new Handler(Looper.getMainLooper()); // not the window's view: this must go on while the app is away
     private final Activity a; private final VoiceBox.Tell page; private final Mouth mouth;
     private volatile boolean on; private Thread thread;
     private SpeechRecognizer rec; private volatile Said now; // main thread
@@ -87,7 +88,7 @@ final class Ears {
                     s.add(f); length++;
                     quiet = loud > Math.max(floor * 2, 160) ? 0 : quiet + 1;
                     int patience = s.part.isEmpty() ? 45 : ends(s.part) ? 34 : 75; // 0.7 seconds, or 1.5 when the sentence isn't finished yet
-                    if (quiet > patience || length > 50 * 45 || s.done) { s.ended = true; s.sound.add(END);  Said mine = s; s = null; page.tell("speech", "false"); a.runOnUiThread(() -> { if (mine.broken) unheard(mine); }); a.getWindow().getDecorView().postDelayed(() -> late(mine), 3500); }
+                    if (quiet > patience || length > 50 * 45 || s.done) { s.ended = true; s.sound.add(END);  Said mine = s; s = null; page.tell("speech", "false"); a.runOnUiThread(() -> { if (mine.broken) unheard(mine); }); UI.postDelayed(() -> late(mine), 3500); }
                 }
             }
         } catch (InterruptedException e) { /* stopped */

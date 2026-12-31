@@ -82,8 +82,10 @@ async function dropVoices() {
 // The microphone stays open, so you can just talk, also while it is speaking. Answers come straight from the model on the PC, which can search the web; without the PC, from Gemini when you added a key.
 /** The screens under a conversation can't be reached, so nothing there can open the keyboard. */
 const under = on => { for (const i of ['list', 'chat', 'speed']) $(i).inert = on; };
+let bgStatus = ''; // what the notification was last told, so it is only updated when it changes
 function startTalk() {
   if (talking) return;
+  bgStatus = '';
   if (!phone?.listen) return toast('Conversations need the newest Bionic Phone app');
   if (sheet.open) return closeThen(startTalk);
   hush(); speaking = false; onPhone();
@@ -96,7 +98,7 @@ function startTalk() {
 function endTalk() {
   const t = talking; if (!t) return;
   if (t.turn) cutOff(t);
-  talking = null; clearTimeout(t.idle); hush(); phone.converse?.(false); phone.stopListening(); phone.awake?.(false); $('talkbox').hidden = true; under(false);
+  talking = null; bgStatus = ''; clearTimeout(t.idle); hush(); phone.converse?.(false); phone.stopListening(); phone.awake?.(false); phone.talkEnded?.(); $('talkbox').hidden = true; under(false);
   const said = t.chat.items.filter(m => !m.before);
   if (!said.length || t.saved && !t.changed) return;
   if (!t.saved) { t.chat.title ||= said[0].text.slice(0, 60); phoneChats.unshift(t.chat); }
@@ -209,6 +211,7 @@ function drawTalk() {
   const t = talking; if (!t) return;
   const say = t.doing && t.state !== 'listening' ? t.doing : { starting: 'One moment', listening: t.micOff ? 'Your microphone is off' : t.single ? 'Listening' : t.words ? 'Listening' : 'Listening. Just talk', loading: `Loading the model${status?.model?.seconds ? `, ${status.model.seconds} s` : ''}`, thinking: 'Thinking', speaking: t.single || t.micOff ? 'Speaking. Tap to interrupt' : 'Speaking. Talk or tap to interrupt', problem: t.why, paused: 'Paused. Tap to go on' }[t.state];
   if ($('talkState').textContent !== say) $('talkState').textContent = say;
+  const reported = say + '|' + !!t.micOff + '|' + (t.state !== 'paused'); if (reported !== bgStatus) { bgStatus = reported; phone.talkStatus?.(say, !!t.micOff, t.state !== 'paused'); }
   $('orb').className = t.state + (glow.gl ? ' drawn' : ''); $('orb').setAttribute('aria-label', { listening: t.micOff ? 'Turn your microphone on' : t.single ? 'Answer now' : 'Pause', thinking: 'Interrupt', speaking: 'Interrupt' }[t.state] ?? 'Talk');
   const m = $('talkMute'), k = String(!!t.micOff); m.style.visibility = t.state === 'paused' ? 'hidden' : '';
   if (m.dataset.off !== k) { m.dataset.off = k; m.classList.toggle('off', !!t.micOff); m.children[0].replaceChildren(icon(t.micOff ? 'micOff' : 'mic')); m.children[1].textContent = t.micOff ? 'Unmute' : 'Mute'; }
@@ -221,6 +224,8 @@ const nod = /^\W*(uh[ -]?huh|m+h?m+|hm+|yeah|yep|ok(ay)?|right|cool|nice|wow|oh)
 /** What Android tells the page about listening and speaking. Gives true when it was for here. */
 function fromPhone2(kind, data) {
   const t = talking;
+  if (kind === 'bgMute') { if (t) muteTalk(); return true; } // the notification's button: exactly as if the one on screen had been tapped
+  if (kind === 'bgEnd') { if (t) endTalk(); else phone.talkEnded?.(); return true; }
   if (kind === 'gemini') { const a = asking2.get(data.id); if (a) data.add ? a.add(data.add) : data.error ? a.fail(data.error) : a.end(); return true; }
   if (kind === 'key') { if (sheet.open && sheetDraw === drawVoice) drawVoice(); drawSend(); return true; }
   if (kind === 'loud') { if (t && !t.micOff) { $('orb').style.setProperty('--loud', data); glow.you = Number(data); } return true; }

@@ -6,6 +6,10 @@ In a chat, tap the button with the sound waves. Then just talk. The microphone s
 
 On Android 12 and older, the phone listens sentence by sentence instead. There it beeps each time, and you interrupt with a tap.
 
+## Keep talking when you put the app away
+
+On Android 13 and newer, press Home or switch to another app and the conversation keeps going: a notification stays up showing what is happening, with **Mute** (or **Unmute**) and **End** buttons. Tap the notification to go back to the conversation. Allow the microphone and notifications for the app, or the conversation stops when you leave. On Android 12 and older it stops when you leave the app instead.
+
 ### What it can do
 
 - Search the web, and read a page it found

@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.content.*;
 import android.media.*;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.speech.*;
 import android.speech.tts.*;
 import java.io.*;
@@ -14,6 +16,7 @@ import org.json.JSONObject;
 
 /** Speaks and listens. Parts are read one after another, in the order they come. */
 final class VoiceBox {
+    private static final Handler UI = new Handler(Looper.getMainLooper()); // not the window's view: callbacks must go on while the app is away
     interface Tell { void tell(String kind, String json); }
     private final Activity a; private final SharedPreferences prefs; private final Tell page;
     private final AudioManager sound; private AudioFocusRequest focus;
@@ -147,9 +150,11 @@ final class VoiceBox {
         if (track != t) { if (track == null) page.tell("voice", "0"); return; }
         double most = 0; try { int at = t.getPlaybackHeadPosition(), near = t.getSampleRate() / 25; synchronized (levels) { for (int[] l : levels) if (Math.abs(l[0] - at) < near) most = Math.max(most, l[1]); } } catch (IllegalStateException e) { return; }
         page.tell("voice", held ? "0" : String.format(Locale.ROOT, "%.2f", Math.min(1, Math.sqrt(most / 6500))));
-        a.getWindow().getDecorView().postDelayed(() -> show(t), 40);
+        UI.postDelayed(() -> show(t), 40);
     }
     private Ears listens;
+    /** A conversation still going: listening, or an answer still being read. MainActivity uses this to leave the page alone when you put the app away. */
+    boolean active() { return track != null || waiting > 0 || listens != null && listens.open(); }
     boolean converse(boolean on, InputStream instead) {
         if (!on) { if (listens != null) listens.stop(); listens = null; return true; }
         if (!Ears.can(a)) return false;
@@ -178,7 +183,7 @@ final class VoiceBox {
                 public void onError(int e) {
                     if (old()) return; listening = false;
                     boolean passing = e == SpeechRecognizer.ERROR_CLIENT || e == SpeechRecognizer.ERROR_SERVER || e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || e == 11; // 11: the service restarted
-                    if (passing && partial.isEmpty() && ++hiccups <= 3) { listening = true; a.getWindow().getDecorView().postDelayed(() -> { if (ears == mine && listening) listen0(); }, 350L * hiccups); return; }
+                    if (passing && partial.isEmpty() && ++hiccups <= 3) { listening = true; UI.postDelayed(() -> { if (ears == mine && listening) listen0(); }, 350L * hiccups); return; }
                     if (!partial.isEmpty() && e != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) { page.tell("heardYou", JSONObject.quote(partial)); return; }
                     page.tell("notHeard", e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ? "\"quiet\"" : e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ? "\"Allow the microphone in Android's settings, then tap to try again.\""
                         : e == SpeechRecognizer.ERROR_NETWORK || e == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ? "\"Speech recognition needs the internet on this phone. Tap to try again.\"" : e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? "\"The microphone is busy. Tap to try again.\"" : JSONObject.quote("Speech recognition stopped (" + e + "). Tap to try again."));
