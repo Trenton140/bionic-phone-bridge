@@ -110,5 +110,24 @@ sealed class Setup : Form {
             if (parts.Count > 0) File.WriteAllText(f, "{\r\n  " + string.Join(",\r\n  ", parts) + "\r\n}\r\n");
         }
     }
-    static bool Allow() { try { var p = Process.Start(new ProcessStartInfo(Exe, "--firewall") { Verb = "runas", UseShellExecute = true }); p.WaitForExit(60000); return p.HasExited && p.ExitCode == 0; } catch (System.ComponentModel.Win32Exception) { return false; } }
+    // Adds the firewall rule through Windows' own netsh (never by re-running the freshly-installed program with admin rights), so a tampered
+    // copy of it can't gain admin. netsh reads the rule from a script file and cannot run programs. Mirrors Firewall.Script in the tray (home LAN, default port).
+    static bool Allow() {
+        string node = Path.Combine(dir, "node", "node.exe"), netsh = Path.Combine(Environment.SystemDirectory, "netsh.exe");
+        string prog = "program=\"" + node + "\"", file = Path.Combine(Path.GetTempPath(), "bpfw-" + Guid.NewGuid().ToString("N") + ".txt");
+        string script = "advfirewall firewall\r\n"
+            + "delete rule name=all dir=in " + prog + "\r\n"
+            + "add rule name=\"Bionic Phone Bridge app\" dir=in action=allow " + prog + " localport=8788 protocol=TCP profile=private,domain remoteip=localsubnet\r\n"
+            + "add rule name=\"Bionic Phone Bridge app\" dir=in action=allow " + prog + " localport=8788 protocol=UDP profile=private,domain remoteip=localsubnet\r\n";
+        try {
+            File.WriteAllText(file, script, System.Text.Encoding.Unicode);
+            using (var p = Process.Start(new ProcessStartInfo(netsh, "-f \"" + file + "\"") { Verb = "runas", UseShellExecute = true })) {
+                if (p == null) return false;
+                p.WaitForExit(60000);
+                return p.HasExited && p.ExitCode == 0;
+            }
+        } catch (System.ComponentModel.Win32Exception) { return false; }
+          catch (IOException) { return false; }
+          finally { try { File.Delete(file); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+    }
 }
