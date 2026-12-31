@@ -976,14 +976,15 @@ const handleRequest = async (req, res, viaTunnel) => {
         if (!outbox.isKey(key)) return send(res, 400, { error: 'bad' });
         if (action === 'remove') { const m = outbox.remove(key); if (m) uploads.drop(m.files); return m ? send(res, 200, { ok: true, text: m.text }) : send(res, 409, { error: 'gone' }); }
         if (action !== 'send') return send(res, 400, { error: 'bad' });
-        const m = outbox.remove(key);
+        const m = outbox.take(key);
         if (!m) return send(res, 409, { error: 'gone' });
         if (isId(project) && isId(id) && workingNow(project, id)) { // "Send now" stops the model first
-          try { await stopChat(project, id); } catch (e) { if (e.code !== 'notrunning') { outbox.add(m, true); return send(res, 409, { error: e.code ?? 'failed' }); } }
+          try { await stopChat(project, id); } catch (e) { if (e.code !== 'notrunning') { outbox.settle(m, false); return send(res, 409, { error: e.code ?? 'failed' }); } }
         }
         m.viaTunnel = viaTunnel; // the origin that matters is where THIS request came from: a message refused from away is sent on once a home request delivers it, and a home-queued message sent on from away is gated
-        const r = await sendNow(m);
-        if (r.body.error) { outbox.add(m, true); outbox.hold(m.id, r.body.error); }
+        let r; try { r = await sendNow(m); } catch (e) { outbox.settle(m, false); outbox.hold(m.id, 'failed'); throw e; }
+        outbox.settle(m, !r.body.error);
+        if (r.body.error) outbox.hold(m.id, r.body.error);
         return send(res, r.code, r.body);
       }
       if (url.pathname === '/api/fork' || url.pathname === '/api/continue') {

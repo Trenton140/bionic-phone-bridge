@@ -29,8 +29,11 @@ export const goesOut = id => waitingIn(id).some(m => !m.problem); // one that fa
 export const anyReady = () => list.some(m => !m.problem);
 export const filesInUse = () => new Set(list.flatMap(m => m.files.map(f => f.id)));
 export const view = id => waitingIn(id).map(m => ({ key: m.key, text: m.text, files: m.files.map(f => f.name), at: m.at, problem: m.problem ?? '', sending: !!m.sending }));
-export function add(m, keepAt = false) { if (list.some(x => x.key === m.key)) return true; if (waitingIn(m.id).length >= 10) return false; list.push({ ...m, at: keepAt && m.at ? m.at : Date.now() }); if (keepAt) list.sort((a, b) => (a.at ?? 0) - (b.at ?? 0)); write(file, list); return true; }
+export function add(m) { if (list.some(x => x.key === m.key)) return true; if (waitingIn(m.id).length >= 10) return false; list.push({ ...m, at: Date.now() }); write(file, list); return true; }
 export function remove(key) { const m = list.find(x => x.key === key); if (!m || m.sending) return null; list = list.filter(x => x !== m); write(file, list); return m; }
+/** Takes one out to send it now. It stays on the list as "sending" until settle, so it isn't lost when the bridge stops halfway. */
+export function take(key) { const m = list.find(x => x.key === key); if (!m || m.sending) return null; m.sending = true; write(file, list); return m; }
+export function settle(m, sent) { m.sending = false; if (sent) list = list.filter(x => x !== m); write(file, list); }
 export function dropPhone(by) { if (by == null) return 0; const n = list.length; list = list.filter(m => m.by !== by || m.sending); if (list.length !== n) write(file, list); return n - list.length; }
 export function retry(key) { const m = list.find(x => x.key === key); if (!m) return false; delete m.problem; delete m.tries; write(file, list); return true; }
 export function hold(id, why) { let n = 0; for (const m of waitingIn(id)) if (!m.sending) { m.problem = why; n++; } if (n) write(file, list); return n; }
@@ -44,7 +47,7 @@ export async function deliverWaiting(isFree, deliver) {
   try {
     for (const id of new Set(list.map(m => m.id))) {
       const m = waitingIn(id)[0];
-      if (!m || m.problem || Date.now() < (m.after ?? 0) || !await isFree(m)) continue;
+      if (!m || m.problem || m.sending || Date.now() < (m.after ?? 0) || !await isFree(m)) continue;
       m.sending = true; write(file, list);
       let r;
       try { r = await deliver(m); } catch { r = { error: 'failed' }; }

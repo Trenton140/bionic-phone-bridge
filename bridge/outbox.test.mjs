@@ -45,3 +45,9 @@ test('one that was finished keeps its answer, and one that was not sent may be t
   assert.deepEqual(again, { 'key-finished': { ok: true, id: 'c2' }, 'key-refused': { again: true }, 'key-broken': { again: true }, 'key-broken2': { again: true } });
   let ran = 0; const run = async () => { ran++; return { code: 200, body: {} }; }; await Promise.all([outbox.once('key-at-once', run), outbox.once('key-at-once', run)]); assert.equal(ran, 1);
 });
+
+test('a waiting message that you send now stays on the list until it went out', () => {
+  assert.equal(outbox.add(mk('k5-send-now', 'c5', 'phoneD')), true); const m = outbox.take('k5-send-now'); assert.ok(m); assert.equal(outbox.take('k5-send-now'), null); assert.equal(outbox.remove('k5-send-now'), null);
+  const after = later("console.log(JSON.stringify(o.view('c5').map(({ problem, sending }) => ({ problem, sending }))))"); assert.deepEqual(after, [{ problem: 'unsure', sending: false }]); // the bridge stopped halfway: you decide
+  outbox.settle(m, false); assert.equal(outbox.view('c5').length, 1); outbox.settle(outbox.take('k5-send-now'), true); assert.equal(outbox.view('c5').length, 0);
+});
