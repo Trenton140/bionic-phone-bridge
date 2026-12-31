@@ -11,6 +11,11 @@ const portFile = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppDa
 const wait = ms => new Promise(r => setTimeout(r, ms));
 export class SendError extends Error { constructor(code) { super(code); this.code = code; } }
 
+// The approval modes that still pause for a person. From away with approvals off, any other mode (one that approves on
+// its own) or a mode we could not read must not start work: the single fail-closed check used by every send/continue/edit route.
+export const safeShell = shell => shell === 'Off' || shell === 'Ask every time';
+export function guardShell(shell, enforce) { if (enforce && !safeShell(shell)) throw new SendError('answersoff'); }
+
 // Bionic also offers the models of your other computers (LM Link). It marks those on the model button with " · COMPUTER", or with a long id while that computer is away.
 // This computer can be in that list too, under its own name. That is still this computer.
 let link = { at: 0 };
@@ -129,7 +134,8 @@ const box = (id, action) => {
   if (action === 'stop' && label === 'Stop') button.click();
   // In a narrow window Bionic hides the model's name, but it is still there to read.
   const pick = modelBtn(all[0]);
-  return { found: 1, model: leaves(pick).join('\n'), title: pick?.title ?? '', aria: pick?.ariaLabel ?? '', photos: [...all[0].querySelectorAll('button[aria-label]')].filter(b => starts(b.ariaLabel, 'Remove image', 'Remove file')).length, text: typed(input), focused: input.contains(document.activeElement), label, ready };
+  const mode = shellBtn(all[0])?.textContent.trim() ?? ''; // the approval mode shown on this open chat; '' when it can't be read
+  return { found: 1, model: leaves(pick).join('\n'), title: pick?.title ?? '', aria: pick?.ariaLabel ?? '', shell: T.shells[mode] ?? mode, photos: [...all[0].querySelectorAll('button[aria-label]')].filter(b => starts(b.ariaLabel, 'Remove image', 'Remove file')).length, text: typed(input), focused: input.contains(document.activeElement), label, ready };
 };
 const openChat = (project, id) => {
   const b = [...document.querySelectorAll('button[data-bionic-session-id]')].find(e => e.dataset.bionicSessionLocation === `local:${project}:${id}`);
@@ -180,7 +186,7 @@ export const draftOf = (project, id, clear) => withChat(project, id, async c => 
 
 let queue = Promise.resolve();
 // allowed(what the message box shows: model, title, text...) says whether that chat's model is the one in memory
-export function sendMessage(project, id, text, photos = [], allowed = () => true) { return (queue = queue.catch(() => {}).then(() => deliver(project, id, text, photos, allowed))); }
+export function sendMessage(project, id, text, photos = [], allowed = () => true, enforce = false) { return (queue = queue.catch(() => {}).then(() => deliver(project, id, text, photos, allowed, enforce))); }
 // Opens a new, empty chat and gives its id, so its model and thinking level can be set before the first message.
 export function newChat(name) { return (queue = queue.catch(() => {}).then(async () => { const c = await connect(); try { return await openNew(c, name); } finally { c.close(); } })); }
 
@@ -249,7 +255,7 @@ export function stopChat(project, id) {
   });
 }
 
-async function deliver(project, id, text, photos, allowed) {
+async function deliver(project, id, text, photos, allowed, enforce) {
   const c = await connect();
   let mine = false; // the bridge typed something that hasn't gone out yet
   try {
@@ -258,6 +264,7 @@ async function deliver(project, id, text, photos, allowed) {
     if (s.label !== 'Send') throw new SendError('busy');
     if (remote(s.aria) === 'other') throw new SendError('elsewhere'); // it would load a model on another computer
     if (!allowed(s)) throw new SendError('othermodel');
+    guardShell(s.shell, enforce); // from away with approvals off: refuse a chat whose mode approves on its own, or one we can't read
     if (s.text || s.photos) throw new SendError('draft'); // never overwrite something typed on the PC
     s = await c.run(box, id, 'focus');
     if (!s.focused) throw new SendError('notopen');
