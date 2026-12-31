@@ -41,19 +41,33 @@ test('only authenticated phones count toward the connection limit', async () => 
   assert.equal(await accept('phone'), 101, 'the real phone can still connect past idle sockets');
 });
 
-test('unauthenticated sockets are capped and time out', async () => {
+test('waiting sockets are capped by dropping the oldest, and timed out', async () => {
   const { Mailbox } = await load();
   const b = box(), mb = new Mailbox(b.state);
   const pcId = crypto.randomBytes(32).toString('hex');
   const accept = async role => { const r = await mb.fetch({ url: `https://r/v1/${role}/${mailboxOf(pcId)}`, headers: { get: () => 'websocket' } }); return r.status; };
   await accept('pc');
   await mb.webSocketMessage(b.socks.at(-1), JSON.stringify({ t: 'register', secret: crypto.randomBytes(32).toString('hex'), allow: [] }));
-  let rejected = 0;
-  for (let i = 0; i < 40; i++) if (await accept('phone') === 429) rejected++;
-  assert.ok(rejected > 0, 'pending sockets are capped');
-  for (const s of b.socks) if (s.tag === 'phone' && !s.att?.authed) { const a = s.att; a.at = Date.now() - 60000; s.att = a; }
+  let maxLivePending = 0;
+  for (let i = 0; i < 40; i++) {
+    assert.equal(await accept('phone'), 101, 'a newcomer always gets in'); // B2: drop the oldest waiting socket, never refuse the newcomer
+    const live = b.socks.filter(s => s.tag === 'phone' && !s.att?.authed && !s.closed).length;
+    maxLivePending = Math.max(maxLivePending, live);
+  }
+  assert.ok(maxLivePending <= 16, 'waiting sockets stay capped because the oldest is dropped');
+  for (const s of b.socks) if (s.tag === 'phone' && !s.att?.authed && !s.closed) { const a = s.att; a.at = Date.now() - 60000; s.att = a; }
   await mb.alarm();
   assert.equal(b.socks.filter(s => s.tag === 'phone' && !s.att?.authed && !s.closed).length, 0, 'stale unauthenticated sockets are swept');
+});
+
+test('B3: an unregistered pc socket is timed out and does not keep the mailbox', async () => {
+  const { Mailbox } = await load();
+  const b = box(), mb = new Mailbox(b.state);
+  const pcId = crypto.randomBytes(32).toString('hex');
+  await mb.fetch({ url: `https://r/v1/pc/${mailboxOf(pcId)}`, headers: { get: () => 'websocket' } }); // connects but never registers
+  const pc = b.socks.at(-1); const a = pc.att; a.at = Date.now() - 60000; pc.att = a;
+  await mb.alarm();
+  assert.ok(pc.closed, 'the unregistered pc socket is closed after the register timeout');
 });
 
 test('an idle mailbox has its stored secret swept', async () => {
