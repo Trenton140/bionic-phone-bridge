@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { mailboxV2Of, relayAuthHash, relayKeyOf } from './e2ee.mjs';
 
 const newSecret = () => crypto.randomBytes(32).toString('hex');
+const PER_PHONE = 3, MAX_PHONES = 8; // mirror relay/worker.js for the assertions below
 
 class Sock {
   constructor() { this.closed = 0; this.att = null; this.sent = []; }
@@ -21,12 +22,13 @@ async function load() {
   return import('../relay/worker.js');
 }
 
-function box() {
+function box(linger = false) {
+  // linger models Cloudflare's runtime: a socket stays in getWebSockets() after close() until the peer answers the close.
   const socks = []; const m = new Map(); let alarm = null;
   const state = {
     storage: { get: async k => m.get(k), put: async (k, v) => { m.set(k, v); }, deleteAll: async () => m.clear(), getAlarm: async () => alarm, setAlarm: async t => { alarm = t; } },
     acceptWebSocket: (s, [t]) => { s.tag = t; socks.push(s); },
-    getWebSockets: t => socks.filter(s => s.tag === t && !s.closed),
+    getWebSockets: t => socks.filter(s => s.tag === t && (linger || !s.closed)),
   };
   return { socks, m, state };
 }
@@ -107,6 +109,35 @@ test('finding 2: one phone is capped to PER_PHONE connections so it cannot use u
   const authedLive = b.socks.filter(s => s.tag === 'phone' && s.att?.authed && !s.closed).length;
   assert.ok(authedLive <= 3, `one phone holds at most PER_PHONE connections, not ${authedLive}`);
   assert.ok(phoneSocks.slice(0, 3).some(s => s.closed === 4429), 'the phone\'s oldest connections are evicted as newer ones arrive');
+});
+
+test('B7/B6: a socket the relay closed stops counting at once, so a silent or removed phone cannot hold every slot', async () => {
+  const { Mailbox } = await load();
+  const b = box(true), mb = new Mailbox(b.state); // closed sockets linger, as on Cloudflare's runtime
+  const secret = newSecret(), mbox = mailboxV2Of(secret);
+  const pcId = crypto.randomBytes(32).toString('hex');
+  const hA = crypto.randomBytes(32).toString('hex'), hB = crypto.randomBytes(32).toString('hex');
+  const keyA = relayKeyOf(hA, pcId), keyB = relayKeyOf(hB, pcId);
+  const authHashA = relayAuthHash(hA, pcId);
+  const accept = async role => { const r = await mb.fetch({ url: `https://r/v1/${role}/${mbox}`, headers: { get: () => 'websocket' } }); return r.status; };
+  await accept('pc');
+  await mb.webSocketMessage(b.socks.at(-1), JSON.stringify({ t: 'register', secret, allow: [authHashA, relayAuthHash(hB, pcId)] }));
+  const pc = b.socks.find(s => s.tag === 'pc');
+  // Phone A opens far more connections than its share and never answers the eviction closes, so the closed sockets linger.
+  for (let i = 0; i < 12; i++) {
+    if (await accept('phone') !== 101) break;
+    await mb.webSocketMessage(b.socks.at(-1), JSON.stringify({ t: 'auth', key: keyA }));
+  }
+  const liveAuthed = () => b.socks.filter(s => s.tag === 'phone' && s.att?.authed && !s.att?.gone).length;
+  assert.ok(liveAuthed() <= PER_PHONE, `phone A holds at most its share of live slots, not ${liveAuthed()}`);
+  // A second allowed phone is not locked out by phone A's dead-but-lingering sockets.
+  assert.equal(await accept('phone'), 101, 'a second allowed phone still gets in');
+  await mb.webSocketMessage(b.socks.at(-1), JSON.stringify({ t: 'auth', key: keyB }));
+  assert.ok(liveAuthed() <= MAX_PHONES, 'the mailbox never counts more live phones than the cap');
+  // When the PC removes phone A, its slots free at once even though the closed sockets still linger.
+  await mb.webSocketMessage(pc, JSON.stringify({ t: 'allow', allow: [relayAuthHash(hB, pcId)] }));
+  const stillA = b.socks.filter(s => s.tag === 'phone' && s.att?.authed && !s.att?.gone && s.att?.authHash === authHashA).length;
+  assert.equal(stillA, 0, 'a removed phone keeps no live slots');
 });
 
 test('A2: a null first message closes the socket cleanly instead of throwing', async () => {

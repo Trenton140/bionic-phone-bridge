@@ -1,4 +1,8 @@
-name = "bionic-phone-relay"
+# The worker name becomes part of the relay's URL (name.<subdomain>.workers.dev). It MUST differ from any relay your
+# phone is already using: `wrangler deploy` REPLACES a worker of the same name, so deploying over the name your phone
+# relies on cuts it off until it learns the new address on home Wi-Fi. When you change relays, deploy the new one under
+# a new name (here, or with `wrangler deploy --name <new>`) and keep the old one running until your phone has moved over.
+name = "bionic-phone-relay-v2"
 main = "worker.js"
 compatibility_date = "2026-04-01"
 

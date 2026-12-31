@@ -119,15 +119,32 @@ sealed class Setup : Form {
             + "delete rule name=all dir=in " + prog + "\r\n"
             + "add rule name=\"Bionic Phone Bridge app\" dir=in action=allow " + prog + " localport=8788 protocol=TCP profile=private,domain remoteip=localsubnet\r\n"
             + "add rule name=\"Bionic Phone Bridge app\" dir=in action=allow " + prog + " localport=8788 protocol=UDP profile=private,domain remoteip=localsubnet\r\n";
+        byte[] bytes = System.Text.Encoding.Unicode.GetBytes(script);
         try {
-            File.WriteAllText(file, script, System.Text.Encoding.Unicode);
-            using (var p = Process.Start(new ProcessStartInfo(netsh, "-f \"" + file + "\"") { Verb = "runas", UseShellExecute = true })) {
-                if (p == null) return false;
-                p.WaitForExit(60000);
-                return p.HasExited && p.ExitCode == 0;
+            // Hold the script open read-only (deny write and delete) under a random name from the moment it is written, so
+            // a same-user process can't swap it for its own between the write and netsh's elevated read. netsh can load
+            // helper DLLs, so the script's content must stay the one generated here.
+            using (var create = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.Read)) create.Write(bytes, 0, bytes.Length);
+            using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+                using (var p = Process.Start(new ProcessStartInfo(netsh, "-f \"" + file + "\"") { Verb = "runas", UseShellExecute = true })) {
+                    if (p == null) return false;
+                    p.WaitForExit(60000);
+                }
             }
+            return RuleExists(netsh, node); // the rule itself is the proof: on a fresh PC the leading delete finds nothing and netsh can still exit nonzero
         } catch (System.ComponentModel.Win32Exception) { return false; }
           catch (IOException) { return false; }
           finally { try { File.Delete(file); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+    }
+    static bool RuleExists(string netsh, string node) {
+        try {
+            using (var p = Process.Start(new ProcessStartInfo(netsh, "advfirewall firewall show rule name=\"Bionic Phone Bridge app\" verbose") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })) {
+                if (p == null) return false;
+                string output = p.StandardOutput.ReadToEnd();
+                if (!p.WaitForExit(20000)) { try { p.Kill(); } catch (InvalidOperationException) { } return false; }
+                return p.ExitCode == 0 && output.IndexOf(node, StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+        } catch (System.ComponentModel.Win32Exception) { return false; }
+          catch (IOException) { return false; }
     }
 }

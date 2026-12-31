@@ -89,12 +89,11 @@ sealed class Tray : ApplicationContext {
             bool v = !Setting("Vpn", false);
             if (Firewall.ApplyElevated(v)) {
                 Set("Vpn", v);
-                if (v) MessageBox.Show("VPN access is on.\n\nIf your phone still can't reach this PC over the VPN, open Windows network settings and set the VPN connection to Private. Public Wi-Fi stays blocked either way.", App.Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                if (v) MessageBox.Show("VPN access is on.\n\nThis allows the carrier-grade NAT range (100.64.0.0/10) that mesh VPNs like Tailscale and UniFi Teleport use, on every network including public Wi-Fi. Most public networks don't use that range, but some carrier networks do, and a device that shares it could then reach this PC. Keep this on only if your VPN uses that range.\n\nYour home network is always allowed. If your phone still can't reach this PC over the VPN, set the VPN connection to Private in Windows network settings.", App.Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
         }, Setting("Vpn", false)));
         bool hasRelay = App.Str(App.Get(s, "relay")) != "";
-        set.DropDownItems.Add(Item("Work away from home without a VPN", () => ToggleRelay(!hasRelay), hasRelay, up));
-        set.DropDownItems.Add(Item("Custom relay address...", RelaySetup, false, up));
+        set.DropDownItems.Add(Item("Work away from home without a VPN...", RelaySetup, hasRelay, up));
         set.DropDownItems.Add(Item("Allow command approvals away from home", () => Send("remoteAnswers", !App.Yes(s, "remoteAnswers")), App.Yes(s, "remoteAnswers"), up && App.Yes(s, "answers") && hasRelay));
         set.DropDownItems.Add(Item("Name of this PC...", Rename, false, up));
         set.DropDownItems.Add(Item(App.Yes(s, "key") ? "Change or remove the Gemini key..." : "Add a Gemini key...", GeminiKey));
@@ -115,23 +114,15 @@ sealed class Tray : ApplicationContext {
         Send("answers", on);
     }
     void Rename() { string n = Prompt.Ask("Name of this PC", "Your phone shows this name.", App.Str(App.Get(bridge.State, "name")), false, null); if (!string.IsNullOrWhiteSpace(n)) Send("name", n.Trim().Substring(0, Math.Min(30, n.Trim().Length))); }
-    void ToggleRelay(bool on) {
-        bridge.Ask(new Json { { "do", "set" }, { "name", "relay" }, { "value", on } }, d => {
-            string err = App.Str(App.Get(d, "error"));
-            if (err != "") MessageBox.Show(err, App.Name);
-            else if (!on) Balloon("Remote access turned off", "Only your own network or VPN can reach this PC now.", null);
-            else Balloon("Remote access turned on", "End-to-end encrypted relay enabled. Open the app on home Wi-Fi once so your phone learns it.", null);
-        });
-    }
     void RelaySetup() {
         string now = App.Str(App.Get(bridge.State, "relay"));
-        string v = Prompt.Ask("Custom relay address", "Leave blank or click Use default for the built-in end-to-end encrypted relay, or enter your own https:// relay address.", now, false, "Use default");
+        string v = Prompt.Ask("Work away from home", "Enter your own https:// relay address. You deploy the relay yourself on your own Cloudflare account (free) or a VPS and point the bridge at it; see docs/REMOTE.md. Nothing is bundled with the app. Leave blank to turn remote access off.", now, false, null);
         if (v == null) return;
-        object send = v == "\0" ? (object)true : (object)v.Trim();
+        string send = v.Trim();
         bridge.Ask(new Json { { "do", "set" }, { "name", "relay" }, { "value", send } }, d => {
             string err = App.Str(App.Get(d, "error"));
             if (err != "") MessageBox.Show(err, App.Name);
-            else if (send is string && (string)send == "") Balloon("Remote access turned off", "Only your own network or VPN can reach this PC now.", null);
+            else if (send == "") Balloon("Remote access turned off", "Only your own network or VPN can reach this PC now.", null);
             else Balloon("Relay address saved", "Open the app on home Wi-Fi once so your phone learns it.", null);
         });
     }
