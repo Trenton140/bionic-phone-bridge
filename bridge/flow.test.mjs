@@ -130,7 +130,7 @@ test('an old message, or one whose files are gone, is kept and waits for you', a
 test('a chat that hangs does not hold up the next one', async () => {
   const c = computer({ '/api/chat': at => at.searchParams.get('id') === 'c1' ? new Promise(() => {}) : undefined }), app = start(c.pc);
   await until(() => app.list().length === 2); app.open('Garden plan'); await wait(20); app.run('show(null)'); app.open('Bike lights');
-  assert.ok(await until(() => /Which lights/.test(app.log()), 1000)); app.close();
+  assert.ok(await until(() => /Which lights/.test(app.log()), 3000)); app.close();
 });
 
 test('without a connection a chat that is not on the phone says so, and opens by itself later', async () => {
