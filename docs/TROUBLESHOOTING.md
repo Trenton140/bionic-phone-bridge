@@ -25,7 +25,7 @@ Just keep going. A message you send stays in its chat, and goes out when the con
 | "There's unsent text in this chat on your PC" | Tap **See and clear it**. The bridge never overwrites text that is in Bionic's box |
 | "It wasn't confirmed, so it may have arrived" | Look in the chat first. **Try again** is safe: your PC takes the same message only once |
 | "The app closed before the files arrived" | Tap **Edit** and add the files again |
-| "This chat runs commands without asking" | In the bridge's menu on your PC, turn on **Allow command approvals away from home**, or change **Commands** in this chat when you're home. See [Remote access](REMOTE.md) |
+| "This chat runs commands without asking" | The message is kept. Tap **Change**, choose **Ask every time**, then tap **Try again**. Or turn on **Allow command approvals away from home** in the bridge's menu on your PC. See [Remote access](REMOTE.md) |
 | "This chat uses a model on another computer" | Tap the model's name and choose one of this PC |
 | "Free memory is ... and the model needs ..." | Close other programs on your PC, or use a smaller model |
 | "This bridge can't read your version of Bionic" | A Bionic update changed something. Look for a newer bridge |

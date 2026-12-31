@@ -32,6 +32,7 @@ Tray program  --starts it, JSON lines--^              -->  LM Studio (loading mo
 Keep these when you change something:
 
 - A message is stored on the phone before it is sent, and only removed when the PC confirmed it. Each one has a key, and the PC takes a key once, so it is always safe to send it again.
+- When the PC refuses a message, it is kept with the reason and what to do. It is never tried again by itself.
 - Nothing looks done before the PC said so: messages, answers to questions, and switches.
 - A request counts as lost when it is silent for too long, not when it takes long. `patience()` in `net.js` sets how long, from how fast the line has been.
 - Loading signs come after 0.4 seconds and are never there for a minimum time, so a fast connection doesn't flicker or wait.

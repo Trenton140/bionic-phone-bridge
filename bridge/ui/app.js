@@ -311,7 +311,7 @@ const LEVELS = { off: ['Off', 'Answers right away'], on: ['On', 'Thinks before a
 let models = store.get('models', []), changing = '', swapTo = '', pickNote = '';
 let fresh = store.get('fresh', {}); // what new chats start with: { model, level }
 const SHELLS = { 'Ask every time': 'The model waits for your OK before each command', 'Auto Review': 'The model checks commands itself and asks about risky ones', 'Allow all': 'Every command runs without asking', Off: "The model can't run commands" };
-const shellNow = () => !open ? '' : open.project === 'new' ? fresh.shell ?? '' : live?.shell || shellSaved;
+const shellNow = () => !open ? '' : isNew(open) ? fresh.shell ?? '' : live?.shell || shellSaved;
 let shellSaved = ''; // for a chat that isn't open on the PC
 let shellAsk = false;
 // Bionic gives a chat without messages a new id when its settings change.
@@ -320,7 +320,7 @@ function drawShell() {
   const now = shellNow(), g = el('div'); g.setAttribute('role', 'radiogroup'); g.setAttribute('aria-label', 'Commands');
   const set = async want => {
     const c = open; shellAsk = false; buzz('tap');
-    if (c.project === 'new') { fresh = { ...fresh, shell: want }; store.set('fresh', fresh); return closeOver(); }
+    if (isNew(c)) { fresh = { ...fresh, shell: want }; store.set('fresh', fresh); return closeOver(); }
     changing = want; drawShell();
     const r = await post('/api/chat-settings', { project: c.project, id: c.id, shell: want }, setting);
     changing = ''; newId(c, r.id); if (r.error) toast(r.error === 'nolink' ? problem(r) : why[r.error] ?? why.noshell); else if (live && open === c) live = { ...live, shell: r.shell };
@@ -335,7 +335,7 @@ function drawShell() {
   }
   const extra = [];
   if (shellAsk) { const d = el('div', 'acts'), t = el('p', 'about', 'In this chat, the model could then run any command on your PC without asking, including deleting files.'); t.classList.add('warn'); d.style.padding = '0 22px 10px'; d.append(button('Cancel', () => { shellAsk = false; drawShell(); }), button('Allow all', () => set('Allow all'), 'btn main')); extra.push(t, d); }
-  fillSheet('Commands in this chat', ...(open?.project !== 'new' && !status?.canSend ? [bionicNote()] : [g, ...extra]));
+  fillSheet('Commands in this chat', ...(!isNew(open) && !status?.canSend ? [bionicNote()] : [g, ...extra]));
 }
 const lastPick = {}; // shown while the connection is down
 const byLabel = (l, title = '') => { const same = models.filter(m => m.label === l); return same.find(m => m.quant && title.includes(m.quant)) ?? same[0]; };
@@ -496,7 +496,7 @@ const listBones = el('div', 'bones rowBones'); listBones.setAttribute('role', 's
 let listKey = '', hits = null, searchTimer;
 function drawList() {
   const q = $('find').value.trim().toLowerCase();
-  const key = JSON.stringify([q, tab, hits, onPhone().map(c => [c.id, c.updated, c.preview, c.waits]), later.length, sendings.map(p => [p.key, p.state, p.waiting]), chats.map(c => [c.id, c.updated, c.title, c.working, c.ask, c.preview, c.from, c.by, c.pin, c.hidden, c.queued, c.held]), howMany, showHidden, online, net.misses > 1, chatsTag === '']) + Math.floor(Date.now() / 60000);
+  const key = JSON.stringify([q, tab, hits, onPhone().map(c => [c.id, c.updated, c.preview, c.waits, c.held]), later.length, sendings.map(p => [p.key, p.state, p.waiting]), chats.map(c => [c.id, c.updated, c.title, c.working, c.ask, c.preview, c.from, c.by, c.pin, c.hidden, c.queued, c.held]), howMany, showHidden, online, net.misses > 1, chatsTag === '']) + Math.floor(Date.now() / 60000);
   if (key === listKey) return;
   listKey = key;
   $('tabs').hidden = !!q; for (const b of $('tabs').children) b.setAttribute('aria-checked', String(b.dataset.k === tab));
@@ -820,14 +820,15 @@ function queueViews() {
     const e = el('div', 'item you wait'), f = el('div', 'foot num' + (q.problem ? ' bad' : ''));
     if (q.files.length) e.append(fileChips(q.files.map(name => ({ name }))));
     if (q.text) { const b = el('div', 'say md'); b.append(render(q.text)); e.append(b); }
-    const act = (word, action, then) => { const b = button(word, () => pressing(b, async () => { buzz('tap'); const r = await post('/api/queue', { key: q.key, action, project: c.project, id: c.id }, { again: action === 'remove' }); if (r.error && r.error !== 'gone') toast(why[r.error] ?? "It wasn't sent."); else then?.(r); if (open === c) { version = ''; await loadChat().catch(() => {}); } }), 'link'); return b; };
-    f.append(el('span', '', q.sending ? 'Sending' : q.problem ? heldWhy[q.problem] ?? why[q.problem] ?? "It wasn't sent." : 'Waits until the model finishes'));
+    const act = (word, action, then) => { const b = button(word, () => pressing(b, async () => { buzz('tap'); const r = await post('/api/queue', { key: q.key, action, project: c.project, id: c.id }, { again: action === 'remove' }); if (r.error && r.error !== 'gone') toast(refusedFor(r.error)); else then?.(r); if (open === c) { version = ''; await loadChat().catch(() => {}); } }), 'link'); return b; };
+    f.append(el('span', '', q.sending ? 'Sending' : q.problem ? heldWhy[q.problem] ?? refusedFor(q.problem) : 'Waits until the model finishes'));
+    if (q.problem === 'answersoff') f.classList.add('long'), f.append(button('Change', changeCommands, 'link'));
     if (!q.sending) f.append(act(working ? 'Send now' : 'Send', 'send'), ...(q.files.length ? [] : [act('Edit', 'remove', r => { if (open === c && r.text) { setText(r.text + (text.value ? '\n' + text.value : '')); text.focus(); } })]), act('Remove', 'remove'));
     e.append(f); return e;
   });
 }
 const stoppedNode = el('div', 'item stopped'); stoppedNode.append(el('span', '', 'The model was stopped before it finished.'));
-{ const b = button('Continue', () => pressing(b, async () => { buzz('tap'); const c = open, r = await post('/api/continue', { project: c.project, id: c.id, key: newKey() }); if (r.error) toast(why[r.error] ?? "It didn't continue. Try again."); })); stoppedNode.append(b); }
+{ const b = button('Continue', () => pressing(b, async () => { buzz('tap'); const c = open, r = await post('/api/continue', { project: c.project, id: c.id, key: newKey() }); if (r.error) toast(r.error === 'answersoff' ? refusedFor(r.error).replace('send this', 'continue') : why[r.error] ?? "It didn't continue. Try again."); })); stoppedNode.append(b); }
 function hello() {
   const d = el('div', 'hello'), idea = (name, text, start) => { const b = el('button', 'tap'); b.append(icon(name), el('span', '', text)); b.onclick = start; return b; };
   d.append(el('h2', '', 'What should the model do?'), idea('idea', 'Explain something simply', () => { setText('Explain this simply: '); $('text').focus(); }), idea('code', 'Write a small script', () => { setText('Write a small script that '); $('text').focus(); }));
@@ -987,8 +988,12 @@ let pics = [], clips = [], editing = null, stopping = false;
 const anything = () => !!(text.value.trim() || pics.length || clips.length);
 const setting = { again: true, within: 30000, most: 20000 }; // for switches and settings: doing it twice is the same as once
 const problem = r => ['nolink', 'unsure', 'stopped'].includes(r.error) ? `${pcName().replace(/^y/, 'Y')} didn't confirm that. Check the connection and try again.` : why[r.error] ?? why.failed;
+/** Why the PC refused a message, and what to do about it. */
+const refusedFor = e => e === 'answersoff' ? `This chat runs commands without asking, and ${pcName()} doesn't allow that ${status?.pc?.answers === false ? 'from a phone' : 'while you are away from home'}. Change it to "Ask every time" to send this now.`
+  : e === 'noshell' ? "Bionic didn't accept your choice for commands. Try again." : why[e] ?? `${pcName().replace(/^y/, 'Y')} refused this message. Check the chat in Bionic, then try again.`;
+const changeCommands = () => { shellAsk = false; openSheet(drawShell); };
 const why = {
-  nochoice: "Bionic didn't offer that model. Try again.", nolevel: "This model doesn't have that thinking level.", othermodel: 'This chat uses a different model.', elsewhere: 'This chat uses a model on another computer. Tap the model name below and choose one.', bionicdata: "The bridge can't read this version of Bionic. Look for a newer bridge.", nobionic: "Bionic wasn't found on your PC.", slowbionic: "Bionic is taking long to start. Wait a moment, then try again.", nosetting: "Bionic didn't accept the change. Look in its settings on your PC.", answersoff: 'That is turned off on your PC.', empty: 'The model gave no answer. Try again.', noserver: "LM Studio's server didn't start on your PC.", gone: "It isn't there any more.", working: 'The model is working, or waiting for your answer.',
+  nochoice: "Bionic didn't offer that model. Try again.", nolevel: "This model doesn't have that thinking level.", othermodel: 'This chat uses a different model.', elsewhere: 'This chat uses a model on another computer. Tap the model name below and choose one.', bionicdata: "The bridge can't read this version of Bionic. Look for a newer bridge.", nobionic: "Bionic wasn't found on your PC.", slowbionic: "Bionic is taking long to start. Wait a moment, then try again.", nosetting: "Bionic didn't accept the change. Look in its settings on your PC.", answersoff: "Your PC doesn't allow this from your phone right now. You can do it in Bionic, or allow command approvals in the bridge's menu on your PC.", empty: 'The model gave no answer. Try again.', noserver: "LM Studio's server didn't start on your PC.", gone: "It isn't there any more.", working: 'The model is working, or waiting for your answer.',
   off: "Bionic isn't ready on your PC.", busy: 'The model is still working. Try again when it finishes.', unloaded: 'The model is unloaded.',
   draft: "There's unsent text in this chat on your PC. Send or clear it there first.", notlisted: "This chat isn't in Bionic's list on your PC.", photo: "Bionic didn't accept the photo.",
   notopen: "Bionic couldn't open this chat. Try again.", mismatch: "Bionic didn't take the text correctly. Check the message box on your PC.",
@@ -1130,9 +1135,10 @@ function drawPending(p) {
   if (p.text) { const b = el('div', 'say md'); b.append(render(p.text)); e.append(b); }
   if (p.state === 'uploading' && p.total > 1e5) { const m = el('span', 'meter upload'), i = el('i'); i.style.width = p.share * 100 + '%'; m.append(i); e.append(m); }
   if (bad) {
-    f.append(el('span', '', p.why));
-    if (!['unsure', 'filesgone'].includes(p.error)) stop('Try again', () => deliver(p)); // after "nolink" the same key goes out again, so it can't arrive twice
+    f.append(el('span', '', p.why)); if (p.why?.length > 60) f.classList.add('long');
     if (p.error === 'draft') stop('See and clear it', () => draftSheet(p.chat));
+    if (p.error === 'answersoff') stop('Change', changeCommands);
+    if (!['unsure', 'filesgone'].includes(p.error)) stop('Try again', () => deliver(p)); // after "nolink" the same key goes out again, so it can't arrive twice
     stop('Edit', () => takeBack(p)); if (p.error === 'unsure') stop('Remove', () => { clearPending(p); draw(); });
   } else if (p.state === 'held') { f.append(el('span', '', `Goes out when ${pcName()} is back. Keep the app open until then.`)); stop('Edit', () => takeBack(p)); }
   else {
@@ -1197,7 +1203,7 @@ async function deliver(p) {
   if (r.error === 'nofile') { p.arrived = false; if (p.files.every(f => f.blob)) p.files.forEach(f => { f.id = 'u-' + newKey(); }), keepFiles(p.files); else return fail('filesgone', "The files didn't arrive. Add them again."); }
   if (r.error === 'othermodel' && !p.want) { p.want = r.model; if (c.project === 'new') p.made = r.id; return again(); } // this chat uses the other model, so load that one first
   if (r.error === 'busy' && !isNew(c) && !p.queue && !p.edit) { p.queue = true; return again(); } // it started working just now, so wait for it
-  if (r.error) return fail(r.error, r.error === 'noshell' ? "Bionic didn't accept your choice for commands, so the message wasn't sent. Try again." : r.error === 'answersoff' ? "This chat runs commands without asking. From away, that needs \"Allow command approvals away from home\" in the bridge's menu on your PC. The message wasn't sent." : why[r.error] ?? "It wasn't sent.");
+  if (r.error) return fail(r.error, refusedFor(r.error));
   p.state = 'sent'; p.queued = !!r.queued; p.node = null; drawPending(p);
   if (phone?.sent) phone.sent();
   if (isNew(c)) {

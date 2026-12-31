@@ -127,6 +127,29 @@ test('an old message, or one whose files are gone, is kept and waits for you', a
   app.run('show(null)'); app.open('Bike lights'); assert.match(app.log(), /See this photo/); assert.match(app.log(), /Add them again/); app.close();
 });
 
+test('a message that the PC refuses is kept with the reason, and is not tried again by itself', async () => {
+  let tries = 0, allowed = false; const c = computer({ '/api/send': async () => { if (allowed) return; tries++; return { status: 403, error: 'answersoff' }; } }), app = start(c.pc);
+  await until(() => app.list().length === 2); app.open('Garden plan'); await until(() => /First answer/.test(app.log()));
+  app.run("setText('Tidy my folder'); goBtn.onclick()"); assert.ok(await until(() => /runs commands without asking/.test(app.log())));
+  assert.match(app.log(), /Tidy my folder/); assert.match(app.log(), /Change/); assert.match(app.log(), /Try again/);
+  app.run('resume(); backOnline()'); app.fire('reached'); await wait(60); assert.equal(tries, 1);
+  const kept = { outgoing: app.saved.outgoing }; app.close();
+  const next = start(c.pc, kept); await until(() => next.list().length === 2); await wait(60); assert.equal(tries, 1); // also after the app was closed
+  next.open('Garden plan'); assert.match(next.log(), /runs commands without asking/);
+  allowed = true; next.$('log').querySelectorAll('button').find(b => b.textContent === 'Try again').click();
+  assert.ok(await until(() => c.times('Tidy my folder') === 1)); assert.ok(await until(() => next.saved.outgoing === '[]')); next.close();
+});
+
+test('a refusal also stops messages and new chats that waited for the PC, and keeps them', async () => {
+  let tries = 0; const c = computer({ '/api/send': async () => { tries++; return { status: 403, error: 'something new' }; } });
+  const app = start(c.pc, { later: JSON.stringify([{ key: 'key-wait-1', chat: { id: 'c1', project: 'p1', title: 'Garden plan' }, text: 'It waited here', at: Date.now() }]) });
+  await until(() => app.list().length === 2 && tries === 1); await until(() => /was not sent/.test(app.$('rows').textContent));
+  app.run("{ const p = newPhoneChat('A new idea'); p.items.push({ who: 'you', text: 'A new idea', at: Date.now() }); p.waits = true; keepPhone(); }");
+  await app.run('backOnline()'); assert.equal(tries, 2); await app.run('backOnline()'); assert.equal(tries, 2);
+  app.open('Garden plan'); assert.match(app.log(), /It waited here/); assert.match(app.log(), /refused this message/);
+  app.run('show(null)'); app.open('A new idea'); assert.ok(await until(() => /refused this message/.test(app.log()))); assert.match(app.log(), /A new idea/); assert.match(app.log(), /Try again/); app.close();
+});
+
 test('a chat that hangs does not hold up the next one', async () => {
   const c = computer({ '/api/chat': at => at.searchParams.get('id') === 'c1' ? new Promise(() => {}) : undefined }), app = start(c.pc);
   await until(() => app.list().length === 2); app.open('Garden plan'); await wait(20); app.run('show(null)'); app.open('Bike lights');

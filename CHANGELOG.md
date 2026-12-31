@@ -18,6 +18,7 @@ A follow-up to the 4.8 security update. Please update both your PC bridge and yo
 - **Messages no longer get lost.** Until your PC has confirmed a message, it stays in its chat and on your phone, with its photos and files. That holds when you leave the chat, lose the connection, change from Wi-Fi to mobile data, or close the app. It goes out by itself, and never twice.
 - Photos and files that you added but didn't send yet are still there when you come back.
 - If your voice recording can't be written down because the connection is gone, it is kept, with **Try again**.
+- If your PC refuses a message, it is kept with the reason and what you can do about it, and isn't tried again by itself.
 
 **Better on a slow or broken connection**
 - A chat that hangs no longer holds up the next one you open.

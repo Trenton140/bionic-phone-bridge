@@ -7,7 +7,7 @@
 let phoneChats = null, later = [];
 function onPhone() {
   if (!phoneChats) { phoneChats = own.get('chats', []); later = store.get('later', []); }
-  return phoneChats.map(c => ({ ...c, project: 'phone', projectName: 'On this phone', preview: c.items.at(-1)?.text.replace(/\s+/g, ' ').slice(0, 140) ?? '' }));
+  return phoneChats.map(c => ({ ...c, held: !!c.refused, project: 'phone', projectName: 'On this phone', preview: c.items.at(-1)?.text.replace(/\s+/g, ' ').slice(0, 140) ?? '' }));
 }
 const phoneChat = id => (onPhone(), phoneChats.find(c => c.id === id));
 function keepPhone() {
@@ -47,7 +47,7 @@ async function phoneSends(p, fail) {
   // a new chat, or one that is already on this phone
   let mine = c.project === 'phone' ? phoneChat(c.id) : null;
   if (!mine) { mine = newPhoneChat(p.text); mine.place = p.place; }
-  mine.items.push({ who: 'you', text: p.text, at: Date.now() }); mine.updated = Date.now(); mine.waits = !phone?.hasKey?.(); keepPhone();
+  mine.items.push({ who: 'you', text: p.text, at: Date.now() }); mine.updated = Date.now(); delete mine.refused; mine.waits = !phone?.hasKey?.(); keepPhone();
   clearPending(p);
   if (open?.id === c.id) { const now = { id: mine.id, project: 'phone', title: mine.title }; if (c.project !== 'phone') becomes(now); await loadPhoneChat(open); follow = true; }
   if (!mine.waits) await geminiAnswers(mine, false).catch(() => { mine.waits = true; keepPhone(); draw(); });
@@ -89,7 +89,7 @@ async function handOver(p, fail) {
     } catch (e) { fail(e.message, why[e.message] ?? "Couldn't send that file."); return true; }
   }
   const r = await toBionic(c, p.text, p.key, { photos: (p.photos ?? []).map(x => x.data ?? x), files: uploaded, dropLastIfSame: false });
-  if (r.error) { fail(r.error, why[r.error] ?? "It wasn't sent."); return true; }
+  if (r.error) { fail(r.error, refusedFor(r.error)); return true; }
   clearPending(p); finishMove(c, r, p.chat);
   return true;
 }
@@ -117,7 +117,7 @@ function finishMove(c, r, was) {
 }
 let bringing = false, broughtAt = 0;
 const laterWaits = () => (onPhone(), later.length > 0 || phoneChats.some(c => c.waits)) && !!status?.canSend;
-const PASSING = ['nolink', 'unloaded', 'off', 'slow', 'notopen', 'busy', 'full']; // these pass by themselves, so the message just keeps waiting
+const PASSING = ['unpaired', 'nolink', 'unloaded', 'off', 'slow', 'notopen', 'busy', 'full']; // these pass by themselves, so the message just keeps waiting
 async function backOnline() {
   if (bringing || talking) return;
   bringing = true; broughtAt = Date.now();
@@ -135,7 +135,7 @@ async function backOnline() {
       }
       if (r.error === 'nolink') break;
       later = later.filter(x => x !== m); store.set('later', later);
-      if (r.error) { sendings.push({ key: newKey(), chat: m.chat, text: m.text, photos: [], clips: [], files: [], at: m.at, from: 0, state: 'sending' }); sendFailed(sendings.at(-1), r.error, why[r.error] ?? "It wasn't sent."); }
+      if (r.error) { sendings.push({ key: newKey(), chat: m.chat, text: m.text, photos: [], clips: [], files: [], at: m.at, from: 0, state: 'sending' }); sendFailed(sendings.at(-1), r.error, refusedFor(r.error)); }
       if (open?.id === m.chat.id) { version = ''; loadChat().catch(() => {}); }
     }
     for (const c of phoneChats.filter(c => c.waits)) {
@@ -145,7 +145,12 @@ async function backOnline() {
       c.key ??= newKey(); keepPhone();
       const r = await toBionic(c, last.text, c.key);
       if (r.error === 'unsure') { c.waits = false; keepPhone(); toast(`"${c.title}" may have reached ${pcName()} already. Check your chats.`); continue; }
-      if (r.error) { if (r.error !== 'nolink') { c.key = null; keepPhone(); } break; }
+      if (r.error) {
+        if (!['nolink', 'unpaired'].includes(r.error)) c.key = null; // a definite answer: a later try is a new message
+        const passes = PASSING.includes(r.error);
+        if (!passes) { c.waits = false; c.refused = r.error; toast(`"${c.title}" wasn't sent. It's kept on this phone.`); } // the PC said no, so it waits for the person and isn't tried again by itself
+        keepPhone(); if (passes) break; else continue;
+      }
       toast(`"${c.title}" went to ${pcName()}`); finishMove(c, r);
     }
   } finally { bringing = false; listKey = ''; if (!open) drawList(); else draw(); }
@@ -155,6 +160,7 @@ function laterViews() {
   if (!open) return [];
   const p = open.project === 'phone' ? phoneChat(open.id) : null;
   if (p?.waits && !working) return [el('p', 'item foot', phone?.offline?.() ? 'To get answers, connect your computer, or add your own Gemini key under Settings, Voice.' : `This goes to ${pcName()} as soon as it can be reached.`)];
+  if (p?.refused && !working) { const e = el('p', 'item foot bad long'); e.append(el('span', '', refusedFor(p.refused)), ...(p.refused === 'answersoff' ? [button('Change', changeCommands, 'link')] : []), button('Try again', () => { delete p.refused; p.waits = true; keepPhone(); draw(); backOnline(); }, 'link')); return [e]; }
   return laterIn(open.id).map(m => { const e = el('div', 'item you wait'), b = el('div', 'say md'), f = el('div', 'foot num'); b.append(render(m.text)); f.append(el('span', '', `Waiting for ${pcName()}`), button('Remove', () => { later = later.filter(x => x !== m); store.set('later', later); setText(text.value || m.text); draw(); }, 'link')); e.append(b, f); return e; });
 }
 
