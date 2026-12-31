@@ -153,8 +153,6 @@ final class VoiceBox {
         UI.postDelayed(() -> show(t), 40);
     }
     private Ears listens;
-    /** A conversation still going: listening, or an answer still being read. MainActivity uses this to leave the page alone when you put the app away. */
-    boolean active() { return track != null || waiting > 0 || listens != null && listens.open(); }
     /** Muting: close the open microphone, but hand over whatever was already heard. */
     void stopConverse(boolean keep) { if (listens != null) { listens.stop(keep); listens = null; } }
     boolean converse(boolean on, InputStream instead) {

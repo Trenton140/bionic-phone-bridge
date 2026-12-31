@@ -106,6 +106,12 @@ function endTalk() {
   const now = { id: t.chat.id, project: 'phone', title: t.chat.title };
   if (open?.id === now.id) loadPhoneChat(open); else setTimeout(() => { if (open) { history.replaceState({ chat: now }, ''); show(now); } else go(now); }, 60);
 }
+/** Ends it the way the X does, also when the list of voices is open on top. */
+function hangUp(t) {
+  const back = () => history.state?.talk ? history.back() : endTalk();
+  if (sheet.open) closeThen(back); else back();
+  setTimeout(() => { if (talking === t) endTalk(); }, 1500);
+}
 function hear() {
   const t = talking; if (!t || t.muted) return;
   t.state = 'listening'; t.words = ''; t.turn = null; drawTalk(); earsOpen(t);
@@ -119,19 +125,18 @@ function earsOpen(t) {
 }
 function takeBreak(t) { t.muted = true; t.state = 'paused'; clearTimeout(t.idle); phone.converse?.(false); phone.stopListening(); drawTalk(); }
 /** Your microphone off or on. Off means closed: nothing you say is heard, and the answer just goes on. */
+const deaf = t => t.micOff && !(t.keepYou > Date.now());
 function muteTalk() {
   const t = talking; if (!t || t.state === 'paused') return;
   buzz('tap'); t.micOff = !t.micOff;
-  // Muting closes the microphone, not the chat: words already heard still go to the model.
-  // So ask for what was said so far instead of throwing it away. keepYou lets that one result through below, even though the mic is off now.
-  const pending = t.micOff && t.state === 'listening' && !!t.words.trim();
+  // Muting closes the microphone, not the chat: what you said before it still goes to the model. It can arrive a moment later, so until keepYou it is let through.
+  const words = t.state === 'listening' && t.words.trim(); t.keepYou = 0;
   if (t.micOff) {
     glow.you = 0; $('orb').style.setProperty('--loud', 0);
-    if (pending && t.single) { t.keepYou = true; phone.stopListening(true); } // finish the sentence instead of cancelling it
-    else if (pending && phone.stopConverse) { t.keepYou = true; phone.stopConverse(true); }
-    else if (pending) { t.keepYou = false; phone.converse?.(false); reply(t.words.trim()); } // an older app has no flush: hand over the words already on screen
-    else { t.keepYou = false; phone.converse?.(false); phone.stopListening(); }
-  } else t.keepYou = false;
+    if (t.single && words) { t.keepYou = Date.now() + 5000; phone.stopListening(true); } // finish the sentence instead of cancelling it
+    else if (!t.single && phone.stopConverse && t.state !== 'speaking') { t.keepYou = Date.now() + 5000; phone.stopConverse(true); }
+    else { phone.converse?.(false); phone.stopListening(); if (words) reply(words); } // an older app can't finish it: these are the words on screen
+  }
   earsOpen(t); drawTalk(); if (t.micOff && t.state === 'speaking') goesOn(t);
 }
 /** Muting never stops the answer. Version 4.3 of the app and older could stay silent when it had just heard something: then the rest is read again, from the sentence it was in. */
@@ -150,7 +155,7 @@ function cutOff(t) {
   if (heard && t.chat.items.at(-1)?.who === 'you') t.chat.items.push({ who: 'qwen', text: heard + (t.done && t.at >= t.parts.length - 1 ? '' : ' …'), at: Date.now() });
   t.parts = []; t.at = -1; t.queue = 0;
 }
-const talkWhy = { unloaded: "The model couldn't be loaded.", nolink: "Your PC can't be reached.", oldpc: 'The program on your PC is too old for conversations. Update Bionic Phone Bridge there.', nokey: "Your PC can't be reached. With a Gemini key on this phone, you can talk without it." };
+const talkWhy = { empty: 'The model gave no answer. Tap to try again.', unloaded: "The model couldn't be loaded.", nolink: "Your PC can't be reached.", oldpc: 'The program on your PC is too old for conversations. Update Bionic Phone Bridge there.', nokey: "Your PC can't be reached. With a Gemini key on this phone, you can talk without it." };
 async function reply(words) {
   const t = talking; if (!t) return;
   const wentOn = t.turn && !t.told && t.state !== 'speaking' && t.began - t.asked < 2000; // you only took a breath: nothing of an answer was there yet. Anything else is a new message
@@ -220,7 +225,7 @@ function drawTalk() {
   const t = talking; if (!t) return;
   const say = t.doing && t.state !== 'listening' ? t.doing : { starting: 'One moment', listening: t.micOff ? 'Your microphone is off' : t.single ? 'Listening' : t.words ? 'Listening' : 'Listening. Just talk', loading: `Loading the model${status?.model?.seconds ? `, ${status.model.seconds} s` : ''}`, thinking: 'Thinking', speaking: t.single || t.micOff ? 'Speaking. Tap to interrupt' : 'Speaking. Talk or tap to interrupt', problem: t.why, paused: 'Paused. Tap to go on' }[t.state];
   if ($('talkState').textContent !== say) $('talkState').textContent = say;
-  const reported = say + '|' + !!t.micOff + '|' + (t.state !== 'paused'); if (reported !== bgStatus) { bgStatus = reported; phone.talkStatus?.(say, !!t.micOff, t.state !== 'paused'); }
+  const reported = say + '|' + !!t.micOff + '|' + (t.state !== 'paused'); if (reported !== bgStatus) { bgStatus = reported; phone.talkStatus?.(say.replace(/\. (Talk|Tap|Just) .*$|\. Just talk$/, ''), !!t.micOff, t.state !== 'paused'); } // a tap on the notification opens the app
   $('orb').className = t.state + (glow.gl ? ' drawn' : ''); $('orb').setAttribute('aria-label', { listening: t.micOff ? 'Turn your microphone on' : t.single ? 'Answer now' : 'Pause', thinking: 'Interrupt', speaking: 'Interrupt' }[t.state] ?? 'Talk');
   const m = $('talkMute'), k = String(!!t.micOff); m.style.visibility = t.state === 'paused' ? 'hidden' : '';
   if (m.dataset.off !== k) { m.dataset.off = k; m.classList.toggle('off', !!t.micOff); m.children[0].replaceChildren(icon(t.micOff ? 'micOff' : 'mic')); m.children[1].textContent = t.micOff ? 'Unmute' : 'Mute'; }
@@ -234,17 +239,17 @@ const nod = /^\W*(uh[ -]?huh|m+h?m+|hm+|yeah|yep|ok(ay)?|right|cool|nice|wow|oh)
 function fromPhone2(kind, data) {
   const t = talking;
   if (kind === 'bgMute') { if (t) muteTalk(); return true; } // the notification's button: exactly as if the one on screen had been tapped
-  if (kind === 'bgEnd') { if (t) endTalk(); else phone.talkEnded?.(); return true; }
+  if (kind === 'bgEnd') { if (t) hangUp(t); else phone.talkEnded?.(); return true; }
   if (kind === 'gemini') { const a = asking2.get(data.id); if (a) data.add ? a.add(data.add) : data.error ? a.fail(data.error) : a.end(); return true; }
   if (kind === 'key') { if (sheet.open && sheetDraw === drawVoice) drawVoice(); drawSend(); return true; }
   if (kind === 'loud') { if (t && !t.micOff) { $('orb').style.setProperty('--loud', data); glow.you = Number(data); } return true; }
   if (kind === 'voice') { glow.it = Number(data); if (glow.it) { glow.heard = performance.now(); glow.zeros = 0; } else glow.zeros++; glow.told = performance.now(); return true; }
   if (kind === 'speech') { if (t && data) { clearTimeout(t.idle); t.began = performance.now(); } else if (t?.state === 'listening') earsOpen(t); return true; }
-  if (kind === 'hearing') { if (t && !t.muted && !t.micOff && (t.state === 'listening' || t.state === 'problem')) { t.state = 'listening'; t.words = data; drawTalk(); } return true; }
+  if (kind === 'hearing') { if (t && !t.muted && !deaf(t) && (t.state === 'listening' || t.state === 'problem')) { t.state = 'listening'; t.words = data; drawTalk(); } return true; }
   if (kind === 'interrupted') { if (t?.turn) { cutOff(t); hear(); } return true; }
   if (kind === 'heardYou') {
-    if (!t || t.muted || t.micOff && !t.keepYou) return true; // muted before it was said: only the one already heard when muting still counts
-    if (t.micOff) t.keepYou = false; const said = data.trim();
+    if (!t || t.muted || deaf(t)) return true; // said while muted
+    t.keepYou = 0; const said = data.trim(); if (!said && t.micOff && t.state === 'listening') { t.words = ''; drawTalk(); }
     if (t.state === 'listening' || t.state === 'problem') said ? reply(said) : quiet();
     else if (t.turn && said && !nod.test(said)) reply(said); // you added something before it began to speak
     return true;
@@ -266,9 +271,10 @@ function fromPhone2(kind, data) {
 }
 /** This phone's own recognition can't work from the open microphone. The PC's voice typing can, or else the phone listens sentence by sentence. */
 async function heardSound(t, audio) {
-  if (!t || t.muted || t.micOff) return;
+  if (!t || t.muted || deaf(t)) return;
   if (online && status?.voice?.key) { const r = await post('/api/voice', { audio, type: 'audio/wav' }, { quiet: true }); if (talking !== t) return; if (r?.text?.trim()) return fromPhone2('heardYou', r.text); if (r?.text === '') return; }
-  if (talking !== t || t.micOff) return;
+  if (talking !== t) return;
+  if (t.micOff) { if (t.state === 'listening' && t.words.trim() && !t.muted) reply(t.words.trim()); return; } // muted meanwhile: the words on screen will do
   t.single = true; phone.converse(false); if (!t.turn) hear();
 }
 function quiet() { const t = talking; if (!t) return; if (!t.single) return; if (++t.fails < 3) return hear(); t.fails = 0; t.state = 'paused'; drawTalk(); } // nobody says anything: don't listen forever

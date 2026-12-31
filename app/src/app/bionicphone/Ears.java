@@ -38,11 +38,15 @@ final class Ears {
     private static final short[] END = new short[0];
 
     void start(InputStream instead) { if (on) return; on = true; thread = new Thread(() -> run(instead), "ears"); thread.start(); }
-    /** keep: muting closes the microphone, but words already heard still count, so hand over what was said so far. Pausing and ending throw them away instead. */
+    private volatile Said last; // the microphone is closed, but these words are still being recognized
+    private boolean gone(Said s) { return !on && s != last; }
+    private void forget() { last = null; if (rec != null) { rec.cancel(); rec.destroy(); rec = null; } }
+    /** keep: for muting. The microphone closes at once, but what you said before that still counts, down to its last word. Pausing and ending throw it away. */
     void stop(boolean keep) {
         synchronized (this) { on = false; } // from here on, the thread can't hold the voice anymore
         Said s = now; now = null;
-        if (s != null) { boolean wasDone = s.done; s.done = true; s.sound.add(END); shut(s); if (keep && !wasDone && !s.part.isEmpty()) page.tell("heardYou", JSONObject.quote(s.part.trim())); }
+        if (keep && s != null && !s.done && !s.over) { last = s; s.ended = true; s.sound.add(END); UI.postDelayed(() -> { if (last == s) { late(s); forget(); } }, 2500); return; }
+        if (s != null) { s.done = true; s.sound.add(END); shut(s); }
         mouth.resume(); // it may have stopped to hear you out
         a.runOnUiThread(() -> { if (rec != null) { rec.cancel(); rec.destroy(); rec = null; } });
     }
@@ -101,7 +105,7 @@ final class Ears {
 
     // ---- what was said ----
     private void recognize(Said s) {
-        if (!on || s.done) return;
+        if (gone(s) || s.done) return;
         try {
             ParcelFileDescriptor[] p = ParcelFileDescriptor.createPipe(); s.out = p[1]; s.in = p[0];
             new Thread(() -> { // hands the sound over as it comes in
@@ -122,15 +126,15 @@ final class Ears {
                 .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, p[0]).putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1).putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT).putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, RATE));
         } catch (IOException | RuntimeException e) { finish(s, "", true); }
     }
-    private void late(Said s) { if (on && !s.done) finish(s, s.part, s.part.isEmpty()); } // it never answered
+    private void late(Said s) { if (!gone(s) && !s.done) finish(s, s.part, s.part.isEmpty()); } // it never answered
     private static void shut(Said s) { try { if (s.in != null) s.in.close(); } catch (IOException ignored) { } }
     /** This phone's recognition couldn't do it. The page may know another way to turn the sound into words. */
-    private void unheard(Said s) { if (s.done || !on) return; s.done = true; if (s.over && !s.cut) mouth.resume(); page.tell("sound", JSONObject.quote(android.util.Base64.encodeToString(wav(s.all.toByteArray()), android.util.Base64.NO_WRAP))); }
+    private void unheard(Said s) { if (s.done || gone(s)) return; s.done = true; if (s == last) UI.post(this::forget); if (s.over && !s.cut) mouth.resume(); page.tell("sound", JSONObject.quote(android.util.Base64.encodeToString(wav(s.all.toByteArray()), android.util.Base64.NO_WRAP))); }
     private void cut(Said s) { s.cut = true; mouth.hush(); page.tell("interrupted", "null"); }
     private void finish(Said s, String t, boolean broken) {
-        if (s.done || !on) return;
+        if (s.done || gone(s)) return;
         if (t.isEmpty() && broken) { s.broken = true; shut(s); if (s.ended) unheard(s); return; } // first let you finish
-        s.done = true; s.sound.add(END); shut(s);
+        s.done = true; s.sound.add(END); shut(s); if (s == last) UI.post(this::forget);
         if (s.over && !s.cut) { boolean ended = !mouth.busy() || mouth.left() < 900; // you answered just as it finished: then a "yes" is an answer
             if (cutsIn(t, true) || ended && !t.isEmpty() && !echo(split(t), split(mouth.words()), 3)) cut(s); else { mouth.resume(); return; } } // a cough, an "uh-huh", or its own voice: it goes on
         if (!t.isEmpty()) page.tell("heardYou", JSONObject.quote(t));

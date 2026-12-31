@@ -25,7 +25,7 @@
     <receiver android:name=".AnswerReceiver" android:exported="false"/>
     <service android:name=".CheckJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"/>
     <service android:name=".WatchService" android:exported="false" android:foregroundServiceType="dataSync"/>
-    <service android:name=".TalkService" android:exported="false" android:foregroundServiceType="microphone|dataSync"/>
+    <service android:name=".TalkService" android:exported="false" android:foregroundServiceType="microphone"/>
     <receiver android:name=".TalkReceiver" android:exported="false"/>
   </application>
 </manifest>
