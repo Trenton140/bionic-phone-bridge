@@ -67,3 +67,13 @@ test('an idle mailbox has its stored secret swept', async () => {
   await mb.alarm();
   assert.equal(await b.state.storage.get('secret'), undefined);
 });
+
+test('A2: a null first message closes the socket cleanly instead of throwing', async () => {
+  const { Mailbox } = await load();
+  const b = box(), mb = new Mailbox(b.state);
+  const pcId = crypto.randomBytes(32).toString('hex');
+  await mb.fetch({ url: `https://r/v1/pc/${mailboxOf(pcId)}`, headers: { get: () => 'websocket' } });
+  const pc = b.socks.at(-1);
+  await assert.doesNotReject(() => mb.webSocketMessage(pc, 'null')); // valid JSON null must not throw on msg.t
+  assert.equal(pc.closed, 4400);
+});
