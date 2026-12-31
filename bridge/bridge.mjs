@@ -524,7 +524,7 @@ let bionic = { state: null, at: 0 }; // 'ready', 'closed', or 'plain' when it is
 const checkSend = async () => {
   sendReady = await canSend();
   if (sendReady) bionic = { state: 'ready', at: Date.now() };
-  else if (Date.now() - bionic.at > 15000 || bionic.state === 'ready') { bionic.at = Date.now(); const p = await bionicNow(); bionic.state = !p ? 'closed' : p.phone && Date.now() - startedAt < 60000 ? 'starting' : 'plain'; }
+  else if (Date.now() - bionic.at > (Date.now() - lastAsk < 60000 ? 15000 : 5 * 60000) || bionic.state === 'ready') { bionic.at = Date.now(); const p = await bionicNow(); bionic.state = !p ? 'closed' : p.phone && Date.now() - startedAt < 60000 ? 'starting' : 'plain'; }
 };
 let startedAt = 0; // when Bionic was last opened from here
 let lastAsk = 0;
@@ -540,7 +540,7 @@ const watchFull = async () => {
   try {
     const lately = projects().flatMap(p => withDb(p.db, db => db.prepare('SELECT session_id id, committed_head_entry_id head FROM sessions WHERE is_transient = 0 AND parent_session_id IS NULL AND committed_head_entry_id IS NOT NULL AND updated_timestamp > ?').all(Date.now() - 600000)).map(r => ({ ...r, project: p.id, db: p.db })));
     if (lately.length) await carry.check({ chats: lately, open: withDb, limits: Object.keys(MODELS).map(contextOf), asking: async id => (await questions()).some(q => q.id === id), waiting: outbox.goesOut,
-      send: (project, id, text, still) => sendMessage(project, id, text, [], shown => { const m = byLabel(shown.split('\n')[0].trim()); return still() && (!m || isLoaded(m)); }) });
+      send: (project, id, text, still) => sendMessage(project, id, text, [], s => { const m = byLabel(s.model.split('\n')[0].trim(), s.title); return still() && (!m || isLoaded(m)); }) });
   } catch (e) { console.error('carry on', e.message); }
 };
 setInterval(watchFull, 30000).unref();

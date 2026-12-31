@@ -155,7 +155,7 @@ export const draftOf = (project, id, clear) => withChat(project, id, async c => 
 }, true);
 
 let queue = Promise.resolve();
-// allowed(model text) says whether that chat's model is the one in memory
+// allowed(what the message box shows: model, title, text...) says whether that chat's model is the one in memory
 export function sendMessage(project, id, text, photos = [], allowed = () => true) { return (queue = queue.catch(() => {}).then(() => deliver(project, id, text, photos, allowed))); }
 // Opens a new, empty chat and gives its id, so its model and thinking level can be set before the first message.
 export function newChat(name) { return (queue = queue.catch(() => {}).then(async () => { const c = await connect(); try { return await openNew(c, name); } finally { c.close(); } })); }

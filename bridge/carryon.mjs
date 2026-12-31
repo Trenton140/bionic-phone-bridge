@@ -36,7 +36,7 @@ export function cutOff(db, head, limits, last = 0, now = Date.now()) {
   return full && !last;
 }
 
-const SAFE = ['off', 'busy', 'draft', 'othermodel', 'notlisted', 'notopen']; // nothing was sent, so it may be tried again
+const SAFE = ['off', 'busy', 'draft', 'othermodel', 'elsewhere', 'notlisted', 'notopen']; // nothing was sent, so it may be tried again
 let running = false;
 // chats: [{ project, id, head, db }] changed lately. open(db file, fn) reads one. send(project, id, text, still) sends unless still() says no.
 // waiting(id): a message you wrote yourself is about to go out there, and that one goes first.
