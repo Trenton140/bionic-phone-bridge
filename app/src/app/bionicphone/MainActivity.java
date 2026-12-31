@@ -148,6 +148,8 @@ public class MainActivity extends Activity {
             });
             return true;
         }
+        /** Muting: close the open microphone, but hand over whatever was already heard, so the model still answers. */
+        @JavascriptInterface public void stopConverse(boolean keep) { runOnUiThread(() -> voice.stopConverse(keep)); }
         /** The conversation is over. This, and only this, stops its service; closing the microphone for a mute must not. */
         @JavascriptInterface public void talkEnded() { runOnUiThread(() -> TalkService.stop(MainActivity.this)); }
         /** What the conversation is doing, for the notification. */

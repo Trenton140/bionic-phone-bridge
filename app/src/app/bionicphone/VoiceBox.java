@@ -41,7 +41,7 @@ final class VoiceBox {
         });
     }
     void hush() { round++; held = false; reading = ""; a.runOnUiThread(() -> { waiting = 0; AudioTrack t = track; if (t != null) try { t.pause(); t.flush(); } catch (IllegalStateException ignored) { } release(); }); }
-    void close() { hush(); if (listens != null) listens.stop(); a.runOnUiThread(() -> { if (tts != null) tts.shutdown(); tts = null; if (fetch != null) { fetch.shutdownNow(); play.shutdownNow(); fetch = play = null; } if (ears != null) ears.destroy(); ears = null; }); }
+    void close() { hush(); if (listens != null) listens.stop(false); a.runOnUiThread(() -> { if (tts != null) tts.shutdown(); tts = null; if (fetch != null) { fetch.shutdownNow(); play.shutdownNow(); fetch = play = null; } if (ears != null) ears.destroy(); ears = null; }); }
     private void done(Part p) { a.runOnUiThread(() -> { if (p.round != round) return; if (--waiting <= 0) release(); said(p.id); }); }
     private void hold() { if (focus != null) return; focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(kind()).setOnAudioFocusChangeListener(c -> { if (c == AudioManager.AUDIOFOCUS_LOSS) hush(); }).build(); sound.requestAudioFocus(focus); }
     private void release() { if (focus != null) sound.abandonAudioFocusRequest(focus); focus = null; }
@@ -153,8 +153,10 @@ final class VoiceBox {
         UI.postDelayed(() -> show(t), 40);
     }
     private Ears listens;
+    /** Muting: close the open microphone, but hand over whatever was already heard. */
+    void stopConverse(boolean keep) { if (listens != null) { listens.stop(keep); listens = null; } }
     boolean converse(boolean on, InputStream instead) {
-        if (!on) { if (listens != null) listens.stop(); listens = null; return true; }
+        if (!on) { if (listens != null) listens.stop(false); listens = null; return true; }
         if (!Ears.can(a)) return false;
         if (listens == null || !listens.open()) { listens = new Ears(a, page, mouth); listens.start(instead); }
         return true;
