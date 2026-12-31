@@ -40,7 +40,10 @@ Run your own relay on your own Cloudflare account or VPS:
    npx wrangler login
    npx wrangler deploy
    ```
-2. Click the tray icon → **Settings > Custom relay address...** and paste the `https://<your-worker>.<your-subdomain>.workers.dev` URL Wrangler prints.
+   The worker's name (set in `wrangler.toml`, `bionic-phone-relay-v2` by default) becomes part of its URL.
+2. Click the tray icon → **Settings > Work away from home without a VPN...** and paste the `https://<your-worker>.<your-subdomain>.workers.dev` URL Wrangler prints.
+
+> **Changing your relay later:** `wrangler deploy` **replaces** the worker that has the same name. If your phone is already using a relay, deploying over that name cuts the phone off until it next opens the app on home Wi-Fi and learns the new address. To switch relays safely, deploy the new one under a **new name** (`wrangler deploy --name bionic-phone-relay-v3`), point the PC at the new URL, open the app once on home Wi-Fi so the phone learns it, and only then retire the old worker.
 
 ### Option 2: Self-Host the Node.js Relay
 
@@ -54,4 +57,4 @@ Health check: `GET /health` returns `{"ok":true}`.
 
 ## Turn It Off
 
-Click the tray icon next to the clock and uncheck **Settings > Work away from home without a VPN**.
+Click the tray icon next to the clock, open **Settings > Work away from home without a VPN...**, and clear the relay address (leave it blank). Only your own network or a VPN can reach the PC after that.

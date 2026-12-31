@@ -1,5 +1,11 @@
 # What changed
 
+## Unreleased
+
+**If you run your own relay**
+- The default Cloudflare Worker name is now `bionic-phone-relay-v2`. `wrangler deploy` **replaces** a worker of the same name, so if your phone is already using a relay, deploy a new relay under a **new** name, point the PC at it, open the app once on home Wi-Fi so the phone learns the new address, and only then retire the old worker. Deploying over the name your phone relies on cuts it off until it is back on home Wi-Fi. See docs/REMOTE.md.
+- Relay hardening: the relay frees a connection slot the moment a phone is removed or drops off (so one phone can't hold them all), and the self-hosted relay no longer keeps anything for a made-up mailbox.
+
 ## 4.8.1
 
 A follow-up to the 4.8 security update. Please update both your PC bridge and your phone app so they are on the same build.
