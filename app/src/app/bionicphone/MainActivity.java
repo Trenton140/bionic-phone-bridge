@@ -71,12 +71,14 @@ public class MainActivity extends Activity {
         openCurrent();
         String chat = b == null ? "" : b.getString("chat", "");
         if (b == null) take(getIntent()); else if (!chat.isEmpty()) reopen(chat);
-        new Thread(() -> keep().dropOld(System.currentTimeMillis())).start();
+        new Thread(() -> { java.io.File[] all = unsent().listFiles(); if (all != null) for (java.io.File d : all) new Keep(d).dropOld(System.currentTimeMillis()); }).start();
     }
     /** Android can close the app in the background, or start it over when the phone turns dark. Then the chat that was open comes back. */
     @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putString("chat", currentChat); }
     private void reopen(String chat) { try { tell("open", new org.json.JSONObject(chat).toString()); } catch (org.json.JSONException ignored) { } }
-    private Keep keep() { return new Keep(new java.io.File(getNoBackupFilesDir(), "unsent")); }
+    private java.io.File unsent() { return new java.io.File(getNoBackupFilesDir(), "unsent"); }
+    /** What was added to messages for one computer. Each has its own folder, because each page only knows its own messages. */
+    private Keep keep(Pcs.One p) { return new Keep(new java.io.File(unsent(), p == null ? "none" : p.id.substring(0, 16))); }
 
     private void initNetworkWatch() {
         try {
@@ -196,6 +198,7 @@ public class MainActivity extends Activity {
     /** What the page may ask Android to do. Only a paired computer's own page ever runs here. */
     private final class Phone {
         private final Pcs.One mine; // the computer this page belongs to, or null without one
+        private final Keep kept;
         private SharedPreferences memory() { return getSharedPreferences("page." + (mine == null ? "none" : mine.id.substring(0, 16)), MODE_PRIVATE); }
         @JavascriptInterface public String version() { return VERSION; }
         @JavascriptInterface public boolean offline() { return mine == null; }
@@ -207,7 +210,6 @@ public class MainActivity extends Activity {
         @JavascriptInterface public long keepFile(String id, long from, String part) { try { return kept.add(id, from, android.util.Base64.decode(part, android.util.Base64.DEFAULT)); } catch (IllegalArgumentException e) { return -1; } }
         @JavascriptInterface public String keptFile(String id, long from) { return android.util.Base64.encodeToString(kept.read(id, from), android.util.Base64.NO_WRAP); }
         @JavascriptInterface public void keepOnly(String ids) { try { org.json.JSONArray a = new org.json.JSONArray(ids); java.util.Set<String> s = new java.util.HashSet<>(); for (int i = 0; i < a.length(); i++) s.add(a.getString(i)); kept.only(s); } catch (org.json.JSONException ignored) { } }
-        private final Keep kept = keep();
         /** The computer has newer screens than the ones kept here. */
         @JavascriptInterface public void refresh() { if (mine != null) new Thread(() -> { if (Screens.update(MainActivity.this, prefs, mine)) runOnUiThread(() -> { if (web != null && pc == mine) web.reload(); }); }).start(); }
         @JavascriptInterface public boolean canWake() { return mine != null && mine.wake.length() > 0; }
@@ -253,7 +255,7 @@ public class MainActivity extends Activity {
                 tell("gemini", last.toString());
             }).start();
         }
-        Phone(Pcs.One mine) { this.mine = mine; }
+        Phone(Pcs.One mine) { this.mine = mine; kept = keep(mine); }
         @JavascriptInterface public String pcs() {
             org.json.JSONArray a = new org.json.JSONArray();
             try { for (Pcs.One p : Pcs.all(prefs)) a.put(new org.json.JSONObject().put("id", p.id).put("name", p.name).put("current", p == mine)); } catch (org.json.JSONException ignored) { }
@@ -664,7 +666,7 @@ public class MainActivity extends Activity {
                 CookieManager cm = CookieManager.getInstance();
                 for (String h : p.hosts) cm.setCookie("https://" + Pc.authority(p, h), "bp=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict");
                 cm.flush();
-                Pcs.remove(prefs, p.id); WatchService.WORK.remove(p.id);
+                Pcs.remove(prefs, p.id); WatchService.WORK.remove(p.id); keep(p).only(java.util.Collections.emptySet());
                 if (Pcs.all(prefs).isEmpty()) showPairing(null, null); else showPcs();
             }).show();
     }
