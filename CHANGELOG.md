@@ -1,5 +1,22 @@
 # What changed
 
+## 4.8
+
+This is a security update. If you use Bionic Phone, please update both your PC bridge and your phone app. Versions 4.7 and earlier are affected. If you run your own relay (see docs/REMOTE.md), deploy the updated relay worker too.
+
+**Security**
+- Requests that arrive over the remote relay are now kept fully separate from requests made at your own PC, so a request from away can no longer be mistaken for one made at the computer.
+- "Auto Review" and "Allow all" can no longer be turned on, and a chat already in one of those modes can no longer be messaged, from away unless you have turned on remote command approvals.
+- Removing a phone now also clears its backup pairing code and any messages it had queued, and stops any live view it still held.
+- Adding or turning on a model connection (MCP) from away now needs remote approval.
+- A file is served to the phone only from inside that chat's own working folder.
+- The relay no longer lets idle connections stop your phone from connecting, and it cleans up unused mailboxes.
+- A single malformed message can no longer stop the bridge.
+- The firewall rule is limited to private and home networks, never public Wi-Fi.
+
+**Changed**
+- No relay address is bundled anymore. To use Bionic away from home, deploy your own end-to-end encrypted relay (docs/REMOTE.md) and set it under Settings. A relay you have already configured keeps working after the update.
+
 ## 4.7
 
 **New**

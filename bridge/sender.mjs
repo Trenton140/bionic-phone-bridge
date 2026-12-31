@@ -46,21 +46,45 @@ async function findPage() {
 }
 export const canSend = () => findPage().then(() => true, () => false);
 
-export async function connect() {
-  const ws = new WebSocket(await findPage());
-  await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new SendError('off')); });
+export async function connect(url, wsFactory = u => new WebSocket(u)) {
+  const ws = wsFactory(url ?? await findPage());
+  await new Promise((ok, no) => {
+    let settled = false;
+    const done = fn => v => { if (settled) return; settled = true; clearTimeout(timer); fn(v); };
+    const timer = setTimeout(() => { try { ws.close(); } catch { /* ignore */ } done(no)(new SendError('off')); }, 10000);
+    timer.unref?.();
+    ws.onopen = done(ok);
+    ws.onerror = () => done(no)(new SendError('off'));
+    ws.onclose = () => done(no)(new SendError('off'));
+  });
   const waiting = new Map();
   let id = 0;
+  const failAll = err => {
+    for (const [k, w] of waiting) { waiting.delete(k); clearTimeout(w.timer); w.no(err); }
+  };
+  ws.onclose = () => failAll(new SendError('off'));
+  ws.onerror = () => failAll(new SendError('off'));
   ws.onmessage = m => {
-    const d = JSON.parse(m.data), w = waiting.get(d.id);
+    let d;
+    try { d = JSON.parse(m.data); } catch { return; }
+    const w = waiting.get(d?.id);
     if (!w) return;
     waiting.delete(d.id);
+    clearTimeout(w.timer);
     d.error ? w.no(new Error(d.error.message)) : w.ok(d.result);
   };
-  const cmd = (method, params = {}) => new Promise((ok, no) => {
-    waiting.set(++id, { ok, no });
-    ws.send(JSON.stringify({ id, method, params }));
-    setTimeout(() => no(new Error('timeout')), 20000).unref();
+  const cmd = (method, params = {}, timeoutMs = 20000) => new Promise((ok, no) => {
+    const reqId = ++id;
+    const timer = setTimeout(() => {
+      const w = waiting.get(reqId);
+      if (!w) return;
+      waiting.delete(reqId);
+      w.no(new Error('timeout'));
+    }, timeoutMs);
+    timer.unref?.();
+    waiting.set(reqId, { ok, no, timer });
+    try { ws.send(JSON.stringify({ id: reqId, method, params })); }
+    catch (e) { waiting.delete(reqId); clearTimeout(timer); no(e); }
   });
   let T = null;
   // T holds the words of Bionic's window in its own language. LIB has small helpers that every script in the page can use.
@@ -208,15 +232,21 @@ export function exclusive(work) {
     finally { await c.run(h => { if (location.hash !== h) location.hash = h; }, was).catch(() => {}); await wait(500); c.close(); }
   }));
 }
-export async function stopChat(project, id) {
-  const c = await connect();
-  try {
-    const s = await reveal(c, project, id);
-    if (s.label !== 'Stop') throw new SendError('notrunning');
-    await c.run(box, id, 'stop');
-    for (let i = 0; i < 25; i++) { await wait(200); if ((await c.run(box, id)).label === 'Send') return true; }
-    throw new SendError('unsure');
-  } finally { c.close(); }
+/** Runs a quick action serialized with all other Bionic window actions, without touching location.hash. */
+export function queued(work) {
+  return (queue = queue.catch(() => {}).then(() => work()));
+}
+export function stopChat(project, id) {
+  return queued(async () => {
+    const c = await connect();
+    try {
+      const s = await reveal(c, project, id);
+      if (s.label !== 'Stop') throw new SendError('notrunning');
+      await c.run(box, id, 'stop');
+      for (let i = 0; i < 25; i++) { await wait(200); if ((await c.run(box, id)).label === 'Send') return true; }
+      throw new SendError('unsure');
+    } finally { c.close(); }
+  });
 }
 
 async function deliver(project, id, text, photos, allowed) {

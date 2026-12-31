@@ -1,15 +1,22 @@
 // When a reply is cut off because the chat is full, Bionic stops and waits. The next message makes it sum the chat up and go on, so this sends one.
 import fs from 'node:fs';
 import path from 'node:path';
-import { dataDir } from './paths.mjs';
+import { dataDir, writeJson } from './paths.mjs';
 
 const file = path.join(dataDir, 'carry-on.json'), FRESH = 10 * 60000;
+const BAD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 export const WORDS = 'Automatic message from Bionic Phone: your last reply was cut off because the chat was full. Carry on from where you stopped. Save finished results as you go, and do not think for long in one step.';
-let sent = {}; // chat id -> when this last sent something there
-try { sent = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* nothing sent yet */ }
+const sent = Object.create(null); // chat id -> when this last sent something there
+try {
+  const loaded = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (loaded && typeof loaded === 'object') for (const [k, v] of Object.entries(loaded)) if (!BAD_KEYS.has(k)) sent[k] = v;
+} catch { /* nothing sent yet */ }
 function keep(id, at) {
+  if (typeof id !== 'string' || BAD_KEYS.has(id)) return;
   if (at) sent[id] = at; else delete sent[id];
-  fs.writeFileSync(file, JSON.stringify(Object.fromEntries(Object.entries(sent).sort((a, b) => b[1] - a[1]).slice(0, 50))));
+  const kept = Object.create(null);
+  for (const [k, v] of Object.entries(sent).sort((a, b) => b[1] - a[1]).slice(0, 50)) kept[k] = v;
+  writeJson(file, kept);
 }
 
 // True when the turn is over, its last reply ran into the limit just now, and a person has written since the last automatic message.

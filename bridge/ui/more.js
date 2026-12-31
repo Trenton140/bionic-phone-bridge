@@ -79,7 +79,16 @@ async function handOver(p, fail) {
   const c = phoneChat(p.chat.id);
   if (!c) { fail('gone', 'This chat was deleted.'); return true; }
   p.state = 'sending'; p.from = Date.now(); drawPending(); drawSend();
-  const r = await toBionic(c, p.text, p.key, p);
+  const uploaded = [];
+  if (p.clips?.length) {
+    try {
+      for (const f of p.clips) {
+        if (!f.done) { await upload(f, () => {}, () => pending !== p); f.done = true; }
+        uploaded.push({ id: f.id, name: f.name, size: f.blob.size, type: f.blob.type });
+      }
+    } catch (e) { fail(e.message, why[e.message] ?? "Couldn't send that file."); return true; }
+  }
+  const r = await toBionic(c, p.text, p.key, { photos: p.photos ?? [], files: uploaded, dropLastIfSame: false });
   if (r.error) { fail(r.error, why[r.error] ?? "It wasn't sent."); return true; }
   finishMove(c, r, p.chat);
   return true;
@@ -90,16 +99,16 @@ async function ready() { // a model has to be loaded, unless there are only clou
   for (let i = 0; i < 200; i++) { if (canAnswer()) return true; if (status?.model?.problem || !online) return false; await rest(1000); await tick(); }
   return false;
 }
-async function toBionic(c, text, key) {
+async function toBionic(c, text, key, { photos = [], files = [], dropLastIfSame = true } = {}) {
   if (!await ready()) return { error: online ? 'unloaded' : 'nolink' };
-  const said = c.items.filter(m => m.text !== text || m !== c.items.at(-1));
-  if (!said.length) return post('/api/send', { project: 'new', id: 'new', key, text, files: [], model: fresh.model, level: fresh.level, shell: fresh.shell, inProject: c.place || undefined }, { quiet: true });
+  const said = dropLastIfSame ? c.items.filter(m => m.text !== text || m !== c.items.at(-1)) : c.items;
+  if (!said.length) return post('/api/send', { project: 'new', id: 'new', key, text, photos, files, model: fresh.model, level: fresh.level, shell: fresh.shell, inProject: c.place || undefined }, { quiet: true });
   if (!c.home) { // the same way chats move between computers
     const r = await post('/api/import', { v: 1, thread: c.id.replace(/^p-/, ''), title: c.title, from: 'Phone', items: said.map(m => ({ who: m.who, text: m.text, at: m.at })), files: [], skipped: [] }, { quiet: true });
     if (r.error) return r;
     c.home = { project: r.project, id: r.id }; keepPhone();
   }
-  return post('/api/send', { project: c.home.project, id: c.home.id, key, text, files: [], model: fresh.model, level: fresh.level, shell: fresh.shell }, { quiet: true });
+  return post('/api/send', { project: c.home.project, id: c.home.id, key, text, photos, files, model: fresh.model, level: fresh.level, shell: fresh.shell }, { quiet: true });
 }
 function finishMove(c, r, was) {
   dropPhoneChat(c.id);
@@ -128,7 +137,7 @@ async function backOnline() {
     for (const c of phoneChats.filter(c => c.waits)) {
       if (!online || !status?.canSend) break;
       const last = c.items.at(-1);
-      if (last?.who !== 'you') { c.waits = false; continue; }
+      if (last?.who !== 'you') { c.waits = false; keepPhone(); continue; }
       c.key ??= newKey(); keepPhone();
       const r = await toBionic(c, last.text, c.key);
       if (r.error) { if (r.error !== 'nolink') { c.key = null; keepPhone(); } break; }
@@ -156,9 +165,9 @@ async function fixBionic(force) {
 }
 function sure(title, words, yes, go) { const d = el('div', 'acts'); d.style.padding = '0 22px 10px'; d.append(button('Cancel', closeOver), button(yes, () => closeThen(go), 'btn main')); fillSheet(title, el('p', 'about', words), d); }
 async function draftSheet(c) {
-  const wait = el('div', 'about'), calm2 = slowly(wait); openSheet(() => fillSheet('Unsent text on your PC', wait));
+  const tok = draftSheet.t = {}, wait = el('div', 'about'), calm2 = slowly(wait); openSheet(() => fillSheet('Unsent text on your PC', wait));
   const r = await post('/api/pc', { action: 'draft', project: c.project, id: c.id }); calm2();
-  if (!sheet.open) return;
+  if (!sheet.open || draftSheet.t !== tok) return;
   if (r.error) return fillSheet('Unsent text on your PC', el('p', 'about', why[r.error] ?? why.failed));
   if (!r.text && !r.files) return fillSheet('Unsent text on your PC', el('p', 'about', 'The message box is empty now. Try sending again.'));
   const d = el('div', 'acts'); d.style.padding = '0 22px 10px';

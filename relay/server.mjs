@@ -1,0 +1,311 @@
+// Zero-dependency blind E2EE relay server (Node.js 24 built-in http + crypto).
+// It never sees pairing tokens, chats, files, or keys: it checks SHA-256 hashes of
+// derived relay capability tokens and forwards opaque WebSocket frames between PC and phone.
+import crypto from 'node:crypto';
+import http from 'node:http';
+import { pathToFileURL } from 'node:url';
+
+const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+const isMailbox = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
+const sha256Hex = s => crypto.createHash('sha256').update(s).digest('hex');
+const safeEq = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+function encodeWsFrame(opcode, payload) {
+  const data = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
+  let head;
+  if (data.length < 126) {
+    head = Buffer.allocUnsafe(2);
+    head[1] = data.length;
+  } else if (data.length < 65536) {
+    head = Buffer.allocUnsafe(4);
+    head[1] = 126;
+    head.writeUInt16BE(data.length, 2);
+  } else {
+    head = Buffer.allocUnsafe(10);
+    head[1] = 127;
+    head.writeBigUInt64BE(BigInt(data.length), 2);
+  }
+  head[0] = 0x80 | (opcode & 0x0f);
+  return Buffer.concat([head, data]);
+}
+
+function makeWsConn(socket, headBuf, maxFrame, onMessage, onClose) {
+  let buf = headBuf && headBuf.length ? Buffer.from(headBuf) : Buffer.alloc(0);
+  let closed = false;
+  let fragOp = 0;
+  let fragParts = [];
+  let fragLen = 0;
+
+  const close = (code = 1000, reason = '') => {
+    if (closed) return;
+    closed = true;
+    try {
+      const r = Buffer.from(reason, 'utf8').subarray(0, 100);
+      const p = Buffer.allocUnsafe(2 + r.length);
+      p.writeUInt16BE(code, 0);
+      r.copy(p, 2);
+      socket.end(encodeWsFrame(0x8, p));
+    } catch { /* already gone */ }
+    setTimeout(() => socket.destroy(), 250).unref?.();
+    onClose?.();
+  };
+
+  const send = (opcode, data) => {
+    if (closed || socket.destroyed) return;
+    try { socket.write(encodeWsFrame(opcode, data)); } catch { close(1011); }
+  };
+
+  const sendText = str => send(0x1, Buffer.from(str, 'utf8'));
+  const sendBinary = b => send(0x2, b);
+
+  const drain = () => {
+    while (!closed) {
+      if (buf.length < 2) return;
+      const b0 = buf[0];
+      const b1 = buf[1];
+      const fin = (b0 & 0x80) !== 0;
+      const op = b0 & 0x0f;
+      const masked = (b1 & 0x80) !== 0;
+      let len = b1 & 0x7f;
+      let off = 2;
+      if (!masked) return close(1002, 'mask required');
+      if (len === 126) {
+        if (buf.length < 4) return;
+        len = buf.readUInt16BE(2);
+        off = 4;
+      } else if (len === 127) {
+        if (buf.length < 10) return;
+        const big = buf.readBigUInt64BE(2);
+        if (big > BigInt(maxFrame)) return close(1009, 'too big');
+        len = Number(big);
+        off = 10;
+      }
+      if (len > maxFrame) return close(1009, 'too big');
+      const total = off + 4 + len;
+      if (buf.length < total) return;
+      const mask = buf.subarray(off, off + 4);
+      const raw = Buffer.from(buf.subarray(off + 4, total));
+      buf = buf.subarray(total);
+      for (let i = 0; i < raw.length; i++) raw[i] ^= mask[i & 3];
+
+      if (op === 0x8) return close(1000);
+      if (op === 0x9) { send(0xA, raw); continue; }
+      if (op === 0xA) continue;
+
+      if (op === 0x0) {
+        if (!fragOp) return close(1002, 'bad continuation');
+        fragLen += raw.length;
+        if (fragLen > maxFrame) return close(1009, 'too big');
+        fragParts.push(raw);
+        if (fin) {
+          const full = Buffer.concat(fragParts);
+          const kind = fragOp;
+          fragOp = 0; fragParts = []; fragLen = 0;
+          onMessage(kind === 0x1, full);
+        }
+      } else if (op === 0x1 || op === 0x2) {
+        if (!fin) {
+          fragOp = op;
+          fragParts = [raw];
+          fragLen = raw.length;
+        } else {
+          onMessage(op === 0x1, raw);
+        }
+      } else {
+        return close(1003, 'unsupported opcode');
+      }
+    }
+  };
+
+  socket.on('data', chunk => {
+    if (closed) return;
+    buf = Buffer.concat([buf, chunk]);
+    drain();
+  });
+  socket.on('error', () => close(1011));
+  socket.on('close', () => {
+    if (!closed) { closed = true; onClose?.(); }
+  });
+
+  if (buf.length) queueMicrotask(drain);
+  return { sendText, sendBinary, close, get closed() { return closed; } };
+}
+
+export function createRelay({ maxPhones = 8, maxFrame = 2 * 1024 * 1024, onFrame = null } = {}) {
+  const boxes = new Map(); // mailbox -> { secret, pc, allow: Set<string>, nextConn, phones: Map<connId, { ws, authHash }> }
+
+  const getBox = id => {
+    let b = boxes.get(id);
+    if (!b) {
+      b = { secret: '', pc: null, allow: new Set(), nextConn: 1, phones: new Map() };
+      boxes.set(id, b);
+    }
+    return b;
+  };
+
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://relay');
+    if (req.method === 'GET' && url.pathname === '/health') {
+      const body = JSON.stringify({ ok: true });
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
+      return res.end(body);
+    }
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end('{"error":"not found"}');
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    const reject = code => {
+      try { socket.end(`HTTP/1.1 ${code} Rejected\r\nConnection: close\r\n\r\n`); } catch { socket.destroy(); }
+    };
+    const key = req.headers['sec-websocket-key'];
+    const url = new URL(req.url || '/', 'http://relay');
+    const m = /^\/v1\/(pc|phone)\/([a-f0-9]{64})$/.exec(url.pathname);
+    if (!m || !key || !isMailbox(m[2])) return reject(404);
+    const [, role, id] = m;
+    const accept = crypto.createHash('sha1').update(key + WS_GUID).digest('base64');
+    socket.write(
+      'HTTP/1.1 101 Switching Protocols\r\n' +
+      'Upgrade: websocket\r\n' +
+      'Connection: Upgrade\r\n' +
+      `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
+    );
+
+    const box = getBox(id);
+    if (role === 'pc') {
+      let registered = false;
+      const authTimer = setTimeout(() => { if (!registered) ws.close(4401, 'auth timeout'); }, 5000);
+      authTimer.unref?.();
+
+      const ws = makeWsConn(socket, head, maxFrame, (isText, data) => {
+        onFrame?.({ role: 'pc', mailbox: id, isText, data });
+        if (!registered) {
+          if (!isText) return ws.close(4401, 'register first');
+          let msg;
+          try { msg = JSON.parse(data.toString('utf8')); } catch { return ws.close(4400, 'bad json'); }
+          if (msg.t !== 'register' || typeof msg.secret !== 'string' || !/^[a-f0-9]{64}$/.test(msg.secret) || !Array.isArray(msg.allow)) {
+            return ws.close(4401, 'bad register');
+          }
+          if (box.secret && !safeEq(box.secret, msg.secret)) return ws.close(4403, 'mailbox taken');
+          box.secret = msg.secret;
+          if (box.pc && box.pc !== ws) box.pc.close(4000, 'replaced');
+          box.pc = ws;
+          box.allow = new Set(msg.allow.filter(h => typeof h === 'string' && /^[a-f0-9]{64}$/.test(h)));
+          registered = true;
+          clearTimeout(authTimer);
+          ws.sendText(JSON.stringify({ t: 'ready' }));
+          return;
+        }
+        if (isText) {
+          let msg;
+          try { msg = JSON.parse(data.toString('utf8')); } catch { return; }
+          if (msg.t === 'allow' && Array.isArray(msg.allow)) {
+            box.allow = new Set(msg.allow.filter(h => typeof h === 'string' && /^[a-f0-9]{64}$/.test(h)));
+            for (const [cid, p] of [...box.phones]) {
+              if (!box.allow.has(p.authHash)) {
+                p.ws.close(4403, 'revoked');
+                box.phones.delete(cid);
+              }
+            }
+          } else if (msg.t === 'msg' && Number.isInteger(msg.conn) && typeof msg.data === 'string') {
+            box.phones.get(msg.conn)?.ws.sendText(msg.data);
+          } else if (msg.t === 'kick' && Number.isInteger(msg.conn)) {
+            const p = box.phones.get(msg.conn);
+            if (p) { p.ws.close(4403, 'kicked'); box.phones.delete(msg.conn); }
+          }
+          return;
+        }
+        // Binary envelope from PC: [2B connId][opaque E2EE frame]
+        if (data.length < 3) return;
+        const cid = data.readUInt16BE(0);
+        const p = box.phones.get(cid);
+        if (p) p.ws.sendBinary(data.subarray(2));
+      }, () => {
+        clearTimeout(authTimer);
+        if (box.pc === ws) {
+          box.pc = null;
+          for (const [, p] of [...box.phones]) p.ws.close(4503, 'pc offline');
+          box.phones.clear();
+        }
+      });
+    } else {
+      if (!box.pc || box.pc.closed) {
+        const ws = makeWsConn(socket, head, maxFrame, () => {}, () => {});
+        return ws.close(4503, 'pc offline');
+      }
+      if (box.phones.size >= maxPhones) {
+        const ws = makeWsConn(socket, head, maxFrame, () => {}, () => {});
+        return ws.close(4429, 'too many connections');
+      }
+      let authed = false;
+      let connId = 0;
+      const authTimer = setTimeout(() => { if (!authed) ws.close(4401, 'auth timeout'); }, 5000);
+      authTimer.unref?.();
+
+      const ws = makeWsConn(socket, head, maxFrame, (isText, data) => {
+        onFrame?.({ role: 'phone', mailbox: id, isText, data });
+        if (!authed) {
+          if (!isText) return ws.close(4401, 'auth first');
+          let msg;
+          try { msg = JSON.parse(data.toString('utf8')); } catch { return ws.close(4400, 'bad json'); }
+          if (msg.t !== 'auth' || typeof msg.key !== 'string' || !/^[a-f0-9]{64}$/.test(msg.key)) {
+            return ws.close(4401, 'bad auth');
+          }
+          const h = sha256Hex(msg.key);
+          if (!box.allow.has(h) || !box.pc || box.pc.closed) return ws.close(4403, 'forbidden');
+          authed = true;
+          clearTimeout(authTimer);
+          connId = box.nextConn++;
+          if (box.nextConn > 0xffff) box.nextConn = 1;
+          box.phones.set(connId, { ws, authHash: h });
+          box.pc.sendText(JSON.stringify({ t: 'open', conn: connId }));
+          return;
+        }
+        if (!box.pc || box.pc.closed) return ws.close(4503, 'pc offline');
+        if (isText) {
+          box.pc.sendText(JSON.stringify({ t: 'msg', conn: connId, data: data.toString('utf8') }));
+        } else {
+          const out = Buffer.allocUnsafe(2 + data.length);
+          out.writeUInt16BE(connId, 0);
+          data.copy(out, 2);
+          box.pc.sendBinary(out);
+        }
+      }, () => {
+        clearTimeout(authTimer);
+        if (connId && box.phones.delete(connId) && box.pc && !box.pc.closed) {
+          box.pc.sendText(JSON.stringify({ t: 'close', conn: connId }));
+        }
+      });
+    }
+  });
+
+  return {
+    server,
+    listen: (port = 8790, host = '127.0.0.1') => new Promise((ok, no) => {
+      server.once('error', no);
+      server.listen(port, host, () => { server.off('error', no); ok(server.address()); });
+    }),
+    close: () => new Promise(ok => {
+      for (const b of boxes.values()) {
+        b.pc?.close(1001, 'shutdown');
+        for (const p of b.phones.values()) p.ws.close(1001, 'shutdown');
+      }
+      boxes.clear();
+      server.close(() => ok());
+    }),
+    stats: () => ({
+      mailboxes: boxes.size,
+      connectedPcs: [...boxes.values()].filter(b => b.pc && !b.pc.closed).length,
+      connectedPhones: [...boxes.values()].reduce((n, b) => n + b.phones.size, 0),
+    }),
+  };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const port = Number(process.env.PORT || 8790);
+  const host = process.env.HOST || '0.0.0.0';
+  const relay = createRelay();
+  relay.listen(port, host).then(addr => {
+    console.log(`Bionic Phone blind relay listening on ${addr.address}:${addr.port}`);
+  });
+}

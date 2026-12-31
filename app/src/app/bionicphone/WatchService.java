@@ -16,6 +16,7 @@ public class WatchService extends Service {
         try { Map<String, JSONObject> m = byId(new JSONArray(json)); if (m.isEmpty()) WORK.remove(pc); else WORK.put(pc, m); } catch (JSONException ignored) { }
     }
     private final Set<String> asked = Collections.synchronizedSet(new HashSet<>());
+    private final List<Thread> workers = Collections.synchronizedList(new ArrayList<>());
     private volatile boolean running;
     private NotificationManager nm;
     private static boolean wanted, alive; // both only used on the main thread
@@ -44,18 +45,20 @@ public class WatchService extends Service {
         Notification n = ongoing("Checking on the model");
         if (Build.VERSION.SDK_INT >= 29) startForeground(ONGOING, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         alive = true;
-        if (!wanted) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); return START_NOT_STICKY; }
+        if (!wanted) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(id); return START_NOT_STICKY; }
         if (running) return START_NOT_STICKY;
         running = true;
+        int startId = id;
         List<Thread> each = new ArrayList<>();
         SharedPreferences prefs = getSharedPreferences("pc", MODE_PRIVATE);
         for (String pc : WORK.keySet()) { Pcs.One p = Pcs.get(prefs, pc); if (p != null) each.add(new Thread(() -> watch(prefs, p), "watch")); else WORK.remove(pc); }
+        workers.clear(); workers.addAll(each);
         for (Thread t : each) t.start();
         new Thread(() -> {
             for (Thread t : each) try { t.join(); } catch (InterruptedException ignored) { }
             running = false;
             stopForeground(STOP_FOREGROUND_REMOVE);
-            stopSelf();
+            stopSelf(startId);
         }).start();
         return START_NOT_STICKY;
     }
@@ -105,7 +108,7 @@ public class WatchService extends Service {
             } catch (Exception e) {
                 if (++missed > 8 && SystemClock.elapsedRealtime() - lastOk > 10 * 60000) { WORK.remove(pc.id); tell(pc, "done", new JSONObject(), "Lost touch with " + pc.name, "Open the app to check on the model."); break; }
             }
-            SystemClock.sleep(waitingSince > 0 ? 12000 : 5000);
+            try { Thread.sleep(waitingSince > 0 ? 12000 : 5000); } catch (InterruptedException e) { break; }
         }
     }
     static Map<String, JSONObject> byId(JSONArray a) throws JSONException {
@@ -115,6 +118,7 @@ public class WatchService extends Service {
     }
     private static PendingIntent opens(Context c, Pcs.One pc, JSONObject chat, int code) {
         Intent i = new Intent(c, MainActivity.class).setAction("app.bionicphone.OPEN").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        i.putExtra("from", Pcs.intentSecret(c.getSharedPreferences("pc", MODE_PRIVATE)));
         if (pc != null) i.putExtra("pc", pc.id);
         if (chat != null && chat.has("id")) i.putExtra("chat", chat.toString());
         return PendingIntent.getActivity(c, code, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -142,6 +146,6 @@ public class WatchService extends Service {
             }
         nm.notify(code, b.build());
     }
-    @Override public void onTimeout(int startId, int type) { running = false; stopSelf(); }
-    @Override public void onDestroy() { running = false; alive = false; super.onDestroy(); }
+    @Override public void onTimeout(int startId, int type) { running = false; synchronized (workers) { for (Thread t : workers) t.interrupt(); } stopSelf(startId); }
+    @Override public void onDestroy() { running = false; alive = false; synchronized (workers) { for (Thread t : workers) t.interrupt(); } super.onDestroy(); }
 }

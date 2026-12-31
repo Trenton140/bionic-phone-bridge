@@ -17,6 +17,7 @@ static class GpuTemps {
     }
     [DllImport("nvapi64.dll", EntryPoint = "nvapi_QueryInterface", CallingConvention = CallingConvention.Cdecl)] static extern IntPtr Query(uint id);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int Init();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int Unload();
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int Enum([Out] IntPtr[] gpus, out int count);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int Read(IntPtr gpu, ref Sensors s);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Ansi)] delegate int FullName(IntPtr gpu, [MarshalAs(UnmanagedType.LPStr)] StringBuilder name);
@@ -28,14 +29,12 @@ static class GpuTemps {
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int Fill(IntPtr gpu, [In, Out] uint[] data);
     // Fans, as in LibreHardwareMonitor: status is 10 numbers, then 13 for each fan; info is 11 numbers, then 12 for each fan.
     // Many laptops run the fans themselves, so NVIDIA's driver lists none and nothing is added.
-    static string Fans(bool talk) {
+    static string Fans(IntPtr gpu, bool talk) {
         try {
-            IntPtr[] gpus = new IntPtr[64]; int n;
-            if (Get<Init>(0x0150E828)() != 0 || Get<Enum>(0xE5AC921F)(gpus, out n) != 0 || n < 1) return "";
             uint[] now = new uint[426], info = new uint[395];
             now[0] = 1704u | 1u << 16; info[0] = 1580u | 1u << 16;
-            int got = Get<Fill>(0x35AED5E8)(gpus[0], now), known = -1;
-            try { known = Get<Fill>(0xFB85B01E)(gpus[0], info); } catch { }
+            int got = Get<Fill>(0x35AED5E8)(gpu, now), known = -1;
+            try { known = Get<Fill>(0xFB85B01E)(gpu, info); } catch { }
             if (talk) Console.WriteLine("fan status " + got + ", fans " + now[1] + ", fan info " + known + ", fans " + info[2]);
             if (got != 0) return "";
             string s = "";
@@ -53,29 +52,39 @@ static class GpuTemps {
         bool ok = read(gpu, ref s) == 0; temps = s.Temps; return ok;
     }
     static int Main(string[] args) {
-        string fans = Fans(args.Length > 0);
-        try { Console.WriteLine(Temps(args) + "," + Battery() + fans); return 0; }
-        catch (Exception e) { Console.Error.WriteLine(e.Message); Console.WriteLine("0,0," + Battery() + fans); return 0; }
-    }
-    static string Temps(string[] args) {
-        const string none = "0,0";
-        {
-            if (Get<Init>(0x0150E828)() != 0) return none;
-            IntPtr[] gpus = new IntPtr[64]; int n;
-            if (Get<Enum>(0xE5AC921F)(gpus, out n) != 0 || n < 1) return none;
-            Read read = Get<Read>(0x65FE3AAD);
-            int[] t; int bit = 0;
-            while (bit < 32 && Try(read, gpus[0], 1u << bit, out t)) bit++;
-            if (bit == 0 || !Try(read, gpus[0], bit == 32 ? uint.MaxValue : (1u << bit) - 1, out t)) return none;
-            // Each card series keeps the memory junction in its own place (as in LibreHardwareMonitor). Blackwell cards have no hot spot here.
-            StringBuilder name = new StringBuilder(64);
-            try { Get<FullName>(0xCEEE8E9F)(gpus[0], name); } catch { }
-            string card = name.ToString();
-            int memory = card.Contains("RTX 50") ? 2 : card.Contains("RTX 40") ? 7 : 9;
-            double hot = card.Contains("RTX 50") ? 0 : t[1] / 256.0;
-            if (args.Length > 0) Console.WriteLine(card + ", memory sensor " + memory);
-            if (args.Length > 0) for (int i = 0; i < 32; i++) Console.Write((t[i] / 256.0).ToString("0.0", CultureInfo.InvariantCulture) + (i < 31 ? " " : "\n"));
-            return string.Format(CultureInfo.InvariantCulture, "{0:0.0},{1:0.0}", hot, t[memory] / 256.0);
+        bool inited = false;
+        string temps = "0,0", fans = "";
+        try {
+            if (Get<Init>(0x0150E828)() == 0) {
+                inited = true;
+                IntPtr[] gpus = new IntPtr[64]; int n;
+                if (Get<Enum>(0xE5AC921F)(gpus, out n) == 0 && n >= 1) {
+                    fans = Fans(gpus[0], args.Length > 0);
+                    temps = Temps(gpus[0], args);
+                }
+            }
+        } catch (Exception e) {
+            Console.Error.WriteLine(e.Message);
+        } finally {
+            if (inited) try { Get<Unload>(0xD22BDD7E)(); } catch { }
         }
+        Console.WriteLine(temps + "," + Battery() + fans);
+        return 0;
+    }
+    static string Temps(IntPtr gpu, string[] args) {
+        const string none = "0,0";
+        Read read = Get<Read>(0x65FE3AAD);
+        int[] t; uint mask = 0;
+        for (int bit = 0; bit < 32; bit++) if (Try(read, gpu, 1u << bit, out t)) mask |= 1u << bit;
+        if (mask == 0 || !Try(read, gpu, mask, out t)) return none;
+        // Each card series keeps the memory junction in its own place (as in LibreHardwareMonitor). Blackwell cards have no hot spot here.
+        StringBuilder name = new StringBuilder(64);
+        try { Get<FullName>(0xCEEE8E9F)(gpu, name); } catch { }
+        string card = name.ToString();
+        int memory = card.Contains("RTX 50") ? 2 : card.Contains("RTX 40") ? 7 : 9;
+        double hot = card.Contains("RTX 50") ? 0 : t[1] / 256.0;
+        if (args.Length > 0) Console.WriteLine(card + ", memory sensor " + memory);
+        if (args.Length > 0) for (int i = 0; i < 32; i++) Console.Write((t[i] / 256.0).ToString("0.0", CultureInfo.InvariantCulture) + (i < 31 ? " " : "\n"));
+        return string.Format(CultureInfo.InvariantCulture, "{0:0.0},{1:0.0}", hot, t[memory] / 256.0);
     }
 }

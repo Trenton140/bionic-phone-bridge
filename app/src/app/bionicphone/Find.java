@@ -23,13 +23,14 @@ final class Find {
         return out;
     }
     /** Asks for a while who is there. Each computer is reported once. Blocks, so not for the main thread. */
-    static void look(int ms, Each each) {
+    static void look(int ms, Each each) { look(ms, () -> false, each); }
+    static void look(int ms, java.util.function.BooleanSupplier stop, Each each) {
         Map<String, Seen> known = new HashMap<>();
         try (DatagramSocket s = new DatagramSocket()) {
             s.setBroadcast(true); s.setSoTimeout(250);
             byte[] ask = "BIONICPHONE?1".getBytes(StandardCharsets.US_ASCII), buf = new byte[1500];
             long end = System.nanoTime() + ms * 1_000_000L, next = 0;
-            while (System.nanoTime() < end) {
+            while (System.nanoTime() < end && !stop.getAsBoolean() && !Thread.currentThread().isInterrupted()) {
                 if (System.nanoTime() > next) { for (InetAddress a : everyone()) try { s.send(new DatagramPacket(ask, ask.length, a, Pcs.PORT)); } catch (Exception ignored) { } next = System.nanoTime() + 900_000_000L; }
                 try {
                     DatagramPacket p = new DatagramPacket(buf, buf.length); s.receive(p);
@@ -43,11 +44,12 @@ final class Find {
     }
     /** Where one known computer is now, or null. Its certificate is still checked before anything is sent to it. */
     static String where(String id, int ms) {
-        String[] at = new String[1];
-        Thread t = new Thread(() -> look(ms, s -> { if (id.startsWith(s.id)) at[0] = s.host; }));
+        java.util.concurrent.atomic.AtomicReference<String> at = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread t = new Thread(() -> look(ms, () -> at.get() != null, s -> { if (id.startsWith(s.id)) at.compareAndSet(null, s.host); }));
         t.start();
-        for (int i = 0; i < ms / 100 + 5 && at[0] == null && t.isAlive(); i++) try { Thread.sleep(100); } catch (InterruptedException e) { break; }
-        return at[0];
+        for (int i = 0; i < ms / 100 + 5 && at.get() == null && t.isAlive(); i++) try { Thread.sleep(100); } catch (InterruptedException e) { break; }
+        t.interrupt();
+        return at.get();
     }
     /** Sends the signal that wakes a computer (Wake on LAN). wake: [{ mac, to }]. */
     static boolean wake(JSONArray wake, List<String> hosts) {

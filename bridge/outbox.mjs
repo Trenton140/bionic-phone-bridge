@@ -2,11 +2,10 @@
 // Every message from the phone has its own key. When the phone asks again after losing the connection, it gets the first answer instead of sending twice.
 import fs from 'node:fs';
 import path from 'node:path';
-import { dataDir as dir } from './paths.mjs';
+import { dataDir as dir, writeJson as write } from './paths.mjs';
 
 const file = path.join(dir, 'outbox.json'), doneFile = path.join(dir, 'sent.json');
 const read = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
-const write = (f, v) => { fs.writeFileSync(f + '.new', JSON.stringify(v)); fs.renameSync(f + '.new', f); };
 let list = read(file, []).map(m => ({ ...m, sending: false, problem: m.sending ? 'unsure' : m.problem })); // cut off halfway: only the person can tell whether it arrived
 const done = new Map(read(doneFile, [])), going = new Map();
 
@@ -26,8 +25,9 @@ export const goesOut = id => waitingIn(id).some(m => !m.problem); // one that fa
 export const anyReady = () => list.some(m => !m.problem);
 export const filesInUse = () => new Set(list.flatMap(m => m.files.map(f => f.id)));
 export const view = id => waitingIn(id).map(m => ({ key: m.key, text: m.text, files: m.files.map(f => f.name), at: m.at, problem: m.problem ?? '', sending: !!m.sending }));
-export function add(m) { if (list.some(x => x.key === m.key)) return true; if (waitingIn(m.id).length >= 10) return false; list.push({ ...m, at: Date.now() }); write(file, list); return true; }
+export function add(m, keepAt = false) { if (list.some(x => x.key === m.key)) return true; if (waitingIn(m.id).length >= 10) return false; list.push({ ...m, at: keepAt && m.at ? m.at : Date.now() }); if (keepAt) list.sort((a, b) => (a.at ?? 0) - (b.at ?? 0)); write(file, list); return true; }
 export function remove(key) { const m = list.find(x => x.key === key); if (!m || m.sending) return null; list = list.filter(x => x !== m); write(file, list); return m; }
+export function dropPhone(by) { if (by == null) return 0; const n = list.length; list = list.filter(m => m.by !== by || m.sending); if (list.length !== n) write(file, list); return n - list.length; }
 export function retry(key) { const m = list.find(x => x.key === key); if (!m) return false; delete m.problem; delete m.tries; write(file, list); return true; }
 export function hold(id, why) { let n = 0; for (const m of waitingIn(id)) if (!m.sending) { m.problem = why; n++; } if (n) write(file, list); return n; }
 

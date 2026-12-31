@@ -1,6 +1,6 @@
 // Watches Bionic's own window: the answer being written, what the model is doing, and questions waiting for you.
 import crypto from 'node:crypto';
-import { connect, SendError } from './sender.mjs';
+import { connect, queued, SendError } from './sender.mjs';
 
 let link = null, opening = null, retryAt = 0;
 async function page() {
@@ -67,7 +67,7 @@ const snap = id => {
   const saying = wait?.querySelector('span:not([aria-hidden]):not([role=status])')?.innerText.trim() || '';
   const pick = modelBtn(box), words = leaves(pick), read = fits(saying, 'reading') ?? (fits(saying, 'readingPlain') != null ? '' : null), shell = shellBtn(box)?.textContent.trim() ?? '';
   return {
-    model: words[0] ?? '', level: T.levels[words[1]] ?? words[1] ?? '', title: pick?.title ?? '',
+    model: words[0] ?? '', level: T.levels[words[1]] ?? words[1] ?? '', title: pick?.title ?? '', aria: pick?.ariaLabel ?? '',
     working: stopping(label), text,
     doing: text ? 'Writing' : read != null ? ('Reading ' + read).trim() : draft.length ? 'Thinking' : '',
     ask: readAsk(box),
@@ -109,7 +109,7 @@ export async function answer(id, key, choice, detail = '') {
   const mine = { choice };
   answered.set(key, mine);
   if (answered.size > 100) answered.delete(answered.keys().next().value);
-  try { mine.done = press1(id, key, choice, detail); mine.done.catch(() => {}); return await mine.done; }
+  try { mine.done = queued(() => press1(id, key, choice, detail)); mine.done.catch(() => {}); return await mine.done; }
   catch (e) { answered.delete(key); throw e; }
 }
 async function press1(id, key, choice, detail) {
@@ -123,6 +123,11 @@ async function press1(id, key, choice, detail) {
     try { if (await go('detail') === 'ok') { await c.cmd('Input.insertText', { text: detail }); await wait(); } }
     finally { await c.cmd('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {}); }
   }
-  for (let i = 0; i < 16; i++) { if (await go('submit') === 'gone') return true; await wait(); }
+  await go('submit');
+  for (let i = 0; i < 16; i++) {
+    await wait();
+    const cur = await c.run(SNAP, id);
+    if (!cur?.ask || JSON.stringify(cur.ask) !== expected) return true;
+  }
   throw new SendError('unsure');
 }

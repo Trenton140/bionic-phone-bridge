@@ -81,7 +81,7 @@ async function look0() {
   try {
     const { data } = await (await fetch(lmServer() + '/api/v0/models', { signal: AbortSignal.timeout(3000) })).json();
     const loaded = data.filter(m => m.state === 'loaded');
-    learn(loaded.map(m => [m.id, m.loaded_context_length]));
+    learn(loaded.map(m => [strip(m.id), m.loaded_context_length]));
     let ids = loaded.filter(m => m.type !== 'embeddings').map(m => strip(m.id));
     // One that isn't in the list is new here, or belongs to another computer.
     if (ids.some(k => !MODELS[k])) { await findModels(); ids = ids.filter(k => MODELS[k]); }
@@ -145,7 +145,7 @@ export const startServer = async () => !(await run(lms, ['server', 'start', '--p
 async function load(key) {
   const m = MODELS[key], others = seen?.loaded.filter(k => k !== key) ?? [];
   // Checked before anything is unloaded, so you never end up without a model for nothing.
-  if (others.length) { if (!m.launcher && !machine.launcher && !m.need) { const low = await fits(key, others.reduce((n, k) => n + (MODELS[k]?.sizeGB ?? 0), 0)); if (low.length) return { code: 'memory', low }; } const p = await unload(); if (p) return p; }
+  if (others.length) { if (!m.launcher && !machine.launcher) { const low = await fits(key, others.reduce((n, k) => n + (MODELS[k]?.sizeGB ?? 0), 0)); if (low.length) return { code: 'memory', low }; } const p = await unload(); if (p) return p; }
   const launcher = m.launcher ?? machine.launcher;
   if (launcher) { // a PowerShell script of your own
     const { err, out } = await run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', launcher, ...(m.launcher ? [] : ['-Model', key])], 300000);

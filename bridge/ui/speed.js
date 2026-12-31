@@ -13,7 +13,7 @@ function speedRow(s, go) {
   const b = el('button', 'speedRow tap'), words = el('span', '', (s.state === 'writing' ? 'Speed now' : 'Last speed') + (s.model && s.model !== status?.model?.name ? `, ${s.model}` : '')), v = el('b', 'num', s.speed == null ? '–' : String(Math.round(s.speed)));
   v.append(el('small', '', ' tokens/s')); words.append(v); b.append(words);
   const r = s.recent, box = SVG('svg', { class: 'spark', viewBox: '0 0 100 34', preserveAspectRatio: 'none', 'aria-hidden': 'true' });
-  if (r.length > 1) { const top = Math.max(...r) * 1.08; box.append(SVG('path', { class: 'plot', d: 'M' + r.map((y, i) => `${(i / (r.length - 1) * 100).toFixed(1)} ${(33 - y / top * 31).toFixed(1)}`).join('L') })); }
+  if (r.length > 1) { const top = (Math.max(...r) * 1.08) || 1; box.append(SVG('path', { class: 'plot', d: 'M' + r.map((y, i) => `${(i / (r.length - 1) * 100).toFixed(1)} ${(33 - y / top * 31).toFixed(1)}`).join('L') })); }
   b.append(box, icon('next')); b.setAttribute('aria-label', `Speed, ${s.speed == null ? 'not measured yet' : Math.round(s.speed) + ' tokens per second'}. Open the speed screen`);
   b.onclick = go;
   return b;
@@ -110,10 +110,11 @@ function compare(d) {
 }
 
 function chart(d) {
-  const box = el('div', 'chart'), W = Math.max(240, $('speedBody').clientWidth - 24 - 32), H = 190, L = 30, R = 8, T = 10, B = 24;
+  const box = el('div', 'chart'), W = Math.max(240, ($('speedBody').clientWidth || 0) - 24 - 32), H = 190, L = 30, R = 8, T = 10, B = 24;
   const marks = d.points ?? d.bars.map(b => [b[0] + d.step / 2, b[1], b]);
   const max = Math.max(10, ...marks.map(p => p[1])), step = [5, 10, 20, 25, 50, 100, 200, 500].find(s => max / s <= 4.2) ?? 1000, top = Math.ceil(max / step) * step;
-  const x = t => L + (t - d.from) / (d.to - d.from) * (W - L - R), y = v => T + (1 - v / top) * (H - T - B);
+  const span = Math.max(1, d.to - d.from);
+  const x = t => L + (t - d.from) / span * (W - L - R), y = v => T + (1 - v / top) * (H - T - B);
   const svg = SVG('svg', { viewBox: `0 0 ${W} ${H}`, 'aria-hidden': 'true' });
   for (let v = 0; v <= top; v += step) svg.append(SVG('line', { x1: L, x2: W - R, y1: y(v), y2: y(v) }), SVG('text', { x: L - 8, y: y(v) + 4, 'text-anchor': 'end' }, v));
   // times along the bottom

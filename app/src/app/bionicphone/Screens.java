@@ -9,7 +9,7 @@ import java.util.*;
 final class Screens {
     static final String[] FILES = {"page.html", "text.js", "net.js", "speed.js", "more.js", "talk.js", "extras.js", "app.js"};
     private static File dir(Context c, String id) { return new File(c.getFilesDir(), "screens/" + id.substring(0, 16)); }
-    static WebResourceResponse get(Context c, Pcs.One pc, String path) {
+    static synchronized WebResourceResponse get(Context c, Pcs.One pc, String path) {
         String f = "/".equals(path) ? "page.html" : path.substring(1);
         if (!Arrays.asList(FILES).contains(f)) return null;
         InputStream in = null;

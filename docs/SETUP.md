@@ -36,7 +36,7 @@ To add another PC, install the bridge there too. In the app, tap the computer's 
 
 ## Use it away from home
 
-Use a VPN into your home network, such as WireGuard, Tailscale, or your router's own. **Don't forward the port on your router.**
+Either use the built-in **[end-to-end encrypted blind relay](REMOTE.md)** (no VPN, no port forwarding — works over mobile data and behind CGNAT), or use a VPN into your home network such as WireGuard, Tailscale, or your router's own. **Don't forward the port on your router.**
 
 1. On your PC, open the menu next to the clock and turn on **Settings > Allow phones that come in through a VPN**.
 2. Connect the VPN on your phone. The app finds your PC at any address it has.

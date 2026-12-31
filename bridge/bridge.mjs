@@ -27,7 +27,8 @@ import * as outbox from './outbox.mjs';
 import * as uploads from './uploads.mjs';
 import * as labels from './labels.mjs';
 import { rollBack, fork, carryOn, setShell, SHELL } from './controls.mjs';
-import { machine, setMachine } from './machine.mjs';
+import { machine, setMachine, normalizeRelay, DEFAULT_RELAY } from './machine.mjs';
+import { createTunnel } from './tunnel.mjs';
 import * as carry from './carryon.mjs';
 import { VERSION, here, dataDir, lmHome, readJson, writeJson } from './paths.mjs';
 import { identity } from './cert.mjs';
@@ -64,7 +65,15 @@ if (fs.existsSync(phonesFile)) {
 }
 const savePhones = () => writeJson(phonesFile, phones, 2);
 const phoneList = me => phones.map(p => ({ id: p.id, name: p.name, added: p.added ?? null, seen: p.seen ?? null, here: p === me }));
-function unpair(id) { const n = phones.length; phones = phones.filter(p => p.id !== id); if (phones.length === n) return false; savePhones(); console.log(`${new Date().toLocaleTimeString()}  A phone was removed`); return true; }
+function unpair(id) {
+  const n = phones.length; phones = phones.filter(p => p.id !== id);
+  if (phones.length === n) return false;
+  savePhones(); tunnel?.syncPhones();
+  const dropped = outbox.dropPhone(id), hadBackup = !!backup; if (hadBackup) dropBackup(); // a removed phone must not keep a queued message or a way back in
+  const extra = hadBackup ? (dropped ? `, cleared ${dropped} queued and the backup code` : ', cleared the backup code') : (dropped ? `, cleared ${dropped} queued` : '');
+  console.log(`${new Date().toLocaleTimeString()}  A phone was removed` + extra);
+  return true;
+}
 
 // ---- pairing: a one-time 10-character code, valid for 10 minutes ----
 const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -108,7 +117,7 @@ const addresses = () => cards().map(a => a.address);
 const wake = () => cards().filter(a => virtual(a) === 0 && a.mac !== '00:00:00:00:00:00').slice(0, 4).map(a => ({ mac: a.mac, to: a.address.split('.').map((x, i) => +x & +a.netmask.split('.')[i] | ~a.netmask.split('.')[i] & 255).join('.') }));
 
 // ---- reading Bionic's chats ----
-const isId = s => typeof s === 'string' && /^[\w-]{1,64}$/.test(s);
+const isId = s => typeof s === 'string' && /^[\w-]{1,64}$/.test(s) && s !== '__proto__' && s !== 'constructor' && s !== 'prototype';
 function projects() {
   const file = path.join(lmHome, 'apps/bionic/.internal/projects-registry.json');
   if (!fs.existsSync(file)) return []; // Bionic has no projects yet
@@ -378,16 +387,20 @@ function chat(projectId, sessionId, since) {
 const FILES = /<user-attachment>[\s\S]*?<\/user-attachment>/g;
 const sentFiles = t => (t.match(FILES) ?? []).map(b => { const p = /<path>([^<]+)<\/path>/.exec(b)?.[1] ?? ''; return { path: p, name: /<(?:name|filename)>([^<]+)</.exec(b)?.[1] ?? path.basename(p) }; }).filter(f => f.path && !PICTURES[path.extname(f.path).toLowerCase()]);
 const withoutFiles = t => t.replace(moved.BLOCK, '').replace(FILES, '').trim();
-const scratch = path.join(lmHome, 'scratchpads') + path.sep, PICTURES = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' };
+const scratch = path.join(lmHome, 'scratchpads') + path.sep, scratchLower = scratch.toLowerCase(), PICTURES = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' };
+const inScratch = p => { const r = path.resolve(p); return (process.platform === 'win32' ? r.toLowerCase().startsWith(scratchLower) : r.startsWith(scratch)); };
 function photoPaths(e) {
   if (e.type !== 'message' || e.message.role !== 'user' || !e.message.parts.some(p => p.type === 'image')) return [];
-  return (partText(e.message.parts).match(FILES) ?? []).map(b => path.resolve(/<path>([^<]+)<\/path>/.exec(b)?.[1] ?? '')).filter(f => f.startsWith(scratch) && PICTURES[path.extname(f).toLowerCase()]);
+  return (partText(e.message.parts).match(FILES) ?? []).map(b => path.resolve(/<path>([^<]+)<\/path>/.exec(b)?.[1] ?? '')).filter(f => inScratch(f) && PICTURES[path.extname(f).toLowerCase()]);
 }
 const oneEntry = (projectId, sessionId, entry) => openSession(projectId, sessionId, (db, s) => {
   if (!s.head) return null;
-  const all = db.prepare(CHAIN).all(s.head, 3000).map(r => r.entry_json).find(j => j.startsWith(`{"id":"${entry}"`));
-  const e = all ? JSON.parse(all) : null;
-  return e?.type === 'redirect' ? JSON.parse(db.prepare('SELECT entry_json j FROM chat_entries WHERE id = ?').get(e.to)?.j ?? 'null') : e;
+  for (const r of db.prepare(CHAIN).all(s.head, 3000)) {
+    if (!r.entry_json.includes(entry)) continue;
+    const e = JSON.parse(r.entry_json);
+    if (e?.id === entry) return e.type === 'redirect' ? JSON.parse(db.prepare('SELECT entry_json j FROM chat_entries WHERE id = ?').get(e.to)?.j ?? 'null') : e;
+  }
+  return null;
 });
 function changes(projectId, sessionId, entry, n) {
   const f = oneEntry(projectId, sessionId, entry)?.files?.[n];
@@ -415,16 +428,36 @@ const chatFile = (projectId, sessionId, asked) => {
   if (!root || !openSession(projectId, sessionId, () => true)) return null;
   let f = findFile(root, asked);
   if (!f && path.isAbsolute(asked ?? '')) { // files you sent, and files the model attached to its answer, may be elsewhere. Only those exact files.
-    const want = path.resolve(asked).toLowerCase(), ok = openSession(projectId, sessionId, (db, s) => db.prepare(CHAIN).all(s.head, 3000).some(r => /user-attachment|attach_file|"type":"redirect"/.test(r.entry_json) && (e => e?.type === 'message' && e.message.parts.some(x =>
-      x.type === 'toolCallRequest' && x.name === 'attach_file' && typeof x.parameters?.path === 'string' && path.isAbsolute(x.parameters.path) && path.resolve(x.parameters.path).toLowerCase() === want
-      || e.message.role === 'user' && x.type === 'text' && sentFiles(x.text ?? '').some(a => path.resolve(a.path).startsWith(scratch) && path.resolve(a.path).toLowerCase() === want)))((e => e.type === 'redirect' ? JSON.parse(db.prepare('SELECT entry_json j FROM chat_entries WHERE id = ?').get(e.to)?.j ?? 'null') : e)(JSON.parse(r.entry_json)))));
-    if (ok) { root = path.dirname(path.resolve(asked)); f = findFile(root, path.basename(asked)); }
+    const want = path.resolve(asked).toLowerCase();
+    const kind = openSession(projectId, sessionId, (db, s) => {
+      const requested = new Set(), approved = new Set(); let scratch = false;
+      for (const r of db.prepare(CHAIN).all(s.head, 3000)) {
+        if (!/user-attachment|attach_file|bionic-attached|"type":"redirect"/.test(r.entry_json)) continue;
+        const rawE = JSON.parse(r.entry_json);
+        const e = rawE.type === 'redirect' ? JSON.parse(db.prepare('SELECT entry_json j FROM chat_entries WHERE id = ?').get(rawE.to)?.j ?? 'null') : rawE;
+        if (e?.type !== 'message') continue;
+        for (const x of e.message.parts ?? []) {
+          if (x.type === 'toolCallRequest' && x.name === 'attach_file' && typeof x.parameters?.path === 'string' && path.isAbsolute(x.parameters.path) && path.resolve(x.parameters.path).toLowerCase() === want) requested.add(x.uniqueToolCallId);
+          else if (x.type === 'toolCallResult' && requested.has(x.uniqueToolCallId) && /bionic-attached:\/\//.test(resultText(x))) approved.add(x.uniqueToolCallId);
+          else if (e.message.role === 'user' && x.type === 'text' && sentFiles(x.text ?? '').some(a => inScratch(a.path) && path.resolve(a.path).toLowerCase() === want)) scratch = true;
+        }
+      }
+      return approved.size > 0 ? 'attached' : scratch ? 'scratch' : false;
+    });
+    // A file you sent yourself is served from where it sits. A file the model attached is served only if it is inside this chat's work folder, so a phone can't pull a file from elsewhere on the PC.
+    if (kind === 'scratch') { root = path.dirname(path.resolve(asked)); f = findFile(root, path.basename(asked)); }
+    else if (kind === 'attached') {
+      try {
+        const base = fs.realpathSync.native(root), full = fs.realpathSync.native(path.resolve(asked));
+        if (full.toLowerCase() === base.toLowerCase() || full.toLowerCase().startsWith(base.toLowerCase() + path.sep)) f = findFile(path.dirname(full), path.basename(full));
+      } catch { /* gone */ }
+    }
   }
   return f && { root, ...f };
 };
 // Always sent as a download, so a page the model wrote can never run as part of this app.
 function sendFile(res, name, type, body, size, extra = {}, code = 200) {
-  res.writeHead(code, { ...headers, ...extra, ...headers, 'content-security-policy': "default-src 'none'; sandbox", 'content-type': type, 'content-length': size, 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16))}` });
+  res.writeHead(code, { ...extra, ...headers, 'content-security-policy': "default-src 'none'; sandbox", 'content-type': type, 'content-length': size, 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16))}` });
   if (res.req.method === 'HEAD') return res.end();
   if (Buffer.isBuffer(body)) return res.end(body);
   body.on('error', () => res.destroy()); res.on('close', () => body.destroy()); body.pipe(res);
@@ -468,7 +501,7 @@ function newestLog() {
   const files = [];
   for (const dir of logDirs) {
     for (const f of fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }) : [])
-      if (f.endsWith('.log')) { const full = path.join(dir, f); files.push([fs.statSync(full).mtimeMs, full]); }
+      if (f.endsWith('.log')) { const full = path.join(dir, f); try { files.push([fs.statSync(full).mtimeMs, full]); } catch { /* rotated */ } }
   }
   return files.sort((a, b) => b[0] - a[0])[0]?.[1];
 }
@@ -514,7 +547,10 @@ function pollGpu() {
   });
   execFile('nvidia-smi', ['--query-gpu=power.draw,power.limit,memory.used,memory.total,utilization.gpu,temperature.gpu', '--format=csv,noheader,nounits'], { windowsHide: true, timeout: 5000 }, (err, out) => {
     polling--;
-    if (!err) { const [watts, limit, used, total, use, temp] = out.trim().split('\n')[0].split(',').map(Number); /* with several cards, the first one */ gpu = { watts: watts >= 0 ? Math.round(watts) : null, limit: Math.round(limit), usedGB: +(used / 1024).toFixed(1), totalGB: Math.round(total / 1024), use, temp: Math.round(temp) }; if (!(limit > 0)) gpu.limit = machine.gpuWatts ?? null; }
+    if (!err) {
+      const [watts, limit, used, total, use, temp] = out.trim().split('\n')[0].split(',').map(s => { const n = Number(s); return Number.isFinite(n) ? n : NaN; }); /* with several cards, the first one */
+      gpu = { watts: watts >= 0 ? Math.round(watts) : null, limit: limit > 0 ? Math.round(limit) : machine.gpuWatts ?? null, usedGB: Number.isFinite(used) ? +(used / 1024).toFixed(1) : null, totalGB: Number.isFinite(total) ? Math.round(total / 1024) : null, use: Number.isFinite(use) ? use : null, temp: Number.isFinite(temp) ? Math.round(temp) : null };
+    }
   });
 }
 const SCRIPTS = ['text.js', 'net.js', 'speed.js', 'more.js', 'talk.js', 'extras.js', 'app.js'];
@@ -528,22 +564,29 @@ const checkSend = async () => {
 };
 let startedAt = 0; // when Bionic was last opened from here
 let lastAsk = 0;
-setInterval(() => { if (Date.now() - lastAsk < 15000) pollGpu(); }, 4000).unref();
-setInterval(() => { if (Date.now() - lastAsk < 15000) { checkSend(); look(); } }, 5000).unref();
+const timers = [];
+const trackTimer = t => { t.unref?.(); timers.push(t); return t; };
+const stopTimers = () => { for (const t of timers) clearInterval(t); timers.length = 0; };
+process.on('uncaughtException', e => console.error(new Date().toISOString(), 'uncaught', e?.stack || e?.message || e));
+process.on('unhandledRejection', e => console.error(new Date().toISOString(), 'unhandled', e?.stack || e?.message || e));
+process.once('SIGINT', () => { tunnel?.close(); stopTimers(); server.close(); process.exit(0); });
+process.once('SIGTERM', () => { tunnel?.close(); stopTimers(); server.close(); process.exit(0); });
+trackTimer(setInterval(() => { if (Date.now() - lastAsk < 15000) pollGpu(); }, 4000));
+trackTimer(setInterval(() => { if (Date.now() - lastAsk < 15000) { checkSend(); look(); } }, 5000));
 // Runs whether or not the phone is connected. Anything still going on in a chat counts as use.
 const watchIdle = async () => { try { await idleCheck(status(false).busy || chats().some(c => c.working) || (await questions()).length > 0); } catch (e) { console.error('idle check', e.message); } };
-setInterval(watchIdle, Math.min(60000, (Number(process.env.BIONIC_PHONE_IDLE_MIN) || 30) * 10000)).unref();
-setInterval(async () => { if (Date.now() - lastAsk < 15000) asked = await questions(); }, 2000).unref();
+trackTimer(setInterval(watchIdle, Math.min(60000, (Number(process.env.BIONIC_PHONE_IDLE_MIN) || 30) * 10000)));
+trackTimer(setInterval(async () => { if (Date.now() - lastAsk < 15000) asked = await questions(); }, 2000));
 // Also without the phone: a chat that was cut off because it was full gets one message to carry on. Only with "carryOn": true in settings.json, because it writes by itself.
 const watchFull = async () => {
-  if (settings.carryOn !== true) return;
+  if (settings.carryOn !== true || sendingCount > 0) return;
   try {
     const lately = projects().flatMap(p => withDb(p.db, db => db.prepare('SELECT session_id id, committed_head_entry_id head FROM sessions WHERE is_transient = 0 AND parent_session_id IS NULL AND committed_head_entry_id IS NOT NULL AND updated_timestamp > ?').all(Date.now() - 600000)).map(r => ({ ...r, project: p.id, db: p.db })));
     if (lately.length) await carry.check({ chats: lately, open: withDb, limits: Object.keys(MODELS).map(contextOf), asking: async id => (await questions()).some(q => q.id === id), waiting: outbox.goesOut,
       send: (project, id, text, still) => sendMessage(project, id, text, [], s => { const m = byLabel(s.model.split('\n')[0].trim(), s.title); return still() && (!m || isLoaded(m)); }) });
   } catch (e) { console.error('carry on', e.message); }
 };
-setInterval(watchFull, 30000).unref();
+trackTimer(setInterval(watchFull, 30000));
 function status(asking = true) {
   if (asking && Date.now() - lastAsk > 15000) { pollGpu(); checkSend(); look(); }
   if (asking) lastAsk = Date.now();
@@ -551,15 +594,17 @@ function status(asking = true) {
   let busy = false, context = contextOf(model.key);
   const file = newestLogNow();
   if (file) {
-    const size = fs.statSync(file).size, len = Math.min(size, 200000), buf = Buffer.alloc(len);
-    const fd = fs.openSync(file, 'r');
-    try { fs.readSync(fd, buf, 0, len, size - len); } finally { fs.closeSync(fd); }
-    for (const l of buf.toString('utf8').split('\n')) {
-      let m;
-      if (/launch_slot_: .*processing task/.test(l)) busy = true;
-      else if (/release: id .*stop processing/.test(l) || /Unloading model/.test(l)) busy = false;
-      else if ((m = /n_ctx_slot = (\d+)/.exec(l))) context = +m[1];
-    }
+    try {
+      const size = fs.statSync(file).size, len = Math.min(size, 200000), buf = Buffer.alloc(len);
+      const fd = fs.openSync(file, 'r');
+      try { fs.readSync(fd, buf, 0, len, size - len); } finally { fs.closeSync(fd); }
+      for (const l of buf.toString('utf8').split('\n')) {
+        let m;
+        if (/launch_slot_: .*processing task/.test(l)) busy = true;
+        else if (/release: id .*stop processing/.test(l) || /Unloading model/.test(l)) busy = false;
+        else if ((m = /n_ctx_slot = (\d+)/.exec(l))) context = +m[1];
+      }
+    } catch { /* log rotated */ }
   }
   return { pc: { name: machine.name, backup: backup?.made ?? 0, answers: machine.answers === true, moves: true, awake: machine.keepAwake, context: contextOf(model.key), room: roomLeft(), threads: threadRooms() }, busy, context, ram: { usedGB: +((os.totalmem() - os.freemem()) / 2 ** 30).toFixed(1), totalGB: Math.round(os.totalmem() / 2 ** 30) }, gpu: gpu && { ...gpu, ...temps }, cpuFan, battery, model, voice: { key: hasKey(), on: settings.geminiVoice, voices: VOICES, local: localVoice() }, speed: { ...liveSpeed(loadedName() ?? undefined), model: loadedName() ?? lastModel() }, canSend: sendReady, bionic: bionic.state, version: VERSION, ui: uiVersion() };
 }
@@ -568,10 +613,11 @@ function status(asking = true) {
 function follow(req, res, project, id) {
   res.writeHead(200, { ...headers, 'content-type': 'text/event-stream; charset=utf-8' });
   const tell = d => res.write(`data: ${JSON.stringify(d)}\n\n`);
-  let open = true, compacting = false, last = '', text = '', version = '', beat = Date.now(), n = 0, queued = '';
-  req.on('close', () => { open = false; });
+  let open = true, compacting = false, last = '', text = '', version = '', beat = Date.now(), n = 0;
+  res.on('close', () => { open = false; });
   (async () => {
     while (open) {
+      if (!whoIs(req)) { open = false; break; } // a removed phone's stream stops at once
       const s = await liveChat(id), out = {};
       if (n++ % 3 === 0) { const v = openSession(project, id, (db, x) => { compacting = isCompacting(db, id, x.t); return `${x.head}.${x.t}.${moved.waitingFor(id)?.id ?? ''}${queueMark(id)}`; }) ?? ''; if (v !== version) out.version = version = v; }
       if (s?.working && compacting && !s.ask) { if (n % 8 === 0) catchUp(logDirs); s.doing = compactingWords(); }
@@ -584,7 +630,7 @@ function follow(req, res, project, id) {
       lastAsk = Date.now();
       await new Promise(r => setTimeout(r, s?.working ? 120 : 400));
     }
-  })().catch(e => { console.error('live view', e.message); res.end(); });
+  })().catch(e => { console.error('live view', e.message); if (!res.writableEnded) res.end(); });
 }
 
 // ---- web server ----
@@ -600,9 +646,16 @@ const send = (res, code, body, type = 'application/json; charset=utf-8') => {
   res.writeHead(code, { ...headers, 'content-type': type, 'content-length': b.length, ...(res.keep ? { 'cache-control': res.keep } : {}), ...(small ? { 'content-encoding': 'gzip' } : {}) });
   res.end(b);
 };
-const readBody = (req, most = 40000) => new Promise((ok, no) => {
-  let b = ''; req.setEncoding('utf8'); req.on('data', d => { b += d; if (b.length > most) { no(new Error('too big')); req.destroy(); } });
-  req.on('end', () => { try { ok(JSON.parse(b)); } catch (e) { no(e); } }); req.on('error', no);
+const readBody = (req, most = 40000, timeoutMs = 30000) => new Promise((ok, no) => {
+  let b = '', done = false;
+  const finish = (fn, v) => { if (done) return; done = true; clearTimeout(timer); fn(v); };
+  const timer = setTimeout(() => { finish(no, new Error('timeout')); req.destroy(); }, timeoutMs);
+  timer.unref?.();
+  req.setEncoding('utf8');
+  req.on('data', d => { b += d; if (b.length > most) { finish(no, new Error('too big')); req.destroy(); } });
+  req.on('end', () => { try { finish(ok, JSON.parse(b)); } catch (e) { finish(no, e); } });
+  req.on('error', e => finish(no, e));
+  req.on('aborted', () => finish(no, new Error('cut off')));
 });
 const whoIs = req => {
   const token = /(?:^|;\s*)bp=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie ?? '')?.[1];
@@ -611,18 +664,21 @@ const whoIs = req => {
   return phones.find(p => same(p.hash, h)) ?? null;
 };
 
-let lastSend = 0, lastPhone = 0, bionicData = false; // bionicData: Bionic's files don't look the way this bridge knows them
+let lastSend = 0, lastPhone = 0, bionicData = false, sendingCount = 0; // bionicData: Bionic's files don't look the way this bridge knows them
 // Sends one message, from the phone's message box or from the waiting list.
-async function sendNow({ project, id, text, photos = [], files = [], model, level, shell, inProject }) {
+async function sendNow({ project, id, text, photos = [], files = [], model, level, shell, inProject, viaTunnel }) {
   const no = (error, more = {}) => ({ code: 409, body: { error, ...more } });
   await look();
   const h = project === 'moved' ? moved.handoff(id) : moved.waitingFor(id);
   if (project === 'moved' && !h?.waiting) return no('notlisted');
   const isNew = id === 'new' || project === 'moved';
   if (isNew && !modelState().canAnswer) return no('unloaded'); // otherwise LM Studio would load it without the memory check
+  // From away, without the remote-approval switch, don't feed a chat that is already set to auto-approve: that would run commands with no approval.
+  if (!isNew && viaTunnel && !mayApprove(viaTunnel) && !(shell && autoApproves(shell))) { const cur = await liveChat(id); if (cur && autoApproves(cur.shell)) return { code: 403, body: { error: 'answersoff' } }; }
   if (Date.now() - lastSend < 1500) await new Promise(r => setTimeout(r, 1500));
   if (!files.every(uploads.complete)) return no('nofile');
   lastSend = Date.now();
+  sendingCount++;
   const things = [...photos.map((data, i) => ({ name: `phone-photo-${i + 1}.jpg`, type: 'image/jpeg', data })), ...files.map(uploads.take)];
   let sent = id, needs = null, home = null;
   // A chat with a model on this computer needs that model in memory. One in the cloud can always go.
@@ -646,7 +702,7 @@ async function sendNow({ project, id, text, photos = [], files = [], model, leve
     if (e.code === 'othermodel') { lastSend = 0; return no('othermodel', { model: needs, id: sent }); }
     console.log(`${new Date().toLocaleTimeString()}  Message not sent (${e.code ?? e.message})`);
     return no(e.code ?? 'failed');
-  }
+  } finally { sendingCount--; }
   console.log(`${new Date().toLocaleTimeString()}  Message sent from your phone`);
   uploads.drop(files);
   if (isNew) for (let i = 0; i < 20 && !(home = homeOf(sent)); i++) await new Promise(r => setTimeout(r, 150));
@@ -654,39 +710,129 @@ async function sendNow({ project, id, text, photos = [], files = [], model, leve
   return { code: 200, body: { ok: true, id: sent, project: home?.id ?? inProject ?? project } };
 }
 // Whether this chat's model can answer now: it is loaded, or it runs in the cloud.
-async function canGo(id) { await look(); if (modelState().canAnswer) return true; const s = await liveChat(id); return !!s?.model && !byLabel(s.model, s.title) && !remote(s.title); }
+async function canGo(id) { await look(); if (modelState().canAnswer) return true; const s = await liveChat(id); return !!s?.model && !byLabel(s.model, s.title) && !remote(s.aria || s.title); }
 const workingNow = (project, id) => openSession(project, id, (db, s) => !!s.head && isWorking(db, s.head, s.t)) ?? false;
 // Messages written while the model was working go out when that chat is free again.
-setInterval(() => { if (outbox.anyReady()) outbox.deliverWaiting(async m => {
+trackTimer(setInterval(() => { if (outbox.anyReady() && sendingCount === 0) outbox.deliverWaiting(async m => {
   if (workingNow(m.project, m.id)) return false;
   if (openSession(m.project, m.id, (db, x) => /"type":"interrupted"/.test(db.prepare('SELECT entry_json j FROM chat_entries WHERE id = ?').get(x.head)?.j ?? ''))) { outbox.hold(m.id, 'stopped'); return false; }
   const s = await liveChat(m.id); // Bionic's window knows first
   return !s?.working && !s?.ask;
-}, async m => (await sendNow(m)).body).catch(e => console.error('waiting messages', e.message)); }, 2500).unref();
+}, async m => (await sendNow(m)).body).catch(e => console.error('waiting messages', e.message)); }, 2500));
 const POSTS = ['/api/talk', '/api/speak', '/api/addons', '/api/pc', '/api/unpair', '/api/send', '/api/stop', '/api/model', '/api/answer', '/api/chat-settings', '/api/voice', '/api/import', '/api/moved-remove', '/api/move-prepare', '/api/move-cancel', '/api/backup-code', '/api/queue', '/api/edit', '/api/fork', '/api/continue', '/api/label', '/api/upload'];
-const readRaw = (req, most) => new Promise((ok, no) => { const all = []; let n = 0; req.on('data', d => { all.push(d); if ((n += d.length) > most) { no(new Error('too big')); req.destroy(); } }); req.on('end', () => ok(Buffer.concat(all))); req.on('error', no); req.on('aborted', () => no(new Error('cut off'))); });
+const readRaw = (req, most, timeoutMs = 60000) => new Promise((ok, no) => {
+  const all = []; let n = 0, done = false;
+  const finish = (fn, v) => { if (done) return; done = true; clearTimeout(timer); fn(v); };
+  const timer = setTimeout(() => { finish(no, new Error('timeout')); req.destroy(); }, timeoutMs);
+  timer.unref?.();
+  req.on('data', d => { all.push(d); if ((n += d.length) > most) { finish(no, new Error('too big')); req.destroy(); } });
+  req.on('end', () => finish(ok, Buffer.concat(all)));
+  req.on('error', e => finish(no, e));
+  req.on('aborted', () => finish(no, new Error('cut off')));
+});
+let tunnelPort = 0;
+const PC_RELAY_SECRET = crypto.createHmac('sha256', ownKey).update('bionic-relay-pc-v1|' + fingerprint).digest('hex');
+let tunnel = null, relayState = 'off';
+function dispatchTunneled(reqMeta, phone, sink) {
+  const fwdHeaders = {};
+  for (const [k, v] of Object.entries(reqMeta.headers)) {
+    if (['host', 'connection', 'keep-alive', 'transfer-encoding', 'content-length', 'expect', 'te', 'trailer', 'upgrade', 'sec-websocket-key', 'x-bionic-tunnel', 'x-bionic-phone-id'].includes(k)) continue;
+    fwdHeaders[k] = v;
+  }
+  fwdHeaders.host = `127.0.0.1:${tunnelPort}`;
+  fwdHeaders['x-bionic-phone-id'] = phone.id;
+  const r = https.request({
+    hostname: '127.0.0.1',
+    port: tunnelPort,
+    path: reqMeta.path,
+    method: reqMeta.method,
+    headers: fwdHeaders,
+    rejectUnauthorized: false,
+    checkServerIdentity: (_host, certInfo) => {
+      const got = crypto.createHash('sha256').update(certInfo.raw).digest('hex');
+      return same(got, fingerprint) ? undefined : new Error('local cert mismatch');
+    },
+  }, res => {
+    const outHeaders = {};
+    for (const [k, v] of Object.entries(res.headers)) {
+      if (['transfer-encoding', 'connection', 'keep-alive'].includes(k)) continue;
+      if (v != null) outHeaders[k] = Array.isArray(v) ? v.join(', ') : String(v);
+    }
+    sink.head(res.statusCode ?? 502, outHeaders);
+    res.on('data', chunk => sink.write(chunk));
+    res.on('end', () => sink.end());
+    res.on('error', () => sink.end());
+  });
+  sink.onAbort(() => r.destroy());
+  r.on('error', () => {
+    if (!sink.aborted) {
+      sink.head(502, { 'content-type': 'application/json' });
+      sink.write(Buffer.from('{"error":"tunnel"}'));
+      sink.end();
+    }
+  });
+  const sendBody = !['GET', 'HEAD'].includes((reqMeta.method || 'GET').toUpperCase());
+  (async () => {
+    for (;;) {
+      const chunk = await reqMeta.readBodyChunk();
+      if (sink.aborted) break;
+      if (chunk === null) { r.end(); break; }
+      if (sendBody && chunk.length) r.write(chunk);
+    }
+  })().catch(() => r.destroy());
+}
+function startTunnel() {
+  tunnel?.close(); tunnel = null;
+  const url = normalizeRelay(process.env.BIONIC_PHONE_RELAY || machine.relay);
+  if (!url) { relayState = 'off'; push(); return; }
+  tunnel = createTunnel({
+    relayUrl: url,
+    pcId: fingerprint,
+    pcSecret: PC_RELAY_SECRET,
+    getPhones: () => phones,
+    dispatch: dispatchTunneled,
+    onState: s => { relayState = s; push(); },
+  });
+}
+/** Whether this request may answer Bionic's questions. Over the relay that needs its own switch as well. */
+const mayApprove = viaTunnel => machine.answers === true && (!viaTunnel || machine.remoteAnswers === true);
+// "Auto Review" and "Allow all" run commands without a per-command approval, so from away they need the same remote-approval switch.
+const autoApproves = shell => shell === 'Allow all' || shell === 'Auto Review';
+const pairNonces = new Map();
 const seenFrom = new Set(); // addresses paired phones connected from, shown once each: useful for the firewall rule
-const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, async (req, res) => {
+const tlsOpts = { key: ownKey, cert, minVersion: 'TLSv1.2' };
+const handleRequest = async (req, res, viaTunnel) => {
   try {
     const url = new URL(req.url, 'https://bridge');
     res.gzip = /\bgzip\b/.test(req.headers['accept-encoding'] ?? '');
     if (req.method === 'POST' && url.pathname === '/pair/start') {
+      if (viaTunnel) return send(res, 403, { error: 'closed' });
+      if (req.headers.origin && req.headers.origin !== `https://${req.headers.host}`) return send(res, 403, { error: 'origin' });
       const { nonce } = await readBody(req);
       const p = usable();
       if (!p) return send(res, 403, { error: 'closed' });
-      if (!/^[a-f0-9]{32}$/.test(nonce)) return send(res, 400, { error: 'bad' });
+      if (typeof nonce !== 'string' || !/^[a-f0-9]{32}$/.test(nonce)) return send(res, 400, { error: 'bad' });
+      const now = Date.now();
+      for (const [k, t] of pairNonces) if (now - t > 600000) pairNonces.delete(k);
+      if (pairNonces.size > 64) pairNonces.delete(pairNonces.keys().next().value);
+      pairNonces.set(nonce, now);
       return send(res, 200, { salt: p.salt.toString('hex'), proof: proof(p, 'pc', nonce) });
     }
     if (req.method === 'POST' && url.pathname === '/pair/finish') {
+      if (viaTunnel) return send(res, 403, { error: 'closed' });
+      if (req.headers.origin && req.headers.origin !== `https://${req.headers.host}`) return send(res, 403, { error: 'origin' });
       const { nonce, proof: given, name } = await readBody(req);
       const p = usable();
       if (!p) return send(res, 403, { error: 'closed' });
+      if (typeof nonce !== 'string' || !/^[a-f0-9]{32}$/.test(nonce) || !pairNonces.has(nonce) || Date.now() - pairNonces.get(nonce) > 600000) return send(res, 400, { error: 'bad' });
+      pairNonces.delete(nonce);
       if (++p.tries >= 5 && p === backup) { p.tries = 0; p.wait = Date.now() + 600000; }
-      if (!same(given, proof(p, 'phone', String(nonce)))) return send(res, 403, { error: 'code' });
+      if (!same(given, proof(p, 'phone', nonce))) return send(res, 403, { error: 'code' });
       const token = crypto.randomBytes(32).toString('hex');
       const called = typeof name === 'string' && name.replace(/[<>\p{Cc}]/gu, '').trim().slice(0, 40) || 'Phone';
       phones.push({ id: crypto.randomBytes(4).toString('hex'), hash: sha(token), name: called, added: Date.now(), seen: Date.now() });
       savePhones();
+      tunnel?.syncPhones();
       if (p === backup) dropBackup(); else pairing = null;
       console.log(`${new Date().toLocaleTimeString()}  ${called} is paired` + (p.made ? ' with the backup code. That code no longer works.' : '.'));
       tell({ paired: called });
@@ -694,9 +840,10 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
     }
     const who = whoIs(req);
     if (!who) return send(res, 401, { error: 'not paired' });
+    if (viaTunnel && !same(who.id, String(req.headers['x-bionic-phone-id'] ?? ''))) return send(res, 403, { error: 'forbidden' });
     if (Date.now() - (who.seen ?? 0) > 3600000) { who.seen = Date.now(); savePhones(); }
     lastPhone = Date.now();
-    const from = String(req.socket.remoteAddress).replace(/^::ffff:/, '');
+    const from = viaTunnel ? 'relay' : String(req.socket.remoteAddress).replace(/^::ffff:/, '');
     if (!seenFrom.has(from) && seenFrom.size < 200) { seenFrom.add(from); console.log(`${new Date().toLocaleTimeString()}  Your phone connected from ${from}`); }
     if (req.method === 'POST' && POSTS.includes(url.pathname)) {
       // Only the app's own page may send: other sites can't set this origin or content type.
@@ -704,7 +851,7 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
       // The same goes for an answer given from a notification.
       const byApp = !req.headers.origin && (url.pathname === '/api/import' && req.headers['x-bionic-phone'] === 'move' || ['/api/answer', '/api/unpair'].includes(url.pathname) && req.headers['x-bionic-phone'] === 'answer' || url.pathname === '/api/speak' && req.headers['x-bionic-phone'] === 'speak');
       const kind = url.pathname === '/api/upload' ? /^application\/octet-stream/ : /^application\/json/;
-      if (!byApp && req.headers.origin !== `https://${req.headers.host}` || !kind.test(req.headers['content-type'] ?? '')) return send(res, 403, { error: 'origin' });
+      if ((!viaTunnel && !byApp && req.headers.origin !== `https://${req.headers.host}`) || !kind.test(req.headers['content-type'] ?? '')) return send(res, 403, { error: 'origin' });
       if (url.pathname === '/api/upload') {
         const u = url.searchParams.get('id'), from = Number(url.searchParams.get('at'));
         if (!uploads.isUpload(u) || !Number.isInteger(from) || from < 0) return send(res, 400, { error: 'bad' });
@@ -740,8 +887,8 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
       if (url.pathname === '/api/addons') { // skills and MCP connections
         try {
           if (action === 'skill' && typeof id === 'string' && typeof on === 'boolean') { await addons.setSkill(id, on); return send(res, 200, { ok: true, ...addons.list() }); }
-          if (action === 'mcp' && typeof id === 'string' && typeof on === 'boolean') { const said = await addons.setConnection(id, on); return send(res, 200, { ok: true, said, ...addons.list() }); }
-          if (action === 'add-mcp' && typeof name === 'string' && name.trim() && name.length <= 60 && typeof value === 'string' && value.length <= 500 && /^https?:\/\/[^\s"<>]+$/i.test(value)) { const r = await addons.addConnection(name.trim(), value.trim()); console.log(`${new Date().toLocaleTimeString()}  An MCP connection was added from your phone`); return send(res, 200, { ok: true, said: r.said, ...addons.list() }); }
+          if (action === 'mcp' && typeof id === 'string' && typeof on === 'boolean') { if (on && !mayApprove(viaTunnel)) return send(res, 403, { error: 'answersoff' }); const said = await addons.setConnection(id, on); return send(res, 200, { ok: true, said, ...addons.list() }); }
+          if (action === 'add-mcp' && typeof name === 'string' && name.trim() && name.length <= 60 && typeof value === 'string' && value.length <= 500 && /^https?:\/\/[^\s"<>]+$/i.test(value)) { if (!mayApprove(viaTunnel)) return send(res, 403, { error: 'answersoff' }); const r = await addons.addConnection(name.trim(), value.trim()); console.log(`${new Date().toLocaleTimeString()}  An MCP connection was added from your phone`); return send(res, 200, { ok: true, said: r.said, ...addons.list() }); }
           if (action === 'remove-mcp' && typeof id === 'string') { await addons.removeConnection(id); return send(res, 200, { ok: true, ...addons.list() }); }
         } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
         return send(res, 400, { error: 'bad' });
@@ -786,7 +933,7 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
       }
       if (url.pathname === '/api/moved-remove') return isId(id) && moved.drop(id) ? send(res, 200, { ok: true }) : send(res, 404, { error: 'not found' });
       if (url.pathname === '/api/answer') {
-        if (machine.answers !== true) return send(res, 403, { error: 'answersoff' });
+        if (!mayApprove(viaTunnel)) return send(res, 403, { error: 'answersoff' });
         if (!isId(id) || !/^[a-f0-9]{32}$/.test(key) || !Number.isInteger(choice) || choice < 0 || choice > 9 || typeof detail !== 'string' || detail.length > 4000) return send(res, 400, { error: 'bad' });
         try { await answer(id, key, choice, detail.trim()); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
         console.log(`${new Date().toLocaleTimeString()}  Question answered from your phone`);
@@ -815,7 +962,7 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
       const goodModel = model == null || Object.hasOwn(MODELS, model), goodLevel = level == null || (typeof level === 'string' && /^[A-Z][a-z ]{1,14}$/.test(level));
       if (url.pathname === '/api/chat-settings') {
         if (!isId(project) || !isId(id) || !goodModel || !goodLevel || (!model && !level && !shell) || shell && !SHELL.includes(shell)) return send(res, 400, { error: 'bad' });
-        if (shell === 'Allow all' && machine.answers !== true) return send(res, 403, { error: 'answersoff' }); // that would answer every question in advance
+        if (shell && autoApproves(shell) && !mayApprove(viaTunnel)) return send(res, 403, { error: 'answersoff' }); // an auto-approving mode answers every question in advance
         if (shell) try { const { shell: now, id: at } = await setShell(project, id, shell); console.log(`${new Date().toLocaleTimeString()}  Command approvals set to "${now}" from your phone`); return send(res, 200, { ok: true, shell: now, id: at }); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
         try { return send(res, 200, { ok: true, ...await setChat(project, id, { model: MODELS[model]?.label, quant: MODELS[model]?.quant, level }) }); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
       }
@@ -828,18 +975,13 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
         if (!outbox.isKey(key)) return send(res, 400, { error: 'bad' });
         if (action === 'remove') { const m = outbox.remove(key); if (m) uploads.drop(m.files); return m ? send(res, 200, { ok: true, text: m.text }) : send(res, 409, { error: 'gone' }); }
         if (action !== 'send') return send(res, 400, { error: 'bad' });
-        if (isId(project) && isId(id) && workingNow(project, id)) { // "Send now" stops the model first
-          try { await stopChat(project, id); } catch (e) { if (e.code !== 'notrunning') return send(res, 409, { error: e.code ?? 'failed' }); }
-          const m = outbox.remove(key);
-          if (!m) return send(res, 409, { error: 'gone' });
-          const r = await sendNow(m);
-          if (r.body.error) { outbox.add(m); outbox.hold(id, r.body.error); }
-          return send(res, r.code, r.body);
-        }
         const m = outbox.remove(key);
         if (!m) return send(res, 409, { error: 'gone' });
+        if (isId(project) && isId(id) && workingNow(project, id)) { // "Send now" stops the model first
+          try { await stopChat(project, id); } catch (e) { if (e.code !== 'notrunning') { outbox.add(m, true); return send(res, 409, { error: e.code ?? 'failed' }); } }
+        }
         const r = await sendNow(m);
-        if (r.body.error) { outbox.add(m); outbox.hold(m.id, r.body.error); }
+        if (r.body.error) { outbox.add(m, true); outbox.hold(m.id, r.body.error); }
         return send(res, r.code, r.body);
       }
       if (url.pathname === '/api/fork' || url.pathname === '/api/continue') {
@@ -862,7 +1004,8 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
         return send(res, 200, { ok: true });
       }
       if (!isId(project) || !isId(id) || typeof text !== 'string' || text.length > 24000 || !Array.isArray(photos) || photos.length > 4 || photos.some(p => typeof p !== 'string' || !/^\/9j\/[A-Za-z0-9+/]+=*$/.test(p)) || !Array.isArray(files) || files.length > 10 || !files.every(f => f && uploads.isUpload(f.id) && Number.isInteger(f.size) && typeof f.name === 'string' && f.name.length <= 300) || !(text.trim() || photos.length || files.length) || !goodModel || !goodLevel || inProject != null && !isId(inProject) || entry != null && !isId(entry)) return send(res, 400, { error: 'bad' });
-      const message = { key: outbox.isKey(key) ? key : crypto.randomUUID(), project, id, text, photos, files: files.map(({ id, name, size, type }) => ({ id, name, size, type })), model, level, shell: SHELL.includes(shell) && (shell !== 'Allow all' || machine.answers === true) ? shell : undefined, inProject };
+      if (shell && autoApproves(shell) && !mayApprove(viaTunnel)) return send(res, 403, { error: 'answersoff' }); // an auto-approving mode answers every question in advance
+      const message = { key: outbox.isKey(key) ? key : crypto.randomUUID(), project, id, text, photos, files: files.map(({ id, name, size, type }) => ({ id, name, size, type })), model, level, shell: SHELL.includes(shell) ? shell : undefined, inProject, viaTunnel, by: who.id };
       if (url.pathname === '/api/edit') { // takes the chat back to that message first, then sends the new one
         if (id === 'new' || project === 'moved' || !entry) return send(res, 400, { error: 'bad' });
         const r = await outbox.once(message.key, async () => {
@@ -890,7 +1033,7 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
       res.keep = 'private, no-cache';
       return send(res, 200, body, url.pathname === '/' ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8');
     }
-    if (url.pathname === '/api/ping') return send(res, 200, { name: machine.name, host: os.hostname(), addresses: addresses(), wake: wake(), version: VERSION });
+    if (url.pathname === '/api/ping') return send(res, 200, { name: machine.name, host: os.hostname(), addresses: addresses(), wake: wake(), relay: machine.relay || '', version: VERSION });
     if (url.pathname === '/api/check') return send(res, 200, await checkSetup(checkWith()));
     if (url.pathname === '/api/addons') return send(res, 200, addons.list());
     if (url.pathname === '/api/phones') return send(res, 200, phoneList(who));
@@ -913,7 +1056,7 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
       if (out.working || c?.ask || now?.working || now?.ask) return send(res, 409, { error: 'working' });
       return send(res, 200, moved.pack({ name: machine.name, project: p, id: s, title: c?.title ?? 'Chat', items: out.items, files: madeFiles(p, s) ?? [], to: goingTo.get(s), summary: summary.jobOf(s, out.version)?.summary }));
     }
-    if (url.pathname === '/api/status') { await catchUp(logDirs); if (loadedName()) learnFile(modelState().key); return send(res, 200, status()); }
+    if (url.pathname === '/api/status') { await catchUp(logDirs); if (loadedName()) learnFile(modelState().key); const s = status(); s.pc.answers = mayApprove(viaTunnel); return send(res, 200, s); }
     if (url.pathname === '/api/speed') {
       const range = url.searchParams.get('range');
       if (!RANGES.includes(range)) return send(res, 400, { error: 'bad' });
@@ -942,7 +1085,7 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
       const q = await questions(), all = chats();
       const name = id => all.find(c => c.id === id)?.title ?? 'a chat', brief = c => ({ project: c.project, id: c.id, title: c.title });
       return send(res, 200, { working: all.filter(c => c.working && !q.some(x => x.id === c.id)).map(brief), recent: all.slice(0, 12).map(c => ({ ...brief(c), working: c.working, preview: c.preview })),
-        asks: q.map(x => ({ ...brief(all.find(c => c.id === x.id) ?? { id: x.id, title: name(x.id) }), key: x.ask.key, text: x.ask.text.slice(0, 1500), folder: x.ask.folder, cut: x.ask.text.length > 1500, choices: machine.answers !== true ? [] : x.ask.choices, yes: x.ask.yes, no: x.ask.no })) });
+        asks: q.map(x => ({ ...brief(all.find(c => c.id === x.id) ?? { id: x.id, title: name(x.id) }), key: x.ask.key, text: x.ask.text.slice(0, 1500), folder: x.ask.folder, cut: x.ask.text.length > 1500, choices: mayApprove(viaTunnel) ? x.ask.choices : [], yes: x.ask.yes, no: x.ask.no })) });
     }
     if (url.pathname === '/api/search') {
       const q = (url.searchParams.get('q') ?? '').trim();
@@ -993,7 +1136,12 @@ const server = https.createServer({ key: ownKey, cert, minVersion: 'TLSv1.2' }, 
     if (e.code === 'bionicdata') bionicData = true;
     if (!res.headersSent) send(res, e.code === 'bionicdata' ? 503 : 500, { error: e.code === 'bionicdata' ? 'bionicdata' : 'error' });
   }
-});
+};
+// Two listeners share one handler. The LAN/direct one is never trusted as the relay; the loopback one only the tunnel reaches, so the relay flag can't be forged by a smuggled request.
+const server = https.createServer(tlsOpts, (req, res) => handleRequest(req, res, false));
+const tunnelServer = https.createServer(tlsOpts, (req, res) => handleRequest(req, res, true));
+tunnelServer.on('error', e => console.error('tunnel listener', e.message));
+tunnelServer.keepAliveTimeout = 75000; tunnelServer.requestTimeout = 0; tunnelServer.headersTimeout = 60000;
 server.keepAliveTimeout = 75000; // a new secure connection takes several round trips on a slow network
 server.requestTimeout = 0; server.headersTimeout = 60000; // a large upload over a slow connection may take long
 uploads.sweep(outbox.filesInUse()); setInterval(() => uploads.sweep(outbox.filesInUse()), 3600000).unref();
@@ -1023,7 +1171,7 @@ function push() {
   let busy = false;
   try { busy = chats().some(c => c.working) || outbox.anyReady(); } catch { /* shown by the setup check */ }
   const near = Date.now() - lastPhone < 120000;
-  const now = JSON.stringify({ state: { version: VERSION, name: machine.name, phones: phoneList(), near, busy, awake: machine.keepAwake === 'always' || machine.keepAwake !== 'never' && (busy || near), keepAwake: machine.keepAwake, answers: machine.answers === true, key: hasKey(), addresses: addresses(), bionic: bionic.state } });
+  const now = JSON.stringify({ state: { version: VERSION, name: machine.name, phones: phoneList(), near, busy, awake: machine.keepAwake === 'always' || machine.keepAwake !== 'never' && (busy || near), keepAwake: machine.keepAwake, answers: machine.answers === true, remoteAnswers: machine.remoteAnswers === true, relay: machine.relay || '', relayState, key: hasKey(), addresses: addresses(), bionic: bionic.state } });
   if (now !== pushed) { pushed = now; tell(JSON.parse(now)); }
 }
 async function command(c) {
@@ -1031,7 +1179,15 @@ async function command(c) {
   if (c.do === 'pair-done') { pairing = null; return {}; }
   if (c.do === 'check') return { check: await checkSetup(checkWith()) };
   if (c.do === 'unpair') { unpair(c.id); return {}; }
-  if (c.do === 'set' && ['name', 'answers', 'keepAwake'].includes(c.name)) { setMachine(c.name, c.value); return {}; }
+  if (c.do === 'set' && c.name === 'relay') {
+    const raw = c.value === true || c.value === 'default' ? DEFAULT_RELAY : c.value === false ? '' : String(c.value ?? '');
+    const clean = normalizeRelay(raw);
+    if (clean === null) return { error: 'Invalid relay address. Use an https:// or wss:// address.' };
+    setMachine('relay', clean);
+    startTunnel();
+    return {};
+  }
+  if (c.do === 'set' && ['name', 'answers', 'remoteAnswers', 'keepAwake'].includes(c.name)) { setMachine(c.name, c.value); return {}; }
   if (c.do === 'open-bionic') { startedAt = Date.now(); const p = await bionicNow(); return { bionic: p ? p.phone ? true : c.force === true ? await restartBionic() : 'plain' : await openBionic(c.quiet === true) }; }
   return {};
 }
@@ -1047,6 +1203,7 @@ server.listen(PORT, LAN ? '0.0.0.0' : '127.0.0.1', () => {
   console.log(`Bionic Phone bridge ${VERSION} is running${LAN ? '' : ' for this PC only (test mode)'}.`);
   if (LAN) { for (const a of cards()) console.log(`  Address: ${a.address}   (${a.card})`); listenForPhones(); }
   findModels(0).catch(() => {});
+  tunnelServer.listen(0, '127.0.0.1', () => { tunnelPort = tunnelServer.address().port; startTunnel(); });
   if (TRAY) {
     let rest = '';
     process.stdin.setEncoding('utf8');

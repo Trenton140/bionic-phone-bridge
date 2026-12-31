@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const VERSION = '4.7';
+export const VERSION = '4.8';
 export const here = import.meta.dirname;
 const beside = path.join(here, 'data');
 /** Pairings, keys and settings. They live outside the program's folder, so an update can never delete them. */
@@ -26,4 +26,19 @@ export const lmPort = () => Number(new URL(lmServer()).port);
 
 export const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\ufeff/, '')); } catch { return d; } };
 /** Never leaves a half-written file behind, whatever happens to the computer. */
-export const writeJson = (f, v, space) => { fs.writeFileSync(f + '.new', JSON.stringify(v, null, space)); fs.renameSync(f + '.new', f); };
+export const writeJson = (f, v, space) => {
+  const tmp = `${f}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.new`;
+  fs.writeFileSync(tmp, JSON.stringify(v, null, space));
+  for (let i = 0; ; i++) {
+    try { fs.renameSync(tmp, f); return; }
+    catch (e) {
+      if ((e.code === 'EPERM' || e.code === 'EBUSY') && i < 5) {
+        const until = Date.now() + 25;
+        while (Date.now() < until) { /* brief retry for Windows AV/indexer */ }
+        continue;
+      }
+      try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+      throw e;
+    }
+  }
+};

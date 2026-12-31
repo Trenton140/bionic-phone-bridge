@@ -39,6 +39,7 @@ export function getVoice() {
   (async () => {
     fs.mkdirSync(dir, { recursive: true });
     for (const [name, url, size, hash] of FILES) {
+      if (mine.stop.signal.aborted) return;
       const to = path.join(dir, name), part = to + '.part';
       if (fs.existsSync(to) && fs.statSync(to).size === size) { mine.got += size; continue; }
       const quiet = new AbortController(); let timer; const heard = () => { clearTimeout(timer); timer = setTimeout(() => quiet.abort(), 45000); }; heard();
@@ -101,12 +102,17 @@ export async function* localSpeech(text, voice, signal) {
   const say = text.replace(/[\p{Extended_Pictographic}\u200d\ufe0f\u{1f3fb}-\u{1f3ff}]/gu, ' ').replace(/\s+/g, ' ').trim();
   if (!/[\p{L}\p{N}]/u.test(say)) { yield HUSH; return; }
   const w = await wake(); rest();
-  const id = ++count, ready = []; let done = false, error = null, call = () => {};
+  const id = ++count, ready = []; let done = false, sent = false, error = null, call = () => {};
   jobs.set(id, { on: w, put: b => { ready.push(b); call(); }, over: e => { done = true; error = e; call(); } });
-  const drop = () => { if (!done) w.postMessage({ drop: id }); done = true; call(); };
+  const drop = () => {
+    if (!done && sent) w.postMessage({ drop: id });
+    if (!sent) jobs.delete(id);
+    done = true;
+    call();
+  };
   signal?.addEventListener('abort', drop, { once: true }); if (signal?.aborted) drop();
   try {
-    if (!done) w.postMessage({ id, text: say, voice: voice.slice(3) });
+    if (!done) { sent = true; w.postMessage({ id, text: say, voice: voice.slice(3) }); }
     for (;;) {
       if (ready.length) { yield ready.shift(); continue; }
       if (done) break;
@@ -114,5 +120,5 @@ export async function* localSpeech(text, voice, signal) {
       if (late) yield HUSH; // another text is being read first: the phone should know that this one is still coming
     }
     if (error) throw error;
-  } finally { drop(); signal?.removeEventListener('abort', drop); rest(); }
+  } finally { drop(); jobs.delete(id); signal?.removeEventListener('abort', drop); rest(); }
 }

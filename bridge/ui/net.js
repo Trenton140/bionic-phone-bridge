@@ -18,10 +18,14 @@ const spinner = words => { const p = el('p', 'loading'); p.setAttribute('role', 
 /** Keeps a button from being pressed twice. The spinner in it only comes when it takes a while. */
 async function pressing(b, work) { b.disabled = true; const t = setTimeout(() => b.classList.add('busy'), WAIT); try { return await work(); } finally { clearTimeout(t); b.classList.remove('busy'); b.disabled = false; } }
 
+const proxyKey = () => { try { return window.Phone?.proxyKey?.() || ''; } catch { return ''; } };
+const proxyUrl = url => { const k = proxyKey(); return !k || !url.startsWith('/api/') ? url : url + (url.includes('?') ? '&' : '?') + '_bp=' + encodeURIComponent(k); };
+const proxyHeaders = h => { const k = proxyKey(); return k ? { ...h, 'x-bionic-proxy': k } : h; };
 async function ask(url, options = {}, most = 20000) {
-  const from = performance.now(), r = await fetch(url, { ...options, signal: AbortSignal.timeout(most) });
-  net.misses = 0;
+  const from = performance.now(), headers = proxyHeaders(options.headers);
+  const r = await fetch(url, { ...options, ...(headers ? { headers } : {}), signal: AbortSignal.timeout(most) });
   if (r.status === 401) throw new Error('unpaired');
+  if (r.ok) net.misses = 0;
   return { r, took: performance.now() - from };
 }
 /** Reads something. "quiet" is for what the app does by itself: it never shows a loading sign. */
@@ -42,11 +46,17 @@ async function post(url, body, { quiet = false, again = !!body.key, onWait } = {
     const until = Date.now() + (again ? 180000 : 0);
     for (let n = 0; ; n++) try {
       const { r } = await ask(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }, 60000);
-      return await r.json();
+      if (!r.ok && !(r.headers.get('content-type') || '').includes('json')) throw new Error('http ' + r.status);
+      const data = await r.json();
+      if (!r.ok && !data?.error) throw new Error('http ' + r.status);
+      return data;
     } catch (e) {
       if (e.message === 'unpaired') return { error: 'unpaired' };
       if (Date.now() > until) return { error: again ? 'nolink' : 'unsure' };
-      onWait?.(); await Promise.race([rest(Math.min(8000, 1000 * 2 ** n)), new Promise(ok => addEventListener('online', ok, { once: true }))]);
+      onWait?.();
+      let onLine;
+      try { await Promise.race([rest(Math.min(8000, 1000 * 2 ** n)), new Promise(ok => { onLine = ok; addEventListener('online', onLine, { once: true }); })]); }
+      finally { if (onLine) removeEventListener('online', onLine); }
     }
   };
   return quiet ? go() : shown(go());

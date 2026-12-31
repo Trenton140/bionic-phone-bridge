@@ -4,7 +4,15 @@ import { lmServer } from './paths.mjs';
 import { tokens, written } from './moved.mjs';
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
-const jobs = new Map(); // chat id -> { version, state, part, parts, since, summary, error, stop }
+const jobs = new Map(); // chat id -> { version, state, part, parts, since, summary, error, stop, doneAt }
+const MAX_JOBS = 20, JOB_TTL = 30 * 60000;
+function pruneJobs() {
+  const now = Date.now();
+  for (const [k, v] of jobs) if (v.doneAt && now - v.doneAt > JOB_TTL) jobs.delete(k);
+  if (jobs.size > MAX_JOBS) {
+    for (const [k, v] of jobs) if (v.doneAt) { jobs.delete(k); if (jobs.size <= MAX_JOBS) break; }
+  }
+}
 export const jobOf = (id, version) => { const j = jobs.get(id); return j?.version === version ? j : null; };
 export const jobView = j => j && { state: j.state, part: j.part, parts: j.parts, seconds: Math.round((Date.now() - j.since) / 1000), error: j.error ?? null, room: j.room, scope: j.scope };
 export function cancel(id) { const j = jobs.get(id); if (j) { j.stop.abort(); jobs.delete(id); } }
@@ -45,15 +53,18 @@ export function split(items, most) {
 // items: the older part only. Runs in the background; the phone follows it.
 export function start(id, version, items, upto, room, scope) {
   cancel(id);
+  pruneJobs();
   const j = { version, state: 'waiting', part: 0, parts: 0, since: Date.now(), room, scope, stop: new AbortController() };
   jobs.set(id, j);
   (async () => {
     await look();
     let key = modelState().key;
+    if (!key || modelState().state === 'none') throw new Error('unloaded');
     if (!isLoaded(key)) {
       j.state = 'loading';
-      change('load', key);
-      for (let i = 0; i < 300 && !isLoaded(key); i++) { await wait(1000); if (j.stop.signal.aborted) return; if (modelState().state === 'unloaded' && i > 3) throw new Error('unloaded'); }
+      if (!change('load', key)) throw new Error('unloaded');
+      for (let i = 0; i < 300 && !isLoaded(key); i++) { await wait(1000); if (j.stop.signal.aborted) return; const st = modelState().state; if ((st === 'unloaded' || st === 'none') && i > 3) throw new Error('unloaded'); }
+      if (!isLoaded(key)) throw new Error('unloaded');
       key = modelState().key;
     }
     const most = Math.max(600, Math.min(3000, Math.round(room * 0.2)));
@@ -64,7 +75,7 @@ export function start(id, version, items, upto, room, scope) {
       j.part++; j.state = 'working';
       text = await ask(key, (text ? `Summary of the conversation so far:\n${text}\n\nWhat was said next is below. Write one new summary that covers both, with the newest facts winning.\n\n` : 'Summarize this conversation:\n\n') + p, most, j.stop.signal);
     }
-    j.summary = { text, upto }; j.state = 'ready';
-  })().catch(e => { if (j.stop.signal.aborted) return; console.error('summary', e.message); j.state = 'failed'; j.error = e.message === 'unloaded' ? 'unloaded' : 'failed'; });
+    j.summary = { text, upto }; j.state = 'ready'; j.doneAt = Date.now();
+  })().catch(e => { if (j.stop.signal.aborted) return; console.error('summary', e.message); j.state = 'failed'; j.error = e.message === 'unloaded' ? 'unloaded' : 'failed'; j.doneAt = Date.now(); });
   return j;
 }

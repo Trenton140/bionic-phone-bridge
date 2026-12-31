@@ -4,16 +4,23 @@ import path from 'node:path';
 import { dataDir } from './paths.mjs';
 
 const dir = path.join(dataDir, 'uploads');
-export const MOST = 30e6, PIECE = 1e6;
+export const MOST = 30e6, PIECE = 1e6, TOTAL_MOST = 250e6;
 const at = id => path.join(dir, id);
 export const isUpload = id => typeof id === 'string' && /^u-[\w-]{8,60}$/.test(id);
 export const has = id => { try { return fs.statSync(at(id)).size; } catch { return 0; } };
+function totalSize() {
+  try {
+    let total = 0;
+    for (const f of fs.readdirSync(dir)) try { total += fs.statSync(at(f)).size; } catch { /* removed */ }
+    return total;
+  } catch { return 0; }
+}
 /** Adds one piece. Gives how much has arrived, so the phone knows where to go on. */
 export function add(id, from, piece) {
   fs.mkdirSync(dir, { recursive: true });
   const have = has(id);
   if (from !== have || !piece.length) return have; // this piece came before, or one is missing
-  if (have + piece.length > MOST) return -1;
+  if (have + piece.length > MOST || totalSize() + piece.length > TOTAL_MOST) return -1;
   fs.appendFileSync(at(id), piece);
   return have + piece.length;
 }

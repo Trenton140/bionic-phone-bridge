@@ -1,7 +1,13 @@
 package app.bionicphone;
 
 import android.content.SharedPreferences;
+import android.security.keystore.*;
+import android.util.Base64;
+import java.nio.charset.StandardCharsets;
+import java.security.*;
 import java.util.*;
+import javax.crypto.*;
+import javax.crypto.spec.GCMParameterSpec;
 import org.json.*;
 
 /** The computers this phone is paired with. Each one is known by its own certificate, so its address may change. */
@@ -9,10 +15,48 @@ final class Pcs {
     static final class One {
         String id, name, token;                        // id: the certificate's fingerprint
         int port = PORT;                               // the bridge port chosen at pairing (BIONIC_PHONE_PORT on the PC)
+        String relay = "";                             // optional blind E2EE relay URL
         List<String> hosts = new ArrayList<>();        // newest first
-        volatile String works;                         // the address that answered last
+        volatile String works;                         // the address that answered last, or "relay"
         JSONArray wake = new JSONArray();              // [{ mac, to }]: how to wake it
-        JSONObject json() throws JSONException { return new JSONObject().put("id", id).put("name", name).put("token", token).put("port", port).put("hosts", new JSONArray(hosts)).put("wake", wake); }
+        JSONObject json() throws JSONException { return new JSONObject().put("id", id).put("name", name).put("token", seal(token)).put("port", port).put("relay", relay == null ? "" : relay).put("hosts", new JSONArray(hosts)).put("wake", wake); }
+    }
+    private static final String ENC_PREFIX = "enc:";
+    private static SecretKey tokenKey() throws Exception {
+        KeyStore k = KeyStore.getInstance("AndroidKeyStore"); k.load(null);
+        if (k.getKey("pc_tokens", null) == null) {
+            KeyGenerator g = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+            g.init(new KeyGenParameterSpec.Builder("pc_tokens", KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT).setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
+            g.generateKey();
+        }
+        return (SecretKey) k.getKey("pc_tokens", null);
+    }
+    private static String seal(String plain) {
+        if (plain == null || plain.isEmpty() || plain.startsWith(ENC_PREFIX)) return plain;
+        try {
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.ENCRYPT_MODE, tokenKey());
+            return ENC_PREFIX + Base64.encodeToString(c.getIV(), Base64.NO_WRAP) + "." + Base64.encodeToString(c.doFinal(plain.getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
+        } catch (Exception e) { return plain; }
+    }
+    private static String unseal(String stored) {
+        if (stored == null || !stored.startsWith(ENC_PREFIX)) return stored;
+        try {
+            String[] s = stored.substring(ENC_PREFIX.length()).split("\\.");
+            if (s.length != 2) return "";
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.DECRYPT_MODE, tokenKey(), new GCMParameterSpec(128, Base64.decode(s[0], Base64.NO_WRAP)));
+            return new String(c.doFinal(Base64.decode(s[1], Base64.NO_WRAP)), StandardCharsets.UTF_8);
+        } catch (Exception e) { return ""; }
+    }
+    static synchronized String intentSecret(SharedPreferences prefs) {
+        String s = prefs.getString("intentSecret", "");
+        if (s.isEmpty()) {
+            byte[] b = new byte[16]; new SecureRandom().nextBytes(b);
+            StringBuilder sb = new StringBuilder();
+            for (byte x : b) sb.append(Character.forDigit((x >> 4) & 15, 16)).append(Character.forDigit(x & 15, 16));
+            s = sb.toString();
+            prefs.edit().putString("intentSecret", s).commit();
+        }
+        return s;
     }
     private static List<One> list;
     private static String current;
@@ -20,14 +64,19 @@ final class Pcs {
     static synchronized List<One> all(SharedPreferences prefs) {
         if (list != null) return new ArrayList<>(list);
         list = new ArrayList<>();
+        boolean needSave = false;
         try {
             if (prefs.contains("pcs")) {
                 JSONArray a = new JSONArray(prefs.getString("pcs", "[]"));
                 for (int i = 0; i < a.length(); i++) {
                     JSONObject o = a.getJSONObject(i);
                     One p = new One();
-                    p.id = o.getString("id"); p.name = o.getString("name"); p.token = o.getString("token");
+                    String rawTok = o.getString("token");
+                    p.id = o.getString("id"); p.name = o.getString("name"); p.token = unseal(rawTok);
+                    if (!rawTok.startsWith(ENC_PREFIX) && !p.token.isEmpty()) needSave = true;
                     int savedPort = o.optInt("port", PORT); if (savedPort >= 1 && savedPort <= 65535) p.port = savedPort; // paired with an older version: default port
+                    String savedRelay = Relay.normalize(o.optString("relay", ""));
+                    p.relay = savedRelay == null ? "" : savedRelay;
                     JSONArray h = o.getJSONArray("hosts");
                     for (int k = 0; k < h.length(); k++) p.hosts.add(h.getString(k));
                     if (o.optJSONArray("wake") != null) p.wake = o.getJSONArray("wake");
@@ -43,6 +92,7 @@ final class Pcs {
                 save(prefs);
             }
         } catch (JSONException ignored) { }
+        if (needSave) save(prefs);
         if (current == null) current = prefs.getString("current", "");
         return new ArrayList<>(list);
     }
@@ -74,11 +124,18 @@ final class Pcs {
         if (renamed) p.name = name;
         List<String> now = new ArrayList<>(h);
         JSONArray w = says.optJSONArray("wake"); boolean wakes = w != null && w.length() > 0 && !w.toString().equals(p.wake.toString()); if (wakes) p.wake = w;
-        if (renamed || wakes || !now.equals(p.hosts)) { p.hosts = now; if (list != null && list.contains(p)) save(prefs); }
+        boolean relayed = false;
+        if (says.has("relay")) {
+            String nr = Relay.normalize(says.optString("relay", ""));
+            if (nr != null && !nr.equals(p.relay)) { p.relay = nr; relayed = true; }
+        }
+        if (renamed || wakes || relayed || !now.equals(p.hosts)) { p.hosts = now; if (list != null && list.contains(p)) save(prefs); }
         p.works = host;
         return renamed;
     }
     static synchronized void address(SharedPreferences prefs, One p, String host) { List<String> h = new ArrayList<>(p.hosts); h.remove(host); h.add(0, host); p.hosts = h; p.works = null; save(prefs); }
+    static synchronized void setPortAndAddress(SharedPreferences prefs, One p, int port, String host) { p.port = port; address(prefs, p, host); }
+    static synchronized void setRelay(SharedPreferences prefs, One p, String relay) { String nr = Relay.normalize(relay); p.relay = nr == null ? "" : nr; p.works = null; save(prefs); }
     static final int PORT = 8788;
     /** An address with its port, when that isn't the usual one. */
     static String shown(String host, int port) { return port == PORT ? host : (host.indexOf(':') >= 0 ? "[" + host + "]" : host) + ":" + port; }
