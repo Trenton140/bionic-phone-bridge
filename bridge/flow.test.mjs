@@ -184,9 +184,9 @@ test('a new chat waits for the computer it was written for, and goes to another 
   const home = computer(), app = start(home.pc, {}, { own, pcs: pcs('home') }); await until(() => app.list().length === 3); await app.run('backOnline()'); await wait(40);
   assert.equal(home.said.size, 0); assert.match(app.$('rows').textContent, /Waiting for Work PC/);
   app.open('Tidy the build folder'); assert.ok(await until(() => /This waits for Work PC/.test(app.log())));
-  app.run("setText('And the test folder'); goBtn.onclick()"); await wait(60); assert.equal(home.said.size, 0); // writing in it doesn't move it either
+  app.run("setText('And the test folder'); goBtn.onclick()"); await wait(60); assert.equal(home.said.size, 0); assert.match(app.log(), /Send it to Home PC first/); // writing in it doesn't move it either
   app.$('log').querySelectorAll('button').find(b => b.textContent === 'Send to Home PC').click();
-  assert.ok(await until(() => home.times('And the test folder') === 1)); app.close();
+  assert.ok(await until(() => home.times('Tidy the build folder') === 1)); app.close();
 });
 
 test('the computer it was written for gets it by itself', async () => {

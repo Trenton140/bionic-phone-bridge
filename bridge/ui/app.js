@@ -1357,7 +1357,7 @@ window.fromPhone = (kind, data) => {
   if (kind === 'pc') { others[data.id] = { ...others[data.id], unpaired: false, online: true, ...data }; if (sheet.open && sheetDraw === drawPcs) drawPcs(); }
   if (kind === 'pcs') { readPcs(); drawPcPick(); drawState(); }
   if (kind === 'pc' && sheet.open && sheetDraw === drawMove) drawMove();
-  if (kind === 'moved') { moving = false; if (sheet.open) closeOver(); toast(moveWhy[data.error] ?? "The chat wasn't copied. Try again."); } // when it works, Android opens the other computer
+  if (kind === 'moved') { moving = false; if (sheet.open) closeOver(); if (data.error !== 'cancelled') toast(moveWhy[data.error] ?? "The chat wasn't copied. Try again."); } // when it works, Android opens the other computer
   if (kind === 'recording') { recording = { at: Date.now() }; drawRec(); }
   if (kind === 'recorded') heard(data);
   if (kind === 'norecording') { recording = null; drawRec(); drawSend(); if (data) toast(data); }

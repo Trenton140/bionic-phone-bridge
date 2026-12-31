@@ -26,6 +26,7 @@ Just keep going. A message you send stays in its chat, and goes out when the con
 | "It wasn't confirmed, so it may have arrived" | Look in the chat first. **Try again** is safe: your PC takes the same message only once |
 | "The app closed before the files arrived" | Tap **Edit** and add the files again |
 | "Approvals from away are off" | The question still waits in Bionic. When you're home, turn on **Allow command approvals away from home**: right-click the bridge's icon, then **Settings**. See [Remote access](REMOTE.md) |
+| "Bionic didn't take your answer" | Nothing was allowed or refused. Try again, or answer in Bionic on your PC |
 | "Bionic still shows the question" | Give it a moment. If it stays, answer again or answer it in Bionic. An answer never counts for a newer question |
 | "This chat runs commands without asking" | The message is kept. Tap **Change**, choose **Ask every time**, then tap **Try again**. Or turn on **Allow command approvals away from home** in the bridge's menu on your PC. See [Remote access](REMOTE.md) |
 | "This chat uses a model on another computer" | Tap the model's name and choose one of this PC |

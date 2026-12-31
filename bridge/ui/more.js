@@ -43,7 +43,7 @@ async function phoneSends(p, fail) {
   if (online && !unpaired && (c.project === 'phone' ? status?.canSend : true) && c.project !== 'phone') return false;
   const kept = c.project === 'phone' ? phoneChat(c.id) : null, elsewhere = !!(kept?.waits || kept?.refused) && kept.pc?.id !== herePc(); // it waits for another computer, so writing in it here doesn't move it
   if (online && !unpaired && c.project === 'phone' && status?.canSend && !p.stay && !elsewhere) return handOver(p, fail);
-  if (elsewhere && (p.photos.length || p.clips.length)) { fail('files', `This chat isn't on ${thisPc()} yet. Send it there first, then add photos or files.`); return true; }
+  if (elsewhere) { fail('elsewhere', `This chat waits for ${kept.pc?.name ?? 'another computer'}. Send it to ${thisPc()} first, or open the app with that computer.`); return true; }
   if (p.photos.length || p.clips.length) { if (phone?.offline?.()) fail('files', 'Photos and files need a computer. Connect one first.'); else { p.state = 'held'; drawPending(p); drawSend(); } return true; } // they go out by themselves when the PC is back
   if (!isNew(c) || c.project === 'moved') { // an existing Bionic chat: it waits here
     if (p.edit) { fail('nolink', `Editing needs a connection to ${pcName()}.`); return true; }
@@ -53,7 +53,7 @@ async function phoneSends(p, fail) {
   // a new chat, or one that is already on this phone
   let mine = c.project === 'phone' ? phoneChat(c.id) : null;
   if (!mine) { mine = newPhoneChat(p.text); mine.place = p.place; }
-  mine.items.push({ who: 'you', text: p.text, at: Date.now() }); mine.updated = Date.now(); delete mine.refused; if (phone?.hasKey?.()) mine.waits = false; else if (!elsewhere) waitHere(mine); else mine.waits = true, mine.since = Date.now(); keepPhone();
+  mine.items.push({ who: 'you', text: p.text, at: Date.now() }); mine.updated = Date.now(); delete mine.refused; if (phone?.hasKey?.()) mine.waits = false; else waitHere(mine); keepPhone();
   clearPending(p);
   if (open?.id === c.id) { const now = { id: mine.id, project: 'phone', title: mine.title }; if (c.project !== 'phone') becomes(now); await loadPhoneChat(open); follow = true; }
   if (!mine.waits) await geminiAnswers(mine, false).catch(() => { waitHere(mine); keepPhone(); draw(); });

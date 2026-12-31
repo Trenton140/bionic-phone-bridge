@@ -205,7 +205,12 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String load(String k) { return memory().getString(k, ""); }
         @JavascriptInterface public void save(String k, String v) { memory().edit().putString(k, v).apply(); }
         @JavascriptInterface public String ownLoad(String k) { return getSharedPreferences("own", MODE_PRIVATE).getString(k, ""); }
-        @JavascriptInterface public void ownSave(String k, String v) { getSharedPreferences("own", MODE_PRIVATE).edit().putString(k, v).apply(); }
+        @JavascriptInterface public void ownSave(String k, String v) {
+            synchronized (Phone.class) { // all pages share this, so what belongs to another computer stays as that computer's page left it
+                SharedPreferences own = getSharedPreferences("own", MODE_PRIVATE);
+                own.edit().putString(k, "chats".equals(k) ? mineOnly(own.getString(k, ""), v, mine == null ? "" : mine.id) : v).apply();
+            }
+        }
         /** Photos and files of a message stay here until the PC has them. Gives how much is kept, or -1. */
         @JavascriptInterface public long keepFile(String id, long from, String part) { try { return kept.add(id, from, android.util.Base64.decode(part, android.util.Base64.DEFAULT)); } catch (IllegalArgumentException e) { return -1; } }
         @JavascriptInterface public String keptFile(String id, long from) { return android.util.Base64.encodeToString(kept.read(id, from), android.util.Base64.NO_WRAP); }
@@ -281,6 +286,13 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void moveChat(String project, String id, String to) {
             Pcs.One there = Pcs.get(prefs, to);
             if (there == null || mine == null || there == mine) return;
+            // Asked by the app and not by the page, because the page comes from one of the two computers.
+            runOnUiThread(() -> { if (pc != mine || isFinishing()) return; new android.app.AlertDialog.Builder(MainActivity.this).setTitle("Copy this chat to " + there.name + "?")
+                .setMessage(there.name + " gets everything that was said in it on " + mine.name + ", and its files.")
+                .setNegativeButton("Cancel", (d, w) -> tell("moved", "{\"error\":\"cancelled\"}")).setOnCancelListener(d -> tell("moved", "{\"error\":\"cancelled\"}"))
+                .setPositiveButton("Copy", (d, w) -> move(project, id, to, there)).show(); });
+        }
+        private void move(String project, String id, String to, Pcs.One there) {
             new Thread(() -> {
                 String error = "failed";
                 try {
@@ -681,6 +693,34 @@ public class MainActivity extends Activity {
         SharedPreferences own = getSharedPreferences("own", MODE_PRIVATE);
         String left = without(own.getString("chats", ""), p.id);
         if (left != null) own.edit().putString("chats", left).commit();
+    }
+    /** What one computer's page may change in the chats on this phone: its own ones. A chat for another computer keeps what it was, or loses its address when it is new, so it is only sent after a tap there. */
+    static String mineOnly(String was, String now, String me) {
+        try {
+            java.util.Map<String, org.json.JSONObject> before = new java.util.HashMap<>();
+            try { org.json.JSONArray a = new org.json.JSONArray(was); for (int i = 0; i < a.length(); i++) before.put(a.getJSONObject(i).optString("id"), a.getJSONObject(i)); } catch (org.json.JSONException ignored) { }
+            org.json.JSONArray a = new org.json.JSONArray(now), out = new org.json.JSONArray();
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            for (int i = 0; i < a.length(); i++) {
+                org.json.JSONObject c = a.getJSONObject(i), old = before.get(c.optString("id"));
+                if (!seen.add(c.optString("id"))) continue; // one chat, one entry
+                String to = of(c, "pc"), had = old == null ? null : of(old, "pc");
+                if (to != null && !to.equals(me)) {
+                    if (to.equals(had)) { out.put(old); continue; }
+                    c.remove("pc"); c.remove("key");
+                }
+                String home = of(c, "home");
+                if (c.has("home") && !me.equals(home)) { c.remove("home"); c.remove("key"); }
+                out.put(c);
+            }
+            return out.toString();
+        } catch (org.json.JSONException e) { return was; }
+    }
+    /** The computer that a chat waits for ("pc"), or has begun on ("home"). Null when it doesn't say. */
+    private static String of(org.json.JSONObject c, String what) {
+        if (!c.has(what)) return null;
+        org.json.JSONObject o = c.optJSONObject(what);
+        return o == null ? "?" : o.optString("pc".equals(what) ? "id" : "pc", "?");
     }
     /** The chats on this phone without the ones that wait for this computer. Null when nothing changes. */
     static String without(String chats, String pcId) {

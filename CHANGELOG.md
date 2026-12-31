@@ -21,13 +21,13 @@ A follow-up to the 4.8 security update. Please update both your PC bridge and yo
 - If your PC refuses a message, it is kept with the reason and what you can do about it, and isn't tried again by itself.
 
 **Questions from Bionic**
-- **Allow** works for questions about folders too, and the bridge waits up to 12 seconds for Bionic to take an answer. It presses Submit as soon as Bionic lets it.
+- **Allow** works for questions about folders too, and the bridge waits up to 12 seconds for Bionic to take an answer. It selects your choice, checks that only that one is selected, and then presses Submit. "Answer sent" appears only when Bionic took it.
 - An answer fits only the question that was on your phone. When the model asks the very same thing again, you answer again.
 - If your phone may not answer right now, for example away from home, the question says so, and where to change it. If Bionic doesn't take an answer, it says whether anything was allowed.
 - **Allow** and **Don't allow** look different, and long choices fit.
 
 **More than one computer**
-- A new chat that waits for a computer goes only to that one, unless you tap **Send to** another. What waited for more than a day asks before it goes out.
+- A new chat that waits for a computer goes only to that one, unless you tap **Send to** another. What waited for more than a day asks before it goes out. Before a chat is copied to another computer, the app asks you.
 - Removing a computer also deletes what this phone kept of it: copies of its chats, drafts, and messages that weren't sent yet.
 
 **Better on a slow or broken connection**
