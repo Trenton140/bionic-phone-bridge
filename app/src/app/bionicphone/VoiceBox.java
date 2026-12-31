@@ -11,7 +11,6 @@ import android.speech.tts.*;
 import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
-import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONObject;
 
 /** Speaks and listens. Parts are read one after another, in the order they come. */
@@ -26,7 +25,7 @@ final class VoiceBox {
     // ---- speaking ----
     private static final class Part { String id, text, voice; boolean pc; Pcs.One from; int round, rate = 24000; BlockingQueue<byte[]> pcm = new LinkedBlockingQueue<>(); volatile boolean failed; }
     private static final byte[] END = new byte[0];
-    private volatile int round; private ExecutorService fetch, play; private volatile AudioTrack track; private volatile boolean held;
+    private volatile int round; private volatile boolean closed; private ExecutorService fetch, play; private volatile AudioTrack track; private volatile boolean held;
     private volatile String reading = ""; private volatile int waiting; // parts not read yet. Changed on the main thread only
     private volatile int whole; // how many frames the part being read has, once all of it is there
     private final ArrayDeque<int[]> levels = new ArrayDeque<>(); // [frame, loudness] of what is being played, so the ears know what is its own voice
@@ -34,6 +33,7 @@ final class VoiceBox {
     /** voice "": the phone's own. Otherwise one of Gemini's, through the computer's key or the phone's. */
     void say(String id, String text, String voice, Pcs.One pc, boolean throughPc) {
         a.runOnUiThread(() -> {
+            if (closed) return;
             hold(); waiting++;
             Part p = new Part(); p.id = id; p.text = text; p.voice = voice; p.pc = throughPc; p.from = pc; p.round = round;
             if (fetch == null) { fetch = Executors.newFixedThreadPool(2); play = Executors.newSingleThreadExecutor(); } // the next part is already on its way while one is read
@@ -41,7 +41,7 @@ final class VoiceBox {
         });
     }
     void hush() { round++; held = false; reading = ""; a.runOnUiThread(() -> { waiting = 0; AudioTrack t = track; if (t != null) try { t.pause(); t.flush(); } catch (IllegalStateException ignored) { } release(); }); }
-    void close() { hush(); if (listens != null) listens.stop(false); a.runOnUiThread(() -> { if (tts != null) tts.shutdown(); tts = null; if (fetch != null) { fetch.shutdownNow(); play.shutdownNow(); fetch = play = null; } if (ears != null) ears.destroy(); ears = null; }); }
+    void close() { closed = true; hush(); if (listens != null) listens.stop(false); a.runOnUiThread(() -> { if (tts != null) tts.shutdown(); tts = null; if (fetch != null) { fetch.shutdownNow(); play.shutdownNow(); fetch = play = null; } if (ears != null) ears.destroy(); ears = null; }); }
     private void done(Part p) { a.runOnUiThread(() -> { if (p.round != round) return; if (--waiting <= 0) release(); said(p.id); }); }
     private void hold() { if (focus != null) return; focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(kind()).setOnAudioFocusChangeListener(c -> { if (c == AudioManager.AUDIOFOCUS_LOSS) hush(); }).build(); sound.requestAudioFocus(focus); }
     private void release() { if (focus != null) sound.abandonAudioFocusRequest(focus); focus = null; }
@@ -65,8 +65,7 @@ final class VoiceBox {
             Gemini.Piece take = (b, t) -> { p.pcm.add(b); return p.round == round; };
             if (!p.pc) Gemini.speak(prefs, "say" + p.round + p.id, p.text, p.voice, take);
             else {
-                HttpsURLConnection c = Pc.speak(prefs, p.from, new JSONObject().put("text", p.text).put("voice", p.voice).toString());
-                try (InputStream in = c.getInputStream()) { byte[] b = new byte[4800]; int have = 0; for (int k; (k = in.read(b, have, b.length - have)) > 0; ) { have += k; int even = have & ~1; if (even >= 2400) { p.pcm.add(Arrays.copyOf(b, even)); if (have > even) b[0] = b[even]; have -= even; } if (p.round != round) break; } if (have > 1) p.pcm.add(Arrays.copyOf(b, have & ~1)); } finally { c.disconnect(); }
+                try (InputStream in = Pc.speakStream(prefs, p.from, new JSONObject().put("text", p.text).put("voice", p.voice).toString())) { byte[] b = new byte[4800]; int have = 0; for (int k; (k = in.read(b, have, b.length - have)) > 0; ) { have += k; int even = have & ~1; if (even >= 2400) { p.pcm.add(Arrays.copyOf(b, even)); if (have > even) b[0] = b[even]; have -= even; } if (p.round != round) break; } if (have > 1) p.pcm.add(Arrays.copyOf(b, have & ~1)); }
             }
         } catch (Exception e) {
             String why = e instanceof Gemini.Trouble || e instanceof Pc.Refused ? e.getMessage() : "google";
@@ -82,7 +81,7 @@ final class VoiceBox {
         synchronized (ttsReady) {
             if (tts == null) {
                 ttsState = 0;
-                a.runOnUiThread(() -> tts = new TextToSpeech(a, ok -> { ttsState = ok == TextToSpeech.SUCCESS && tts != null ? 1 : -1; if (ttsState == 1) { tts.setOnUtteranceProgressListener(new UtteranceProgressListener() { public void onStart(String i) { } public void onDone(String i) { end(i); } public void onError(String i) { end(i); } }); best(); } synchronized (ttsReady) { ttsReady.notifyAll(); } }));
+                a.runOnUiThread(() -> tts = new TextToSpeech(a.getApplicationContext(), ok -> { ttsState = ok == TextToSpeech.SUCCESS && tts != null ? 1 : -1; if (ttsState == 1) { tts.setOnUtteranceProgressListener(new UtteranceProgressListener() { public void onStart(String i) { } public void onDone(String i) { end(i); } public void onError(String i) { end(i); } }); best(); } synchronized (ttsReady) { ttsReady.notifyAll(); } }));
             }
             for (long end = System.nanoTime() + 8_000_000_000L; ttsState == 0 && System.nanoTime() < end; ) ttsReady.wait(500);
         }
@@ -97,7 +96,13 @@ final class VoiceBox {
                 byte[] b = java.nio.file.Files.readAllBytes(f.toPath()); int data = 12;
                 if (b.length < 44) throw new IOException("empty");
                 java.nio.ByteBuffer w = java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-                while (data + 8 <= b.length && !(b[data] == 'd' && b[data + 1] == 'a')) { if (b[data] == 'f' && b[data + 1] == 'm') p.rate = w.getInt(data + 12); data += 8 + w.getInt(data + 4); }
+                while (data + 8 <= b.length && !(b[data] == 'd' && b[data + 1] == 'a')) {
+                    if (b[data] == 'f' && b[data + 1] == 'm' && data + 16 <= b.length) p.rate = w.getInt(data + 12);
+                    int chunkSize = w.getInt(data + 4);
+                    if (chunkSize < 0 || data + 8L + chunkSize > b.length) throw new IOException("bad wav");
+                    data += 8 + chunkSize + (chunkSize & 1);
+                }
+                if (data + 8 > b.length) throw new IOException("bad wav");
                 for (int k = data + 8; k + 1 < b.length; k += 4800) p.pcm.add(Arrays.copyOfRange(b, k, Math.min(b.length & ~1, k + 4800)));
             } finally { writing.remove(key); f.delete(); }
             at = end;

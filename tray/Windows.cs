@@ -14,25 +14,31 @@ using Microsoft.Win32;
 using Json = System.Collections.Generic.Dictionary<string, object>;
 
 sealed class Tray : ApplicationContext {
-    readonly NotifyIcon icon; readonly Bridge bridge; readonly ContextMenuStrip menu = new ContextMenuStrip(); readonly Control ui = new Control();
+    readonly NotifyIcon icon; readonly Icon appIcon; readonly Bridge bridge; readonly ContextMenuStrip menu = new ContextMenuStrip(); readonly Control ui = new Control();
     readonly EventWaitHandle show = App.Bell("show"), quit = App.Bell("quit"), look = App.Bell("check");
-    PairForm pair; CheckForm check; bool awake, opened; Action onBalloon;
+    readonly RegisteredWaitHandle showWait, lookWait, quitWait;
+    PairForm pair; CheckForm check; bool awake, opened, quitting; Action onBalloon;
 
     public Tray(bool startup, bool pairNow) {
         ui.CreateControl(); SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
-        icon = new NotifyIcon { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath), Text = App.Name, Visible = true, ContextMenuStrip = menu };
+        appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        icon = new NotifyIcon { Icon = appIcon, Text = App.Name, Visible = true, ContextMenuStrip = menu };
         icon.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) typeof(NotifyIcon).GetMethod("ShowContextMenu", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(icon, null); };
         icon.BalloonTipClicked += (s, e) => { if (onBalloon != null) onBalloon(); };
         menu.Opening += (s, e) => Fill();
         Fill();
         bridge = new Bridge(SynchronizationContext.Current); bridge.Changed += Changed; bridge.Told += Told; bridge.Start();
-        ThreadPool.RegisterWaitForSingleObject(show, (o, t) => ui.BeginInvoke((Action)Pair), null, -1, false);
-        ThreadPool.RegisterWaitForSingleObject(look, (o, t) => ui.BeginInvoke((Action)Check), null, -1, false);
-        ThreadPool.RegisterWaitForSingleObject(quit, (o, t) => ui.BeginInvoke((Action)Quit), null, -1, false);
+        showWait = ThreadPool.RegisterWaitForSingleObject(show, (o, t) => SafeUi(Pair), null, -1, false);
+        lookWait = ThreadPool.RegisterWaitForSingleObject(look, (o, t) => SafeUi(Check), null, -1, false);
+        quitWait = ThreadPool.RegisterWaitForSingleObject(quit, (o, t) => SafeUi(Quit), null, -1, false);
         SystemEvents.PowerModeChanged += Power;
         if (pairNow) { var w = new System.Windows.Forms.Timer { Interval = 1500 }; w.Tick += (s, e) => { if (bridge.State == null && bridge.Problem == null) return; w.Dispose(); Pair(); }; w.Start(); }
     }
-    void Power(object s, PowerModeChangedEventArgs e) { if (e.Mode == PowerModes.Resume) ui.BeginInvoke((Action)(() => { awake = false; Changed(); })); }
+    void SafeUi(Action a) {
+        if (quitting || ui.IsDisposed || !ui.IsHandleCreated) return;
+        try { ui.BeginInvoke(a); } catch (ObjectDisposedException) { } catch (InvalidOperationException) { }
+    }
+    void Power(object s, PowerModeChangedEventArgs e) { if (e.Mode == PowerModes.Resume) SafeUi(() => { awake = false; Changed(); }); }
     void Balloon(string title, string text, Action go) { onBalloon = go; icon.ShowBalloonTip(8000, title, text, ToolTipIcon.None); }
     void Changed() {
         var s = bridge.State;
@@ -66,7 +72,7 @@ sealed class Tray : ApplicationContext {
 
     ToolStripMenuItem Item(string t, Action go, bool on = false, bool enabled = true) { var i = new ToolStripMenuItem(t) { Checked = on, Enabled = enabled }; if (go != null) i.Click += (s, e) => go(); return i; }
     void Fill() {
-        menu.Items.Clear();
+        while (menu.Items.Count > 0) menu.Items[0].Dispose();
         var s = bridge == null ? null : bridge.State; bool up = s != null;
         var head = Item(bridge == null ? "Starting" : bridge.Problem ?? (!up ? "Starting" : App.Yes(s, "near") ? "Your phone is connected" : "Ready"), null, false, false); menu.Items.Add(head);
         menu.Items.Add(new ToolStripSeparator());
@@ -80,6 +86,10 @@ sealed class Tray : ApplicationContext {
         foreach (var o in new[] { new[] { "work", "While the model works or a phone is connected" }, new[] { "always", "Always" }, new[] { "never", "Never" } }) { string v = o[0]; a.DropDownItems.Add(Item(o[1], () => Send("keepAwake", v), App.Str(App.Get(s, "keepAwake")) == v)); }
         set.DropDownItems.Add(a);
         set.DropDownItems.Add(Item("Allow phones that come in through a VPN", () => { bool v = !Setting("Vpn", false); if (App.Elevated("--firewall" + (v ? " --vpn" : ""))) Set("Vpn", v); }, Setting("Vpn", false)));
+        bool hasRelay = App.Str(App.Get(s, "relay")) != "";
+        set.DropDownItems.Add(Item("Work away from home without a VPN", () => ToggleRelay(!hasRelay), hasRelay, up));
+        set.DropDownItems.Add(Item("Custom relay address...", RelaySetup, false, up));
+        set.DropDownItems.Add(Item("Allow command approvals away from home", () => Send("remoteAnswers", !App.Yes(s, "remoteAnswers")), App.Yes(s, "remoteAnswers"), up && App.Yes(s, "answers") && hasRelay));
         set.DropDownItems.Add(Item("Name of this PC...", Rename, false, up));
         set.DropDownItems.Add(Item(App.Yes(s, "key") ? "Change or remove the Gemini key..." : "Add a Gemini key...", GeminiKey));
         menu.Items.Add(set);
@@ -89,7 +99,7 @@ sealed class Tray : ApplicationContext {
         if (phones.DropDownItems.Count == 0) phones.Enabled = false;
         menu.Items.Add(phones);
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(Item("Open the log", () => { if (File.Exists(Log.File)) Process.Start("notepad.exe", "\"" + Log.File + "\""); }));
+        menu.Items.Add(Item("Open the log", () => { if (File.Exists(Log.File)) using (Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe"), "\"" + Log.File + "\""))) { } }));
         menu.Items.Add(Item("Restart the bridge", () => bridge.Restart()));
         menu.Items.Add(Item("Quit", Quit));
     }
@@ -99,6 +109,26 @@ sealed class Tray : ApplicationContext {
         Send("answers", on);
     }
     void Rename() { string n = Prompt.Ask("Name of this PC", "Your phone shows this name.", App.Str(App.Get(bridge.State, "name")), false, null); if (!string.IsNullOrWhiteSpace(n)) Send("name", n.Trim().Substring(0, Math.Min(30, n.Trim().Length))); }
+    void ToggleRelay(bool on) {
+        bridge.Ask(new Json { { "do", "set" }, { "name", "relay" }, { "value", on } }, d => {
+            string err = App.Str(App.Get(d, "error"));
+            if (err != "") MessageBox.Show(err, App.Name);
+            else if (!on) Balloon("Remote access turned off", "Only your own network or VPN can reach this PC now.", null);
+            else Balloon("Remote access turned on", "End-to-end encrypted relay enabled. Open the app on home Wi-Fi once so your phone learns it.", null);
+        });
+    }
+    void RelaySetup() {
+        string now = App.Str(App.Get(bridge.State, "relay"));
+        string v = Prompt.Ask("Custom relay address", "Leave blank or click Use default for the built-in end-to-end encrypted relay, or enter your own https:// relay address.", now, false, "Use default");
+        if (v == null) return;
+        object send = v == "\0" ? (object)true : (object)v.Trim();
+        bridge.Ask(new Json { { "do", "set" }, { "name", "relay" }, { "value", send } }, d => {
+            string err = App.Str(App.Get(d, "error"));
+            if (err != "") MessageBox.Show(err, App.Name);
+            else if (send is string && (string)send == "") Balloon("Remote access turned off", "Only your own network or VPN can reach this PC now.", null);
+            else Balloon("Relay address saved", "Open the app on home Wi-Fi once so your phone learns it.", null);
+        });
+    }
     void GeminiKey() {
         string file = Path.Combine(App.Data, "gemini-key.txt");
         string k = Prompt.Ask("Gemini key", "Your own key from aistudio.google.com/apikey turns on Google's voice typing and natural voices. What you say, and what is read aloud, then goes to Google. The key is encrypted for your Windows account.", "", true, File.Exists(file) ? "Remove the key" : null);
@@ -111,5 +141,22 @@ sealed class Tray : ApplicationContext {
     }
     void Pair() { if (bridge.State == null) { Balloon(App.Name, bridge.Problem ?? "The bridge is starting. Try again in a moment.", null); return; } if (pair == null || pair.IsDisposed) { pair = new PairForm(bridge); pair.FormClosed += (s, e) => pair = null; pair.Show(); } pair.Activate(); }
     void Check() { if (check == null || check.IsDisposed) { check = new CheckForm(bridge, () => OpenBionic(false, false), Pair, () => Send("keepAwake", "always"), () => App.Elevated("--firewall" + (Setting("Vpn", false) ? " --vpn" : ""))); check.FormClosed += (s, e) => check = null; check.Show(); } check.Activate(); }
-    void Quit() { icon.Visible = false; App.SetThreadExecutionState(0x80000000); bridge.Stop(); SystemEvents.PowerModeChanged -= Power; ExitThread(); }
+    void Quit() {
+        if (quitting) return;
+        quitting = true;
+        SystemEvents.PowerModeChanged -= Power;
+        if (showWait != null) showWait.Unregister(null);
+        if (lookWait != null) lookWait.Unregister(null);
+        if (quitWait != null) quitWait.Unregister(null);
+        icon.Visible = false;
+        App.SetThreadExecutionState(0x80000000);
+        bridge.Dispose();
+        while (menu.Items.Count > 0) menu.Items[0].Dispose();
+        menu.Dispose();
+        icon.Dispose();
+        if (appIcon != null) appIcon.Dispose();
+        show.Dispose(); look.Dispose(); quit.Dispose();
+        ui.Dispose();
+        ExitThread();
+    }
 }

@@ -16,7 +16,7 @@ import java.util.*;
 final class Scan extends TextureView implements TextureView.SurfaceTextureListener {
     interface Done { void read(String text); void failed(); }
     private final Activity a; private final Done done;
-    private CameraDevice camera; private ImageReader reader; private HandlerThread thread; private Handler work;
+    private volatile CameraDevice camera; private Surface show; private ImageReader reader; private HandlerThread thread; private Handler work;
     private Size size; private int turn; private volatile boolean over;
 
     Scan(Activity a, Done done) { super(a); this.a = a; this.done = done; setSurfaceTextureListener(this); }
@@ -41,23 +41,26 @@ final class Scan extends TextureView implements TextureView.SurfaceTextureListen
             reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, 2);
             reader.setOnImageAvailableListener(r -> { try (Image i = r.acquireLatestImage()) { if (i != null && !over) look(i); } catch (RuntimeException ignored) { } }, work);
             tex.setDefaultBufferSize(size.getWidth(), size.getHeight());
-            Surface show = new Surface(tex);
+            show = new Surface(tex);
+            Surface preview = show;
             m.openCamera(id, new CameraDevice.StateCallback() {
                 @Override public void onOpened(CameraDevice d) {
-                    camera = d;
-                    if (over) { d.close(); return; }
+                    synchronized (Scan.this) {
+                        if (over) { d.close(); return; }
+                        camera = d;
+                    }
                     try {
                         CaptureRequest.Builder b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-                        b.addTarget(show); b.addTarget(reader.getSurface());
+                        b.addTarget(preview); b.addTarget(reader.getSurface());
                         b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
-                        d.createCaptureSession(Arrays.asList(show, reader.getSurface()), new CameraCaptureSession.StateCallback() {
+                        d.createCaptureSession(Arrays.asList(preview, reader.getSurface()), new CameraCaptureSession.StateCallback() {
                             @Override public void onConfigured(CameraCaptureSession s) { try { if (!over) s.setRepeatingRequest(b.build(), null, work); } catch (CameraAccessException | IllegalStateException e) { fail(); } }
                             @Override public void onConfigureFailed(CameraCaptureSession s) { fail(); }
                         }, work);
                     } catch (CameraAccessException | IllegalStateException e) { fail(); }
                 }
-                @Override public void onDisconnected(CameraDevice d) { d.close(); }
-                @Override public void onError(CameraDevice d, int e) { d.close(); fail(); }
+                @Override public void onDisconnected(CameraDevice d) { synchronized (Scan.this) { if (camera == d) camera = null; } d.close(); fail(); }
+                @Override public void onError(CameraDevice d, int e) { synchronized (Scan.this) { if (camera == d) camera = null; } d.close(); fail(); }
             }, work);
         } catch (CameraAccessException | SecurityException | IllegalArgumentException | NullPointerException e) { fail(); }
     }
@@ -69,7 +72,13 @@ final class Scan extends TextureView implements TextureView.SurfaceTextureListen
         if (t != null && t.startsWith("BIONICPHONE:1:") && !over) { over = true; a.runOnUiThread(() -> done.read(t)); }
     }
     private void fail() { if (!over) { over = true; a.runOnUiThread(done::failed); } }
-    void close() { over = true; if (camera != null) camera.close(); camera = null; if (reader != null) reader.close(); reader = null; if (thread != null) thread.quitSafely(); thread = null; }
+    synchronized void close() {
+        over = true;
+        if (camera != null) { camera.close(); camera = null; }
+        if (show != null) { show.release(); show = null; }
+        if (reader != null) { reader.close(); reader = null; }
+        if (thread != null) { thread.quitSafely(); thread = null; }
+    }
     /** Fills the view without stretching, whichever way the phone is held. */
     private void fit() {
         if (size == null || getWidth() == 0) return;

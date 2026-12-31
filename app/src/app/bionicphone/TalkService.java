@@ -44,13 +44,17 @@ public class TalkService extends Service {
     /** Keeps the phone awake while there is something to hear or say. A paused conversation waits for you, so the phone may sleep. */
     private void hold(boolean on) {
         try {
-            if (on && awake == null) { awake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bionicphone:talk"); awake.acquire(); }
+            if (on && awake == null) { awake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bionicphone:talk"); awake.acquire(2 * 60 * 60 * 1000L); }
             else if (!on && awake != null) { awake.release(); awake = null; }
         } catch (RuntimeException ignored) { }
     }
 
     private boolean post() {
-        try { startForeground(ID, build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE); return true; }
+        try {
+            if (Build.VERSION.SDK_INT >= 30) startForeground(ID, build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+            else startForeground(ID, build());
+            return true;
+        }
         catch (RuntimeException e) { // the microphone right was taken away: without it there is no background conversation to keep
             android.util.Log.w("BionicPhone", "showing the conversation notification", e);
             wanted = false; stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); return false;

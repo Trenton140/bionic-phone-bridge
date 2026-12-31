@@ -4,6 +4,7 @@ title Bionic Phone bridge
 cd /d "%~dp0bridge"
 where node >nul 2>nul || (echo Node.js is missing. Install version 22.13 or newer from https://nodejs.org & pause & exit /b 1)
 node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(a>22||a===22&&b>=13?0:1)" || (echo Node.js is too old. Install version 22.13 or newer from https://nodejs.org & pause & exit /b 1)
+set NODE_OPTIONS=
 set /a TRIES=0
 :again
 node --no-warnings bridge.mjs --lan %*

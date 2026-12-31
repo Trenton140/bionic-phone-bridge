@@ -39,6 +39,7 @@ That's all. The [setup guide](docs/SETUP.md) has more help.
 ## Guides
 
 - [Setup](docs/SETUP.md): pairing, use away from home, waking your PC, updating, removing
+- [Remote access without a VPN](docs/REMOTE.md): end-to-end encrypted blind relay for mobile data and any Wi-Fi
 - [Voice](docs/VOICE.md): conversations, voices, and which model answers fastest
 - [Troubleshooting](docs/TROUBLESHOOTING.md): start with **Check my setup** in the menu next to the clock
 - [Settings](docs/SETTINGS.md)

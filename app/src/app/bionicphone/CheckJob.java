@@ -34,5 +34,5 @@ public class CheckJob extends JobService {
         work.start();
         return true;
     }
-    @Override public boolean onStopJob(JobParameters j) { return false; }
+    @Override public boolean onStopJob(JobParameters j) { if (work != null) work.interrupt(); return false; }
 }

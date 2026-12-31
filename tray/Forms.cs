@@ -11,12 +11,25 @@ using Json = System.Collections.Generic.Dictionary<string, object>;
 
 class Window : Form {
     protected static readonly Color Ink = Color.FromArgb(20, 33, 29), Soft = Color.FromArgb(91, 106, 101), Accent = Color.FromArgb(13, 92, 74);
+    readonly List<Font> ownedFonts = new List<Font>();
+    readonly Icon ownedIcon;
     protected Window(string title, int w, int h) {
         AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96);
-        Text = title; ClientSize = new Size(w, h); BackColor = Color.White; ForeColor = Ink; Font = new Font("Segoe UI", 10.5f); StartPosition = FormStartPosition.CenterScreen;
-        FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false; Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        Text = title; ClientSize = new Size(w, h); BackColor = Color.White; ForeColor = Ink; Font = MakeFont(false, 10.5f); StartPosition = FormStartPosition.CenterScreen;
+        FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false;
+        ownedIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        Icon = ownedIcon;
     }
-    protected Label Words(string t, int x, int y, int w, float size, Color c, bool bold = false) { var l = new Label { Text = t, Left = x, Top = y, MaximumSize = new Size(w, 0), AutoSize = true, ForeColor = c, Font = new Font(bold ? "Segoe UI Semibold" : "Segoe UI", size), UseMnemonic = false }; Controls.Add(l); return l; }
+    protected Font MakeFont(bool bold, float size) { var f = new Font(bold ? "Segoe UI Semibold" : "Segoe UI", size); ownedFonts.Add(f); return f; }
+    protected override void Dispose(bool disposing) {
+        if (disposing) {
+            foreach (var f in ownedFonts) f.Dispose();
+            ownedFonts.Clear();
+            if (ownedIcon != null) ownedIcon.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+    protected Label Words(string t, int x, int y, int w, float size, Color c, bool bold = false) { var l = new Label { Text = t, Left = x, Top = y, MaximumSize = new Size(w, 0), AutoSize = true, ForeColor = c, Font = MakeFont(bold, size), UseMnemonic = false }; Controls.Add(l); return l; }
     protected static Button Push(string t, bool main) { var b = new Button { Text = t, AutoSize = true, MinimumSize = new Size(96, 34), FlatStyle = FlatStyle.Flat, BackColor = main ? Accent : Color.White, ForeColor = main ? Color.White : Ink, Padding = new Padding(8, 0, 8, 0) }; b.FlatAppearance.BorderColor = main ? Accent : Color.FromArgb(200, 210, 206); return b; }
     protected static string S(Json j, string k) { return App.Str(App.Get(j, k)); }
 }
@@ -42,12 +55,16 @@ sealed class PairForm : Window {
         asking = true;
         bridge.Ask(new Json { { "do", "pair" }, { "fresh", fresh } }, d => {
             asking = false; if (IsDisposed) return;
-            var p = App.Get(d, "pair") as Json; if (p == null) return;
+            var p = App.Get(d, "pair") as Json;
+            if (p == null) { left.Text = "Couldn't get a pairing code. Try New code."; return; }
             string c = S(p, "code"); code.Text = c.Length == 10 ? c.Substring(0, 5) + "-" + c.Substring(5) : c;
-            var at = ((IEnumerable)App.Get(p, "addresses")).Cast<object>().Select(App.Str).Take(3).ToArray();
+            var addrRaw = App.Get(p, "addresses") as IEnumerable;
+            var at = addrRaw == null ? new string[0] : addrRaw.Cast<object>().Select(App.Str).Take(3).ToArray();
             where.Text = at.Length == 0 ? "This PC isn't connected to a network." : "Without a camera: choose \"" + S(p, "name") + "\" in the app, or type the address " + string.Join(" or ", at) + ", and then this code.";
-            end = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(Convert.ToDouble(App.Get(p, "expires"))).ToLocalTime();
-            Draw(((IEnumerable)App.Get(p, "qr")).Cast<IEnumerable>().Select(r => r.Cast<object>().Select(x => (bool)x).ToArray()).ToArray());
+            double expMs;
+            if (double.TryParse(S(p, "expires"), out expMs)) end = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(expMs).ToLocalTime();
+            var qrRaw = App.Get(p, "qr") as IEnumerable;
+            if (qrRaw != null) Draw(qrRaw.Cast<IEnumerable>().Select(r => r.Cast<object>().Select(x => x is bool && (bool)x).ToArray()).ToArray());
         });
     }
     void Draw(bool[][] q) {
@@ -59,15 +76,23 @@ sealed class PairForm : Window {
 
 /** Everything the app depends on, with a button where this program can fix it. */
 sealed class CheckForm : Window {
-    readonly Bridge bridge; readonly Label title; readonly FlowLayoutPanel list; readonly Button again, copy; readonly Dictionary<string, KeyValuePair<string, Action>> fixes; string report = "";
+    readonly Bridge bridge; readonly Label title; readonly FlowLayoutPanel list; readonly Button again, copy; readonly Dictionary<string, KeyValuePair<string, Action>> fixes; readonly Font rowTitleFont, rowBodyFont; string report = "";
     public CheckForm(Bridge b, Action bionic, Action pair, Action awake, Func<bool> firewall) : base("Check my setup", 540, 600) {
         bridge = b;
+        rowTitleFont = MakeFont(true, 10.5f);
+        rowBodyFont = MakeFont(false, 10.5f);
         fixes = new Dictionary<string, KeyValuePair<string, Action>> { { "open-bionic", new KeyValuePair<string, Action>("Open Bionic", bionic) }, { "pair", new KeyValuePair<string, Action>("Pair a phone", pair) }, { "awake", new KeyValuePair<string, Action>("Keep it awake", awake) }, { "firewall", new KeyValuePair<string, Action>("Allow phones", () => firewall()) } };
         title = Words("Checking", 28, 20, 480, 17, Ink, true);
         list = new FlowLayoutPanel { Left = 28, Top = 64, Width = 496, Height = 468, AutoScroll = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right }; Controls.Add(list);
         again = Push("Check again", true); again.Left = 28; again.Top = 548; again.Click += (s, e) => Run(); Controls.Add(again);
-        copy = Push("Copy for a bug report", false); copy.Left = 170; copy.Top = 548; copy.Enabled = false; copy.Click += (s, e) => { Clipboard.SetText(report); copy.Text = "Copied"; }; Controls.Add(copy);
+        copy = Push("Copy for a bug report", false); copy.Left = 170; copy.Top = 548; copy.Enabled = false; copy.Click += (s, e) => { try { Clipboard.SetText(report); copy.Text = "Copied"; } catch (System.Runtime.InteropServices.ExternalException) { copy.Text = "Clipboard busy"; } }; Controls.Add(copy);
         Load += (s, e) => Run();
+    }
+    static string Scrub(string text) {
+        string s = Regex.Replace(text, @"\b\d{1,3}(\.\d{1,3}){3}\b", "(address)");
+        s = Regex.Replace(s, @"(?i)(?<![0-9a-f:])([0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![0-9a-f:])", "(address)");
+        s = Regex.Replace(s, @"(?i)[A-Z]:\\Users\\[^\\/\r\n""]+", @"C:\Users\(user)");
+        return s;
     }
     void Run() {
         title.Text = "Checking"; again.Enabled = copy.Enabled = false; copy.Text = "Copy for a bug report";
@@ -78,7 +103,8 @@ sealed class CheckForm : Window {
             title.Text = S(c, "worst") == "ok" ? "Everything is ready" : S(c, "worst") == "warn" ? "Ready, with a few notes" : "Something needs fixing";
             var t = new StringBuilder("Bionic Phone Bridge " + S(c, "version") + ", Bionic " + (S(c, "bionic") == "" ? "not found" : S(c, "bionic")) + ", " + Environment.OSVersion.VersionString + "\r\n");
             list.SuspendLayout(); while (list.Controls.Count > 0) list.Controls[0].Dispose();
-            foreach (Json x in ((IEnumerable)App.Get(c, "list")).Cast<Json>()) { list.Controls.Add(Row(x)); t.AppendLine("[" + S(x, "state") + "] " + S(x, "title") + ": " + Regex.Replace(S(x, "text"), @"\d{1,3}(\.\d{1,3}){3}", "(address)")); }
+            var rows = App.Get(c, "list") as IEnumerable;
+            if (rows != null) foreach (Json x in rows.Cast<Json>()) { list.Controls.Add(Row(x)); t.AppendLine("[" + S(x, "state") + "] " + S(x, "title") + ": " + Scrub(S(x, "text"))); }
             list.ResumeLayout(); report = t.ToString(); copy.Enabled = true;
         });
     }
@@ -87,8 +113,8 @@ sealed class CheckForm : Window {
         var p = new Panel { Width = w, Margin = new Padding(0, 0, 0, LogicalToDeviceUnits2(12)) };
         Color dot = st == "ok" ? Accent : st == "bad" ? Color.FromArgb(194, 69, 58) : st == "warn" ? Color.FromArgb(201, 138, 27) : Color.Silver;
         int d = LogicalToDeviceUnits2(10); p.Paint += (s, e) => { e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias; using (var br = new SolidBrush(dot)) e.Graphics.FillEllipse(br, 0, d * .6f, d, d); };
-        var a = new Label { Text = S(x, "title") + (st == "bad" ? " (needs fixing)" : ""), Left = off, AutoSize = true, Font = new Font("Segoe UI Semibold", 10.5f) }; p.Controls.Add(a); int line = TextRenderer.MeasureText("Ag", a.Font).Height;
-        var b = new Label { Text = S(x, "text"), Left = off, Top = line + 2, Font = new Font("Segoe UI", 10.5f), MaximumSize = new Size(w - off, 0), AutoSize = true, ForeColor = Soft, UseMnemonic = false }; p.Controls.Add(b);
+        var a = new Label { Text = S(x, "title") + (st == "bad" ? " (needs fixing)" : ""), Left = off, AutoSize = true, Font = rowTitleFont }; p.Controls.Add(a); int line = TextRenderer.MeasureText("Ag", a.Font).Height;
+        var b = new Label { Text = S(x, "text"), Left = off, Top = line + 2, Font = rowBodyFont, MaximumSize = new Size(w - off, 0), AutoSize = true, ForeColor = Soft, UseMnemonic = false }; p.Controls.Add(b);
         int h = b.Top + b.GetPreferredSize(new Size(w - off, 0)).Height + 4;
         if (fixes.ContainsKey(act)) { var f = Push(fixes[act].Key, false); f.Left = off; f.Top = h + 6; f.Click += (s, e) => { fixes[act].Value(); var t = new Timer { Interval = 2500 }; t.Tick += (q, r) => { t.Dispose(); if (!IsDisposed && again.Enabled) Run(); }; t.Start(); }; p.Controls.Add(f); h = f.Top + f.PreferredSize.Height; }
         p.Height = h + 2; return p;

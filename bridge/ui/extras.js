@@ -5,7 +5,8 @@ const go2 = (name, value, go) => { const b = el('button', 'do tap'); b.append(el
 const AWAKE = { work: ['While it works or a phone is connected', 'The PC may sleep the rest of the time'], always: ['Always', 'The app can always reach it'], never: ['Never', "Follows Windows' own sleep settings"] };
 /** Rows for the settings sheet. */
 function moreSettings() {
-  const out = [go2('Voice', voiceSet().voice ? 'Gemini' : "Phone's voice", voiceSheet)];
+  const v = voiceSet().voice, label = !v ? "Phone's voice" : v.startsWith('pc:') ? v.slice(3) || 'This PC' : 'Gemini';
+  const out = [go2('Voice', label, voiceSheet)];
   if (online && status?.version) out.push(go2('Skills and connections', '', addonsSheet), go2('Check my setup', '', checkSheet), go2('Paired phones', '', phonesSheet), go2('Keep the PC awake', { work: 'When needed', always: 'Always', never: 'Never' }[status.pc?.awake] ?? '', awakeSheet));
   return out;
 }
@@ -18,9 +19,9 @@ function awakeSheet() {
 // ---- skills and MCP connections ----
 let addons = null;
 async function addonsSheet(tab = 'skills') {
-  const wait = el('div', 'about'), done = slowly(wait); addonsSheet.tab = tab; openSheet(() => fillSheet('Skills and connections', wait));
-  try { addons = await get('/api/addons'); } catch { done(); return fillSheet('Skills and connections', el('p', 'about', `Can't reach ${pcName()}.`)); }
-  done(); if (sheet.open) { sheetDraw = drawAddons; drawAddons(); }
+  const tok = addonsSheet.t = {}, wait = el('div', 'about'), done = slowly(wait); addonsSheet.tab = tab; openSheet(() => fillSheet('Skills and connections', wait));
+  try { addons = await get('/api/addons'); } catch { done(); if (sheet.open && addonsSheet.t === tok) fillSheet('Skills and connections', el('p', 'about', `Can't reach ${pcName()}.`)); return; }
+  done(); if (sheet.open && addonsSheet.t === tok) { sheetDraw = drawAddons; drawAddons(); }
 }
 function drawAddons() {
   const tab = addonsSheet.tab, chips = el('div', 'places'); chips.setAttribute('role', 'tablist'); chips.style.padding = '0 22px 8px';
@@ -62,18 +63,18 @@ function addMcpSheet() {
 }
 /** Names a skill in the message box. */
 async function skillPick() {
-  const wait = el('div', 'about'), done = slowly(wait); openSheet(() => fillSheet('Use a skill', wait));
-  try { addons = await get('/api/addons'); } catch { done(); return fillSheet('Use a skill', el('p', 'about', `Can't reach ${pcName()}.`)); }
-  done(); if (!sheet.open) return;
+  const tok = skillPick.t = {}, wait = el('div', 'about'), done = slowly(wait); openSheet(() => fillSheet('Use a skill', wait));
+  try { addons = await get('/api/addons'); } catch { done(); if (sheet.open && skillPick.t === tok) fillSheet('Use a skill', el('p', 'about', `Can't reach ${pcName()}.`)); return; }
+  done(); if (!sheet.open || skillPick.t !== tok) return;
   const list = addons.skills.filter(s => s.on), names = [...new Set(list.map(s => s.name))];
   fillSheet('Use a skill', ...(names.length ? names.map(n => { const s = list.find(x => x.name === n), b = el('button', 'do choice tap'), w = el('span'); w.append(el('b', '', n), el('small', '', s.about)); b.append(w); b.onclick = () => closeThen(() => { setText(`Use the skill "${n}". ` + text.value); text.focus(); }); return b; }) : [el('p', 'about', 'No skill is switched on.')]));
 }
 
 // ---- check my setup ----
 async function checkSheet() {
-  const p = el('p', 'loading'); p.append(el('i', 'spin'), el('span', '', `Checking ${pcName()}`)); openSheet(() => fillSheet('Check my setup', p)); sheetDraw = null;
-  let r; try { r = await get('/api/check', { most: 60000 }); } catch { return sheet.open && fillSheet('Check my setup', el('p', 'about', `Can't reach ${pcName()}.`), button('Try again', checkSheet, 'link')); }
-  if (!sheet.open) return;
+  const tok = checkSheet.t = {}, p = el('p', 'loading'); p.append(el('i', 'spin'), el('span', '', `Checking ${pcName()}`)); openSheet(() => fillSheet('Check my setup', p)); sheetDraw = null;
+  let r; try { r = await get('/api/check', { most: 60000 }); } catch { return sheet.open && checkSheet.t === tok && fillSheet('Check my setup', el('p', 'about', `Can't reach ${pcName()}.`), button('Try again', checkSheet, 'link')); }
+  if (!sheet.open || checkSheet.t !== tok) return;
   const fix = { 'open-bionic': ['Fix it', () => closeThen(() => fixBionic())], awake: ['Change', () => closeThen(awakeSheet)] };
   const rows = r.list.map(x => { const d = el('div', 'found'), w = el('div'); d.append(el('i', 'state ' + x.state)); w.append(el('b', '', x.title), el('small', '', x.text)); if (fix[x.act]) { const b = button(fix[x.act][0], fix[x.act][1], 'link'); b.style.display = 'block'; w.append(b); } d.append(w); return d; });
   const report = [`Bionic Phone app ${phone?.version?.() ?? 'in a browser'}, bridge ${r.version}, Bionic ${r.bionic ?? 'not found'}`, ...r.list.map(x => `[${x.state}] ${x.title}: ${x.text.replace(/\d{1,3}(\.\d{1,3}){3}/g, '(address)')}`)].join('\n');
@@ -82,9 +83,9 @@ async function checkSheet() {
 
 // ---- paired phones ----
 async function phonesSheet() {
-  const wait = el('div', 'about'), done = slowly(wait); openSheet(() => fillSheet('Paired phones', wait));
-  let all; try { all = await get('/api/phones'); } catch { done(); return fillSheet('Paired phones', el('p', 'about', `Can't reach ${pcName()}.`)); }
-  done(); if (!sheet.open) return;
+  const tok = phonesSheet.t = {}, wait = el('div', 'about'), done = slowly(wait); openSheet(() => fillSheet('Paired phones', wait));
+  let all; try { all = await get('/api/phones'); } catch { done(); if (sheet.open && phonesSheet.t === tok) fillSheet('Paired phones', el('p', 'about', `Can't reach ${pcName()}.`)); return; }
+  done(); if (!sheet.open || phonesSheet.t !== tok) return;
   fillSheet('Paired phones', el('p', 'about', `These phones can use ${thisPc()}. Remove one that you lost or gave away.`), ...all.map(p => {
     const b = el('button', 'do choice tap'), s = el('span'); s.append(el('b', '', p.name + (p.here ? ' (this phone)' : '')), el('small', 'num', p.seen ? 'Last used ' + fullTime(p.seen) : 'Not used since the update')); b.append(icon('phone'), s);
     b.onclick = () => closeThen(() => openSheet(() => sure(`Remove ${p.name}?`, p.here ? 'This phone then needs a new pairing code to connect again.' : 'It can no longer connect until you pair it again.', 'Remove', async () => { const r = await post('/api/unpair', { phone: p.id }); toast(r.error ? why[r.error] ?? why.failed : 'Removed'); if (r.me) tick(); })));

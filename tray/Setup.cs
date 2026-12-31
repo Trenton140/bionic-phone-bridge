@@ -12,45 +12,49 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 sealed class Setup : Form {
-    const string Title = "Bionic Phone Bridge";
+    const string Title = "Bionic Phone Bridge", DefaultRelay = "wss://bionic-phone-relay.trentontong1.workers.dev";
     static string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", Title);
     static string Exe { get { return Path.Combine(dir, "BionicPhoneBridge.exe"); } }
-    readonly Label words, note; readonly CheckBox start, allow, answers; readonly Button go, cancel; readonly ProgressBar bar; bool done;
+    readonly Label words, note; readonly CheckBox start, allow, remote, answers; readonly Button go, cancel; readonly ProgressBar bar; bool done;
 
     [STAThread] static int Main(string[] a) {
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
-        string d = a.FirstOrDefault(x => x.StartsWith("/dir=")); if (d != null) dir = Path.GetFullPath(d.Substring(5).Trim('"'));
+        string d = a.FirstOrDefault(x => x.StartsWith("/dir=")); if (d != null) dir = Path.GetFullPath(d.Substring(5).Trim('"')).TrimEnd('\\', '/');
         if (!Environment.Is64BitOperatingSystem || Environment.OSVersion.Version.Major < 10) { if (!a.Contains("/quiet")) MessageBox.Show("This needs a 64-bit version of Windows 10 or 11.", Title); return 1; }
-        if (a.Contains("/quiet")) try { Copy(null); Register(!a.Contains("/noautostart")); if (!a.Contains("/nofirewall")) Allow(); if (!a.Contains("/nostart")) Process.Start(Exe); return 0; } catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
+        if (a.Contains("/quiet")) try { Copy(null); Register(!a.Contains("/noautostart")); if (a.Contains("/remote")) SaveSettings(false, true); if (!a.Contains("/nofirewall")) Allow(); if (!a.Contains("/nostart")) Process.Start(Exe); return 0; } catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
         Application.Run(new Setup()); return 0;
     }
     Setup() {
         bool had = File.Exists(Exe);
-        AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96); Text = Title; ClientSize = new Size(500, 400); BackColor = Color.White; Font = new Font("Segoe UI", 10.5f); StartPosition = FormStartPosition.CenterScreen; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false; Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96); Text = Title; ClientSize = new Size(500, 440); BackColor = Color.White; Font = new Font("Segoe UI", 10.5f); StartPosition = FormStartPosition.CenterScreen; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false; Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Color soft = Color.FromArgb(91, 106, 101), accent = Color.FromArgb(13, 92, 74);
         Controls.Add(new Label { Text = had ? "Update " + Title : "Install " + Title, Left = 28, Top = 22, AutoSize = true, Font = new Font("Segoe UI Semibold", 17) });
         words = new Label { Text = had ? "Your paired phones and settings stay as they are." : "Use Bionic on this PC from your Android phone. Your chats and models stay on this PC.", Left = 28, Top = 64, MaximumSize = new Size(444, 0), AutoSize = true, ForeColor = soft }; Controls.Add(words);
-        start = Tick("Start with Windows", 126, true); allow = Tick("Let phones on my network connect (Windows asks for permission)", 160, true); answers = Tick("Let my phone answer Bionic's questions, such as allowing a command", 194, false); answers.Visible = !had;
-        note = new Label { Text = had ? "" : "Leave the last one off if others can use your unlocked phone. You can change it later.", Left = 48, Top = 224, MaximumSize = new Size(424, 0), AutoSize = true, ForeColor = soft, Font = new Font("Segoe UI", 9.5f) }; Controls.Add(note);
-        bar = new ProgressBar { Left = 28, Top = 300, Width = 444, Height = 8, Visible = false }; Controls.Add(bar);
-        go = new Button { Text = had ? "Update" : "Install", Left = 352, Top = 340, Width = 120, Height = 36, FlatStyle = FlatStyle.Flat, BackColor = accent, ForeColor = Color.White }; go.FlatAppearance.BorderColor = accent; go.Click += (s, e) => { if (done) { Process.Start(Exe, had ? "" : "--pair"); Close(); } else Work(); }; Controls.Add(go);
-        cancel = new Button { Text = "Cancel", Left = 224, Top = 340, Width = 120, Height = 36, FlatStyle = FlatStyle.Flat }; cancel.FlatAppearance.BorderColor = Color.FromArgb(200, 210, 206); cancel.Click += (s, e) => Close(); Controls.Add(cancel);
+        start = Tick("Start with Windows", 122, true); allow = Tick("Let phones on my network connect (Windows asks for permission)", 154, true); remote = Tick("Work away from home without a VPN (end-to-end encrypted)", 186, true); remote.Visible = !had; answers = Tick("Let my phone answer Bionic's questions, such as allowing a command", 218, false); answers.Visible = !had;
+        note = new Label { Text = had ? "" : "Leave the last one off if others can use your unlocked phone. You can change any of these later.", Left = 48, Top = 248, MaximumSize = new Size(424, 0), AutoSize = true, ForeColor = soft, Font = new Font("Segoe UI", 9.5f) }; Controls.Add(note);
+        bar = new ProgressBar { Left = 28, Top = 336, Width = 444, Height = 8, Visible = false }; Controls.Add(bar);
+        go = new Button { Text = had ? "Update" : "Install", Left = 352, Top = 376, Width = 120, Height = 36, FlatStyle = FlatStyle.Flat, BackColor = accent, ForeColor = Color.White }; go.FlatAppearance.BorderColor = accent; go.Click += (s, e) => { if (done) { Process.Start(Exe, had ? "" : "--pair"); Close(); } else Work(); }; Controls.Add(go);
+        cancel = new Button { Text = "Cancel", Left = 224, Top = 376, Width = 120, Height = 36, FlatStyle = FlatStyle.Flat }; cancel.FlatAppearance.BorderColor = Color.FromArgb(200, 210, 206); cancel.Click += (s, e) => Close(); Controls.Add(cancel);
         AcceptButton = go; CancelButton = cancel;
     }
     CheckBox Tick(string t, int y, bool on) { var c = new CheckBox { Text = t, Left = 30, Top = y, AutoSize = true, Checked = on }; Controls.Add(c); return c; }
     void Work() {
-        go.Enabled = cancel.Enabled = start.Enabled = allow.Enabled = answers.Enabled = false; bar.Visible = true; note.Visible = true; note.Text = "Installing";
-        bool a = answers.Checked && answers.Visible, w = start.Checked, f = allow.Checked;
+        go.Enabled = cancel.Enabled = start.Enabled = allow.Enabled = remote.Enabled = answers.Enabled = false; bar.Visible = true; note.Visible = true; note.Text = "Installing";
+        bool a = answers.Checked && answers.Visible, rem = remote.Checked && remote.Visible, w = start.Checked, f = allow.Checked;
         var t = new Thread(() => {
             string bad = null; bool open = true;
-            try { Copy(p => BeginInvoke((Action)(() => bar.Value = p))); Register(w); if (a) Answers(); if (f) open = Allow(); } catch (Exception e) { bad = e is IOException || e is UnauthorizedAccessException ? "Some files are in use. Close Bionic Phone Bridge and try again.\n" + e.Message : e.Message; }
-            BeginInvoke((Action)(() => {
+            try { Copy(p => SafeUi(() => bar.Value = Math.Max(0, Math.Min(100, p)))); Register(w); if (a || rem) SaveSettings(a, rem); if (f) open = Allow(); } catch (Exception e) { bad = e is IOException || e is UnauthorizedAccessException ? "Some files are in use. Close Bionic Phone Bridge and try again.\n" + e.Message : e.Message; }
+            SafeUi(() => {
                 bar.Visible = false; go.Enabled = true;
                 if (bad != null) { note.Text = "It didn't work: " + bad; go.Text = "Try again"; cancel.Enabled = true; return; }
-                done = true; cancel.Visible = start.Visible = allow.Visible = answers.Visible = false; go.Text = "Start"; note.Top = words.Bottom + 20;
+                done = true; cancel.Visible = start.Visible = allow.Visible = remote.Visible = answers.Visible = false; go.Text = "Start"; note.Top = words.Bottom + 20;
                 words.Text = "Installed. It lives next to the clock, in the corner of your screen."; note.Text = open ? "" : "Phones can't connect yet, because the firewall rule wasn't allowed. Use Check my setup in its menu to add it."; go.Focus();
-            }));
+            });
         }) { IsBackground = true }; t.Start();
+    }
+    void SafeUi(Action a) {
+        if (IsDisposed || !IsHandleCreated) return;
+        try { BeginInvoke(a); } catch (ObjectDisposedException) { } catch (InvalidOperationException) { }
     }
 
     // ---- the steps ----
@@ -63,7 +67,7 @@ sealed class Setup : Form {
                 string to = Path.GetFullPath(Path.Combine(fresh, e.FullName)); if (!to.StartsWith(root)) throw new InvalidDataException("bad path");
                 if (e.FullName.EndsWith("/")) { Directory.CreateDirectory(to); continue; }
                 Directory.CreateDirectory(Path.GetDirectoryName(to));
-                using (var i = e.Open()) using (var o = File.Create(to)) { var b = new byte[1 << 18]; for (int k; (k = i.Read(b, 0, b.Length)) > 0; ) { o.Write(b, 0, k); got += k; if (tell != null) tell((int)(got * 100 / all)); } }
+                using (var i = e.Open()) using (var o = File.Create(to)) { var b = new byte[1 << 18]; for (int k; (k = i.Read(b, 0, b.Length)) > 0; ) { o.Write(b, 0, k); got += k; if (tell != null && all > 0) tell((int)Math.Min(100, got * 100 / all)); } }
             }
         }
         if (Directory.Exists(dir)) {
@@ -82,13 +86,29 @@ sealed class Setup : Form {
         foreach (var f in Directory.GetFiles(to)) if (!File.Exists(Path.Combine(from, Path.GetFileName(f)))) File.Delete(f);
         foreach (var d in Directory.GetDirectories(from)) Into(d, Path.Combine(to, Path.GetFileName(d)));
     }
-    static bool Running() { return Process.GetProcessesByName("BionicPhoneBridge").Any(p => { try { return p.MainModule.FileName.StartsWith(dir, StringComparison.OrdinalIgnoreCase); } catch (Exception) { return false; } }); }
+    static bool Running() {
+        foreach (string name in new[] { "BionicPhoneBridge", "node" }) {
+            foreach (var p in Process.GetProcessesByName(name)) {
+                using (p) try { if (p.MainModule.FileName.StartsWith(dir + "\\", StringComparison.OrdinalIgnoreCase)) return true; } catch { }
+            }
+        }
+        return false;
+    }
     static void Register(bool autostart) {
         dynamic sh = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
         dynamic l = sh.CreateShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), Title + ".lnk")); l.TargetPath = Exe; l.WorkingDirectory = dir; l.Description = "Use Bionic from your phone"; l.Save();
         using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\BionicPhoneBridge")) { k.SetValue("DisplayName", Title); k.SetValue("DisplayVersion", FileVersionInfo.GetVersionInfo(Exe).ProductVersion); k.SetValue("DisplayIcon", Exe); k.SetValue("InstallLocation", dir); k.SetValue("UninstallString", "\"" + Exe + "\" --uninstall"); k.SetValue("QuietUninstallString", "\"" + Exe + "\" --uninstall --quiet"); k.SetValue("URLInfoAbout", "https://github.com/Trenton140/bionic-phone-bridge"); k.SetValue("NoModify", 1); k.SetValue("NoRepair", 1); k.SetValue("EstimatedSize", (int)(new DirectoryInfo(dir).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length) / 1024)); }
         using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run")) if (autostart) k.SetValue("BionicPhoneBridge", "\"" + Exe + "\" --startup"); else k.DeleteValue("BionicPhoneBridge", false);
     }
-    static void Answers() { string d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Title, "data"), f = Path.Combine(d, "machine.json"); Directory.CreateDirectory(d); if (!File.Exists(f)) File.WriteAllText(f, "{ \"answers\": true }"); }
+    static void SaveSettings(bool answersOn, bool remoteOn) {
+        string d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Title, "data"), f = Path.Combine(d, "machine.json");
+        Directory.CreateDirectory(d);
+        if (!File.Exists(f)) {
+            var parts = new System.Collections.Generic.List<string>();
+            if (answersOn) parts.Add("\"answers\": true");
+            if (remoteOn) parts.Add("\"relay\": \"" + DefaultRelay + "\"");
+            if (parts.Count > 0) File.WriteAllText(f, "{\r\n  " + string.Join(",\r\n  ", parts) + "\r\n}\r\n");
+        }
+    }
     static bool Allow() { try { var p = Process.Start(new ProcessStartInfo(Exe, "--firewall") { Verb = "runas", UseShellExecute = true }); p.WaitForExit(60000); return p.HasExited && p.ExitCode == 0; } catch (System.ComponentModel.Win32Exception) { return false; } }
 }

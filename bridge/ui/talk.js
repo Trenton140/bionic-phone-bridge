@@ -29,7 +29,7 @@ function sayAll(t) {
   parts.push(t); nextParts = parts.filter((p, i) => p.trim() || i === parts.length - 1).map((p, i, all) => [i === all.length - 1 ? 'all' : 'part' + i, p]);
   sayPart(...nextParts.shift());
 }
-function hush() { nextParts = []; lateParts = []; clearTimeout(lateTimer); lateTimer = 0; phone?.hush ? phone.hush() : phone?.stopSpeaking?.(); }
+function hush() { nextParts = []; lateParts = []; clearTimeout(lateTimer); lateTimer = 0; readIds.clear(); phone?.hush ? phone.hush() : phone?.stopSpeaking?.(); }
 /** Reads a new answer by itself, when you turned that on. */
 function readNew(c) {
   if (!voiceSet().read || talking || !open || open !== c || document.hidden) return;
@@ -67,14 +67,16 @@ function drawVoice() {
 }
 const voiceAbout = { Everly: 'Soft and relaxed', Harper: 'Modern and friendly', Marlowe: 'Bubbly and warm', Easton: 'Crisp and lively', Trevor: 'Resonant, with energy', Miles: 'Deep and decisive', Maeve: 'British, bright and quick', Hugh: 'British, soft and close' };
 async function getVoices() {
-  buzz('tap'); const r = await post('/api/model', { action: 'get-voice' }); if (r.error) return;
-  if (status?.voice) status.voice.local = r.local; setVoice({ voice: 'pc:' + r.local.voices[0], picked: true }); // you asked for it, so it reads from now on
+  buzz('tap'); const r = await post('/api/model', { action: 'get-voice' }); if (r.error) { toast(why[r.error] ?? why.failed); return; }
+  if (status?.voice) status.voice.local = r.local;
+  const first = r.local?.voices?.[0];
+  if (first) setVoice({ voice: 'pc:' + first, picked: true }); // you asked for it, so it reads from now on
   if (sheet.open && sheetDraw === drawVoice) drawVoice();
 }
 let watching = 0;
 function watchVoices() { clearTimeout(watching); watching = setTimeout(async () => { if (!sheet.open || sheetDraw !== drawVoice) return; await tick(); if (sheet.open && sheetDraw === drawVoice) { drawVoice(); if (pcVoices()?.state === 'ready') buzz('done'); } }, 700); }
 async function dropVoices() {
-  hush(); const r = await post('/api/model', { action: 'drop-voice' }); if (r.error) return;
+  hush(); const r = await post('/api/model', { action: 'drop-voice' }); if (r.error) { toast(why[r.error] ?? why.failed); return; }
   if (status?.voice) status.voice.local = r.local; if (pcVoice(voiceSet().voice)) setVoice({ voice: '', picked: true }); toast('The voices were removed from your PC');
 }
 
@@ -158,11 +160,11 @@ function cutOff(t) {
 const talkWhy = { empty: 'The model gave no answer. Tap to try again.', unloaded: "The model couldn't be loaded.", nolink: "Your PC can't be reached.", oldpc: 'The program on your PC is too old for conversations. Update Bionic Phone Bridge there.', nokey: "Your PC can't be reached. With a Gemini key on this phone, you can talk without it." };
 async function reply(words) {
   const t = talking; if (!t) return;
-  const wentOn = t.turn && !t.told && t.state !== 'speaking' && t.began - t.asked < 2000; // you only took a breath: nothing of an answer was there yet. Anything else is a new message
+  const wentOn = t.turn && !t.told && t.state !== 'speaking' && t.began >= t.asked && t.began - t.asked < 2000; // you only took a breath: nothing of an answer was there yet. Anything else is a new message
   if (t.turn) { cutOff(t); hush(); }
   clearTimeout(t.idle); t.asked = performance.now();
-  const last = t.chat.items.at(-1);
-  if (wentOn && last?.who === 'you' && !last.before) { last.text += ' ' + words; words = last.text; } else t.chat.items.push({ who: 'you', text: words, at: Date.now() }); // you went on with what you were saying
+  const last = t.chat.items.at(-1), priorText = wentOn && last?.who === 'you' && !last.before ? last.text : null;
+  if (priorText !== null) { last.text += ' ' + words; words = last.text; } else t.chat.items.push({ who: 'you', text: words, at: Date.now() }); // you went on with what you were saying
   t.changed = true; t.state = 'thinking'; t.told = ''; t.words = words; t.queue = 0; t.parts = []; t.at = -1; t.sources = []; t.doing = ''; t.done = false; const turn = t.turn = {}; drawTalk();
   let all = '', spoken = 0;
   const live = () => talking === t && t.turn === turn;
@@ -198,7 +200,9 @@ async function reply(words) {
     if (!t.queue) finished(t); else drawTalk();
   } catch (e) {
     if (!live()) return;
-    if (all.trim()) t.chat.items.push({ who: 'qwen', text: all.trim(), at: Date.now() }); else t.chat.items.pop();
+    if (all.trim()) t.chat.items.push({ who: 'qwen', text: all.trim(), at: Date.now() });
+    else if (priorText !== null) last.text = priorText;
+    else t.chat.items.pop();
     t.turn = null; t.state = 'problem'; t.why = talkWhy[e.message] ?? geminiWhy[e.message]?.replace(/ The message waits for your PC\./, '') ?? why[e.message] ?? 'Something went wrong. Tap to try again.'; buzz('error'); drawTalk();
   }
 }
@@ -206,11 +210,21 @@ async function reply(words) {
 function finished(t) { t.chat.items.push({ who: 'qwen', text: t.turn.text, at: Date.now(), ...(t.sources.length ? { sources: t.sources } : {}) }); t.parts = []; t.at = -1; hear(); }
 async function pcAnswers(list, spoken, add, signal) {
   let r;
-  try { r = await fetch('/api/talk', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: list.map(({ who, text }) => ({ who, text })), spoken }), signal }); } catch (e) { if (signal.aborted) return; throw new Error('nolink'); }
+  const h = typeof proxyHeaders === 'function' ? proxyHeaders({ 'content-type': 'application/json' }) : { 'content-type': 'application/json' };
+  try { r = await fetch('/api/talk', { method: 'POST', headers: h, body: JSON.stringify({ items: list.map(({ who, text }) => ({ who, text })), spoken }), signal }); } catch (e) { if (signal.aborted) return; throw new Error('nolink'); }
   if (r.status === 404 || r.status === 405) throw new Error('oldpc');
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? 'failed');
   const read = r.body.getReader(), d = new TextDecoder(); let rest = '';
-  try { for (;;) { const { done, value } = await read.read(); if (done) break; rest += d.decode(value, { stream: true }); const l = rest.split('\n'); rest = l.pop(); for (const x of l) if (x.startsWith('data: ')) { const m = JSON.parse(x.slice(6)); if (m.error) throw new Error(m.error); if (m.add) add(m.add); else if (spoken && (m.doing || m.sources || m.timer)) add(m); } } } catch (e) { if (!signal.aborted) throw e; }
+  const handle = x => { if (!x.startsWith('data: ')) return; const m = JSON.parse(x.slice(6)); if (m.error) throw new Error(m.error); if (m.add) add(m.add); else if (spoken && (m.doing || m.sources || m.timer)) add(m); };
+  try {
+    for (;;) {
+      const { done, value } = await read.read();
+      if (done) { rest += d.decode(); if (rest.trim()) handle(rest); break; }
+      rest += d.decode(value, { stream: true });
+      const l = rest.split('\n'); rest = l.pop();
+      for (const x of l) handle(x);
+    }
+  } catch (e) { if (!signal.aborted) throw e; }
 }
 /** One tap in the middle: pause, interrupt, or go on. */
 function tapTalk() {
@@ -230,7 +244,7 @@ function drawTalk() {
   const m = $('talkMute'), k = String(!!t.micOff); m.style.visibility = t.state === 'paused' ? 'hidden' : '';
   if (m.dataset.off !== k) { m.dataset.off = k; m.classList.toggle('off', !!t.micOff); m.children[0].replaceChildren(icon(t.micOff ? 'micOff' : 'mic')); m.children[1].textContent = t.micOff ? 'Unmute' : 'Mute'; }
   $('talkYou').textContent = t.words; $('talkIt').textContent = plain(t.told ?? '').replace(/[ \t]+/g, ' ');
-  if (t.sources.length) { const p = el('p', 'sources'); for (const l of t.sources.slice(0, 3)) { const a = el('a', '', hostOf(l.url)); a.href = l.url; a.title = l.title; a.target = '_blank'; a.rel = 'noreferrer'; p.append(a); } $('talkIt').append(p); }
+  if (t.sources.length) { const p = el('p', 'sources'); for (const l of t.sources.slice(0, 3)) { if (!/^https?:\/\//i.test(l.url ?? '')) continue; const a = el('a', '', hostOf(l.url)); a.href = l.url; a.title = l.title; a.target = '_blank'; a.rel = 'noopener noreferrer'; p.append(a); } if (p.childNodes.length) $('talkIt').append(p); }
   $('talkWho').textContent = online && !unpaired ? `${status?.model?.name ?? 'The model'} on ${thisPc()}` : 'Gemini';
 }
 const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
@@ -275,7 +289,7 @@ async function heardSound(t, audio) {
   if (online && status?.voice?.key) { const r = await post('/api/voice', { audio, type: 'audio/wav' }, { quiet: true }); if (talking !== t) return; if (r?.text?.trim()) return fromPhone2('heardYou', r.text); if (r?.text === '') return; }
   if (talking !== t) return;
   if (t.micOff) { if (t.state === 'listening' && t.words.trim() && !t.muted) reply(t.words.trim()); return; } // muted meanwhile: the words on screen will do
-  t.single = true; phone.converse(false); if (!t.turn) hear();
+  t.single = true; phone.converse?.(false); if (!t.turn) hear();
 }
 function quiet() { const t = talking; if (!t) return; if (!t.single) return; if (++t.fails < 3) return hear(); t.fails = 0; t.state = 'paused'; drawTalk(); } // nobody says anything: don't listen forever
 
@@ -354,7 +368,7 @@ void main() {
     gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
     gl.useProgram(p); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.bindAttribLocation(p, 0, 'a'); gl.vertexAttribPointer(gl.getAttribLocation(p, 'a'), 2, gl.FLOAT, false, 0, 0);
     const u = {}; for (const n of ['size', 't', 'turn', 'ball', 'busy', 'dim', 'you', 'it', 'dark', 'calm', 'past', 'its']) u[n] = gl.getUniformLocation(p, n);
-    canvas.addEventListener('webglcontextlost', () => { this.gl = null; this.on = false; $('orb').classList.remove('drawn'); });
+    if (!canvas.dataset.lostHook) { canvas.dataset.lostHook = '1'; canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.gl = null; this.on = false; $('orb').classList.remove('drawn'); }); }
     let sharp = Math.min(devicePixelRatio || 1, 1.5), slow = 0, before = 0;
     return { draw(t, turn, n, past, its, dark, calm) {
       const at = performance.now(); if (before && at - before > 40 && at - before < 300) { if (++slow > 40 && sharp > .6) { sharp *= .7; slow = 0; } } else if (slow > 0) slow -= .5; before = at; // a slow phone gets fewer dots, so it stays smooth

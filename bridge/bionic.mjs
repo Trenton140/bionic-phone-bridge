@@ -40,12 +40,23 @@ export async function openBionic(minimized = false) {
 }
 const portFile = () => path.join(process.env.APPDATA ?? '', 'Bionic', 'DevToolsActivePort');
 async function askToClose() { // the polite way, only possible in phone mode
+  let ws;
   try {
-    const [port, where] = fs.readFileSync(portFile(), 'utf8').split('\n'), ws = new WebSocket(`ws://127.0.0.1:${+port}${where.trim()}`);
-    await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = no; setTimeout(no, 3000); });
+    const [port, where] = fs.readFileSync(portFile(), 'utf8').split('\n');
+    ws = new WebSocket(`ws://127.0.0.1:${+port}${where.trim()}`);
+    await new Promise((ok, no) => {
+      let timer;
+      const done = fn => v => { clearTimeout(timer); fn(v); };
+      timer = setTimeout(() => done(no)(new Error('timeout')), 3000);
+      timer.unref?.();
+      ws.onopen = done(ok);
+      ws.onerror = done(no);
+      ws.onclose = done(no);
+    });
     ws.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
     return true;
   } catch { return false; }
+  finally { try { ws?.close(); } catch { /* ignore */ } }
 }
 /** Closes Bionic and opens it in phone mode. The caller has made sure that nothing is being written or waiting for an answer. */
 export async function restartBionic() {

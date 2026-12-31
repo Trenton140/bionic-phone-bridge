@@ -3,26 +3,28 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { dataDir } from './paths.mjs';
+import { dataDir, writeJson as atomicWriteJson } from './paths.mjs';
 
 const dir = path.join(dataDir, 'moved');
 const threadsFile = path.join(dir, 'threads.json');
 fs.mkdirSync(dir, { recursive: true });
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
-const writeJson = (f, v) => { fs.writeFileSync(f + '.new', JSON.stringify(v)); fs.renameSync(f + '.new', f); };
+const writeJson = (f, v) => atomicWriteJson(f, v);
+const BAD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const nullMap = obj => { const m = Object.create(null); if (obj && typeof obj === 'object') for (const [k, v] of Object.entries(obj)) if (!BAD_KEYS.has(k)) m[k] = v; return m; };
 
 // A thread is one conversation, whichever computer it is on: { title, project, id: this computer's chat, sent: { file: hash when both computers last had the same copy } }
-const threads = readJson(threadsFile, {});
+const threads = nullMap(readJson(threadsFile, {}));
 const save = () => writeJson(threadsFile, threads);
 export const threadOf = id => Object.keys(threads).find(t => threads[t].id === id);
 export const localThreads = () => Object.entries(threads).filter(([, t]) => t.id).map(([thread, t]) => ({ thread, project: t.project, id: t.id })).slice(-60);
-export const titleOf = id => threads[threadOf(id)]?.title ?? null;
-export const movedPaths = id => Object.keys(threads[threadOf(id)]?.sent ?? {});
+export const titleOf = id => { const t = threadOf(id); return t && Object.hasOwn(threads, t) ? threads[t].title ?? null : null; };
+export const movedPaths = id => { const t = threadOf(id); return t && Object.hasOwn(threads, t) ? Object.keys(threads[t].sent ?? {}) : []; };
 
 export const FILE_MOST = 10e6, ALL_MOST = 25e6, COUNT_MOST = 300;
 const sha = b => crypto.createHash('sha256').update(b).digest('hex');
 export const uid = i => sha(`${i.who}|${i.at ?? ''}|${i.text}`).slice(0, 16);
-const isId = s => typeof s === 'string' && /^[\w-]{1,64}$/.test(s);
+export const isId = s => typeof s === 'string' && /^[\w-]{1,64}$/.test(s) && !BAD_KEYS.has(s);
 
 // ---- the block in front of a message ----
 export const BLOCK = /<moved-chat id="([\w-]+)"[^>]*>[\s\S]*?<\/moved-chat>\s*/g;
@@ -102,7 +104,8 @@ export function check(b) {
 }
 // exists(project, id) says whether that chat is still here; itemsOf gives everything said in it; roomIn says how many tokens still fit in it.
 export function arrive(b, exists, itemsOf, roomIn = () => Infinity) {
-  let t = threads[b.thread];
+  if (!isId(b?.thread)) throw new Error('bad thread id');
+  let t = Object.hasOwn(threads, b.thread) ? threads[b.thread] : undefined;
   let local = t?.id && exists(t.project, t.id) ? { project: t.project, id: t.id } : null;
   for (const h of waiting()) if (h.thread === b.thread) drop(h.id); // the newer copy replaces one that was never continued
   const newer = () => { const have = new Set(local ? itemsOf(local.project, local.id).map(uid) : []); return b.items.filter(i => !have.has(uid(i))).map(({ who, text, at }) => ({ who, text, at: at ?? null })); };
@@ -127,7 +130,8 @@ function placeFiles(h, root) {
   const put = (rel, body) => {
     const full = path.resolve(base, rel);
     let up = path.dirname(full);
-    while (!fs.existsSync(up)) up = path.dirname(up);
+    while (!fs.existsSync(up) && path.dirname(up) !== up) up = path.dirname(up);
+    if (!fs.existsSync(up)) return false;
     const real = fs.realpathSync.native(up).toLowerCase(); // a link in the way must not lead out of the folder
     if (!full.toLowerCase().startsWith(under) || (real !== base.toLowerCase() && !real.startsWith(under))) return false;
     if (fs.existsSync(full) && !(fs.lstatSync(full).isFile())) return false;

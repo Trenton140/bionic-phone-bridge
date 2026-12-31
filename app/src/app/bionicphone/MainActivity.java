@@ -26,7 +26,7 @@ public class MainActivity extends Activity {
     private volatile boolean visible;
     private volatile int round; // so only the newest checking loop goes on
     private volatile Pcs.One pc; // the computer in use
-    private String waitingKind, waitingData;
+    private final java.util.ArrayDeque<String[]> waiting = new java.util.ArrayDeque<>();
     private ValueCallback<Uri[]> picking;
     private Object backCallback;
     private VoiceBox voice;
@@ -36,13 +36,18 @@ public class MainActivity extends Activity {
     static volatile boolean showing; // the app is on screen
     private Scan scan;
     private static final int PICK = 1, SPEECH = 2, NOTIFY = 3, MICROPHONE = 4, CAMERA = 5, SCANNER = 6, LISTEN = 7, SHOOT = 8, CONVERSE = 9;
-    static final String VERSION = "4.7";
+    static final String VERSION = "4.8";
     private Uri shot; // where the camera app puts a new photo
     private final java.util.Set<String> stopped = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
-    private static int downloads;
+    private static final java.util.concurrent.atomic.AtomicInteger downloads = new java.util.concurrent.atomic.AtomicInteger();
     private static volatile MainActivity instance; // the one on screen, if any
     private android.media.MediaRecorder recorder;
     private java.io.File recorded;
+    private android.net.ConnectivityManager.NetworkCallback netCallback;
+    private volatile String lastNetKind = "";
+    private volatile String activeProxyKey = "";
+    private volatile String currentChat = "";
+    private final java.util.concurrent.atomic.AtomicBoolean routeChecking = new java.util.concurrent.atomic.AtomicBoolean();
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -62,8 +67,67 @@ public class MainActivity extends Activity {
         voice = new VoiceBox(this, prefs, this::tell);
         pc = Pcs.current(prefs);
         CheckJob.plan(this, prefs.getBoolean("notify", false) && pc != null);
+        initNetworkWatch();
         openCurrent();
         if (b == null) take(getIntent());
+    }
+
+    private void initNetworkWatch() {
+        try {
+            android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
+            if (cm == null) return;
+            updateNetState(cm.getNetworkCapabilities(cm.getActiveNetwork()), false);
+            netCallback = new android.net.ConnectivityManager.NetworkCallback() {
+                @Override public void onCapabilitiesChanged(android.net.Network network, android.net.NetworkCapabilities caps) {
+                    updateNetState(caps, true);
+                }
+                @Override public void onLost(android.net.Network network) {
+                    android.net.Network cur = cm.getActiveNetwork();
+                    updateNetState(cur == null ? null : cm.getNetworkCapabilities(cur), true);
+                }
+            };
+            cm.registerDefaultNetworkCallback(netCallback);
+        } catch (Exception ignored) { }
+    }
+
+    private void updateNetState(android.net.NetworkCapabilities caps, boolean notify) {
+        boolean cellOnly = caps != null
+                && caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)
+                && !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                && !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+                && !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN);
+        Pc.cellularOnly = cellOnly;
+        String kind = caps == null ? "none"
+                : cellOnly ? "cell"
+                : caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ? "wifi"
+                : "other";
+        String prev = lastNetKind;
+        lastNetKind = kind;
+        if (!notify || prev.isEmpty() || kind.equals(prev)) return;
+        Pcs.One mine = pc;
+        new Thread(() -> {
+            Relay.resetTunnels();
+            if (!"none".equals(kind) && mine != null) recheckRoute(mine, null);
+        }, "net-switch").start();
+    }
+
+    private void recheckRoute(Pcs.One mine, String chat) {
+        if (mine == null || !routeChecking.compareAndSet(false, true)) return;
+        new Thread(() -> {
+            try {
+                String now = Pc.reach(prefs, mine);
+                if (now == null || now.equals(origin)) return;
+                String keep = chat != null && !chat.isEmpty() && !"null".equals(chat) ? chat : currentChat;
+                runOnUiThread(() -> {
+                    if (pc != mine || web == null || TalkService.going()) return;
+                    showChats();
+                    if (keep != null && !keep.isEmpty()) try { tell("open", new org.json.JSONObject(keep).toString()); } catch (org.json.JSONException ignored) { }
+                });
+            } catch (Pc.Unpaired ignored) {
+            } finally {
+                routeChecking.set(false);
+            }
+        }, "route-check").start();
     }
 
     // ---- opened from a notification, the share menu or the icon's shortcut ----
@@ -79,9 +143,11 @@ public class MainActivity extends Activity {
         if (TalkService.going() && action.endsWith(".OPEN")) return; // don't pull the page out from under a conversation
         try {
             if (action.endsWith(".NEW")) tell("new", "null");
-            else if (action.endsWith(".OPEN") && i.hasExtra("pc") && !use(i.getStringExtra("pc"))) return; // that computer was removed
-            else if (action.endsWith(".OPEN") && i.hasExtra("chat")) tell("open", new org.json.JSONObject(i.getStringExtra("chat")).toString());
-            else if (Intent.ACTION_SEND.equals(action)) {
+            else if (action.endsWith(".OPEN")) {
+                if (!Pcs.intentSecret(prefs).equals(i.getStringExtra("from"))) return; // only our own notifications may switch PCs or inject chat payloads
+                if (i.hasExtra("pc") && !use(i.getStringExtra("pc"))) return; // that computer was removed
+                else if (i.hasExtra("chat")) tell("open", new org.json.JSONObject(i.getStringExtra("chat")).toString());
+            } else if (Intent.ACTION_SEND.equals(action)) {
                 Uri u = i.getParcelableExtra(Intent.EXTRA_STREAM);
                 String t = i.getStringExtra(Intent.EXTRA_TEXT);
                 if (u != null && String.valueOf(i.getType()).startsWith("image/")) new Thread(() -> sharedPhoto(u)).start();
@@ -115,7 +181,7 @@ public class MainActivity extends Activity {
     /** Passes something to the page, once it is ready. The data is always JSON, so it can't run as code. */
     private void tell(String kind, String json) {
         runOnUiThread(() -> {
-            if (web == null || !pageReady) { waitingKind = kind; waitingData = json; return; }
+            if (web == null || !pageReady) { if (waiting.size() < 20) waiting.addLast(new String[]{kind, json}); return; }
             web.evaluateJavascript("window.fromPhone&&fromPhone('" + kind + "'," + json.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + ")", null);
         });
     }
@@ -225,7 +291,7 @@ public class MainActivity extends Activity {
             try { for (int k = 0; k < n.length; k++) o.put(n[k], String.format(java.util.Locale.ROOT, "#%06x", getColor(c[k]) & 0xffffff)); } catch (org.json.JSONException ignored) { }
             return o.toString();
         }
-        @JavascriptInterface public void ready() { runOnUiThread(() -> { pageReady = true; if (waitingKind != null) { String k = waitingKind; waitingKind = null; tell(k, waitingData); } }); }
+        @JavascriptInterface public void ready() { runOnUiThread(() -> { pageReady = true; while (!waiting.isEmpty()) { String[] w = waiting.removeFirst(); tell(w[0], w[1]); } }); }
         @JavascriptInterface public void canGoBack(boolean yes) { runOnUiThread(() -> { pageBack = yes; hookBack(); }); }
         @JavascriptInterface public void busy(String json) { if (mine != null) WatchService.busy(mine.id, json); }
         @JavascriptInterface public void haptic(String kind) {
@@ -236,21 +302,18 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public void copy(String t) { runOnUiThread(() -> getSystemService(android.content.ClipboardManager.class).setPrimaryClip(android.content.ClipData.newPlainText("Bionic Phone", t))); }
         @JavascriptInterface public void share(String t) { String cut = t.substring(0, Math.min(t.length(), 100000)); runOnUiThread(() -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, cut), null))); }
-        @JavascriptInterface public void download(String path, String name) { if (mine != null && path.startsWith("/api/file")) new Thread(() -> download0(mine, path, name)).start(); }
+        @JavascriptInterface public void download(String path, String name) { if (mine != null && path != null && path.startsWith("/api/file") && !path.contains("..")) new Thread(() -> download0(mine, path, name)).start(); }
         @JavascriptInterface public void cancelDownload(String id) { stopped.add(id); }
         /** Tells the page that this version can pick any file. */
         @JavascriptInterface public boolean files() { return true; }
+        /** Per-launch loopback proxy key when talking over the encrypted relay. */
+        @JavascriptInterface public String proxyKey() { return activeProxyKey; }
+        /** Remembers which chat is open so a Wi-Fi/cellular route switch returns right to it. */
+        @JavascriptInterface public void viewing(String chat) { currentChat = chat == null ? "" : chat; }
         /** The page lost its PC for a while. If the PC answers at another address, such as after leaving home, go on there. */
         @JavascriptInterface public void findPc(String chat) {
             if (mine == null) return;
-            new Thread(() -> {
-                String was = mine.works;
-                try {
-                    String now = Pc.reach(prefs, mine);
-                    if (now == null || now.equals(was) && now.equals(origin)) return;
-                    runOnUiThread(() -> { if (pc != mine || web == null) return; showChats(); if (chat != null && chat.startsWith("{")) tell("open", chat); });
-                } catch (Pc.Unpaired ignored) { }
-            }).start();
+            recheckRoute(mine, chat);
         }
         @JavascriptInterface public void openFile(String uri, String type) { runOnUiThread(() -> view(uri, type, Intent.ACTION_VIEW)); }
         @JavascriptInterface public void shareFile(String uri, String type) { runOnUiThread(() -> view(uri, type, Intent.ACTION_SEND)); }
@@ -271,7 +334,7 @@ public class MainActivity extends Activity {
     private void download0(Pcs.One from, String path, String asked) {
         android.content.ContentResolver r = getContentResolver();
         Uri where = null;
-        String id = "d" + ++downloads;
+        String id = "d" + downloads.incrementAndGet();
         java.io.File part = null;
         try {
             part = java.io.File.createTempFile("save", ".part", getCacheDir());
@@ -331,9 +394,17 @@ public class MainActivity extends Activity {
         if (recorder == null) { if (problem != null) tell("norecording", org.json.JSONObject.quote(problem)); return; }
         try { recorder.stop(); } catch (RuntimeException tooShort) { if (keep) problem = "That was too short. Try again."; keep = false; }
         recorder.release(); recorder = null;
-        try { if (keep) tell("recorded", org.json.JSONObject.quote(android.util.Base64.encodeToString(java.nio.file.Files.readAllBytes(recorded.toPath()), android.util.Base64.NO_WRAP))); }
-        catch (java.io.IOException e) { problem = "The recording couldn't be read."; }
-        if (recorded != null) recorded.delete();
+        final java.io.File file = recorded;
+        recorded = null;
+        if (keep && file != null) {
+            new Thread(() -> {
+                String bad = null;
+                try { tell("recorded", org.json.JSONObject.quote(android.util.Base64.encodeToString(java.nio.file.Files.readAllBytes(file.toPath()), android.util.Base64.NO_WRAP))); }
+                catch (java.io.IOException e) { bad = "The recording couldn't be read."; }
+                finally { file.delete(); }
+                if (bad != null) tell("norecording", org.json.JSONObject.quote(bad));
+            }).start();
+        } else if (file != null) file.delete();
         if (problem != null) tell("norecording", org.json.JSONObject.quote(problem));
     }
     private void view(String uri, String type, String how) {
@@ -567,7 +638,14 @@ public class MainActivity extends Activity {
         new android.app.AlertDialog.Builder(this).setTitle("Remove " + p.name + "?")
             .setMessage("Its chats stay on that computer. To use it from this phone again, you need a new pairing code.")
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Remove", (d, w) -> { new Thread(() -> { try { Pc.unpair(prefs, p); } catch (Exception ignored) { } }).start(); Pcs.remove(prefs, p.id); WatchService.WORK.remove(p.id); if (Pcs.all(prefs).isEmpty()) showPairing(null, null); else showPcs(); }).show();
+            .setPositiveButton("Remove", (d, w) -> {
+                new Thread(() -> { try { Pc.unpair(prefs, p); } catch (Exception ignored) { } }).start();
+                CookieManager cm = CookieManager.getInstance();
+                for (String h : p.hosts) cm.setCookie("https://" + Pc.authority(p, h), "bp=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict");
+                cm.flush();
+                Pcs.remove(prefs, p.id); WatchService.WORK.remove(p.id);
+                if (Pcs.all(prefs).isEmpty()) showPairing(null, null); else showPcs();
+            }).show();
     }
     private void showRepair(Pcs.One p) {
         closeWeb();
@@ -580,12 +658,18 @@ public class MainActivity extends Activity {
         EditText address = field("Computer's address", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         address.setText(p.hosts.isEmpty() ? "" : Pcs.shown(p.hosts.get(0), p.port));
         col.addView(address);
+        col.addView(text("Optional remote relay address (works away from home without a VPN):", 14, R.color.soft, false));
+        EditText relayBox = field("https://your-relay.workers.dev", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        relayBox.setText(p.relay == null ? "" : p.relay);
+        col.addView(relayBox);
         col.addView(button("Connect", () -> {
             String h = address.getText().toString().trim();
             String[] x = Pcs.apart(h);
             if (x == null) { state.setText("Enter an address such as 192.168.1.20."); return; }
-            p.port = x[1] == null ? Pcs.PORT : Integer.parseInt(x[1]);
-            Pcs.address(prefs, p, x[0]);
+            String rel = Relay.normalize(relayBox.getText().toString());
+            if (rel == null) { state.setText("Enter a valid https:// relay address, or leave it blank."); return; }
+            Pcs.setRelay(prefs, p, rel);
+            Pcs.setPortAndAddress(prefs, p, x[1] == null ? Pcs.PORT : Integer.parseInt(x[1]), x[0]);
             state.setText("Checking the connection");
             check(p, state::setText);
         }));
@@ -618,8 +702,34 @@ public class MainActivity extends Activity {
         Pcs.One using = pc;
         android.content.pm.PackageInfo view = WebView.getCurrentWebViewPackage();
         try { if (view != null && Integer.parseInt(view.versionName.split("\\.")[0]) < 105) { showNote("Update needed", "This app needs a newer Android System WebView. Update it in the Play Store, then open the app again."); return; } } catch (NumberFormatException ignored) { }
-        String host = using == null ? "phone.invalid" : using.works != null ? using.works : using.hosts.isEmpty() ? "phone.invalid" : using.hosts.get(0);
-        origin = host;
+        boolean hasRelay = using != null && using.relay != null && !using.relay.isEmpty();
+        String host = using == null ? "phone.invalid"
+                : using.works != null ? using.works
+                : (Pc.cellularOnly && hasRelay) ? "relay"
+                : using.hosts.isEmpty() ? (hasRelay ? "relay" : "phone.invalid") : using.hosts.get(0);
+        boolean viaRelay = using != null && "relay".equals(host) && hasRelay;
+        String proxyCookie = "";
+        int localPort = 0;
+        if (viaRelay) {
+            try {
+                byte[] rb = new byte[16];
+                new java.security.SecureRandom().nextBytes(rb);
+                StringBuilder sb = new StringBuilder();
+                for (byte b : rb) sb.append(Character.forDigit((b >> 4) & 15, 16)).append(Character.forDigit(b & 15, 16));
+                proxyCookie = sb.toString();
+                localPort = Relay.startProxy(using, proxyCookie);
+                using.works = "relay";
+            } catch (java.io.IOException e) {
+                android.util.Log.w("BionicPhone", "startProxy failed", e);
+                viaRelay = false;
+                proxyCookie = "";
+            }
+        }
+        final boolean isRelay = viaRelay;
+        activeProxyKey = isRelay ? proxyCookie : "";
+        final String pageHost = isRelay ? "127.0.0.1" : host;
+        final String url = isRelay ? "http://127.0.0.1:" + localPort : using != null ? "https://" + Pc.authority(using, host) : "https://" + host + ":" + Pcs.PORT;
+        origin = isRelay ? "relay" : host;
         web = new WebView(this);
         web.setBackgroundColor(Color.TRANSPARENT);
         WebSettings s = web.getSettings();
@@ -649,20 +759,22 @@ public class MainActivity extends Activity {
         });
         WebView current = web;
         web.setWebViewClient(new WebViewClient() {
+            private String normHost(String h) { return h != null && h.startsWith("[") && h.endsWith("]") ? h.substring(1, h.length() - 1) : h; }
             // The screens come from the phone, so they open at once and also without a connection. Everything else is asked from the computer.
-            @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) { return "GET".equals(r.getMethod()) && host.equals(r.getUrl().getHost()) ? Screens.get(MainActivity.this, using, r.getUrl().getPath()) : null; }
+            @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) { return "GET".equals(r.getMethod()) && pageHost.equals(normHost(r.getUrl().getHost())) ? Screens.get(MainActivity.this, using, r.getUrl().getPath()) : null; }
             @Override public void onReceivedSslError(WebView v, SslErrorHandler handler, SslError error) {
                 boolean ours = false;
                 try {
+                    String errHost = normHost(Uri.parse(error.getUrl()).getHost());
                     SslCertificate c = error.getCertificate();
-                    ours = using != null && c.getX509Certificate() != null && Pairing.fingerprint(c.getX509Certificate()).equals(using.id);
+                    ours = !isRelay && using != null && host.equals(errHost) && c.getX509Certificate() != null && Pairing.fingerprint(c.getX509Certificate()).equals(using.id);
                 } catch (Exception ignored) { }
                 if (ours) handler.proceed();
                 else handler.cancel(); // another computer has this address now; the search for ours goes on
             }
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 Uri u = r.getUrl();
-                if (using != null && u.toString().startsWith("https://" + Pc.authority(using, host) + "/")) return false;
+                if (using != null && u.toString().startsWith(url + "/")) return false;
                 if ("https".equals(u.getScheme()) && r.hasGesture())
                     try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) { }
                 return true;
@@ -671,23 +783,34 @@ public class MainActivity extends Activity {
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
-        String url = using != null ? "https://" + Pc.authority(using, host) : "https://" + host + ":" + Pcs.PORT;
         if (using == null) { web.loadUrl(url + "/"); return; }
-        cm.setCookie(url, "bp=" + using.token + "; Path=/; Secure; HttpOnly; SameSite=Strict", ok -> { if (web == current) web.loadUrl(url + "/"); });
+        if (isRelay) {
+            cm.setAcceptThirdPartyCookies(web, true);
+            cm.setCookie(url, "bproxy=" + proxyCookie + "; Path=/; HttpOnly; SameSite=Lax", ok -> { cm.flush(); if (web == current) web.loadUrl(url + "/"); });
+        } else {
+            cm.setCookie(url, "bp=" + using.token + "; Path=/; Secure; HttpOnly; SameSite=Strict", ok -> { if (web == current) web.loadUrl(url + "/"); });
+        }
         new Thread(() -> {
             String now = null; boolean gone = false;
-            try { now = Pc.reach(prefs, using); } catch (Pc.Unpaired e) { gone = true; }
+            try {
+                if (isRelay) {
+                    String lan = Pc.cellularOnly ? null : Pc.reachLanQuick(prefs, using);
+                    now = lan != null ? lan : "relay";
+                } else {
+                    now = Pc.reach(prefs, using);
+                }
+            } catch (Pc.Unpaired e) { gone = true; }
             if (web != current) return; // switched again meanwhile
             if (gone) { runOnUiThread(() -> { if (web == current) showOffline("This phone is no longer paired with " + using.name + ". Choose Repair this connection."); }); return; }
             if (now == null) return; // the page itself keeps trying
-            boolean moved = !now.equals(host), newer = Screens.update(this, prefs, using);
+            boolean moved = !now.equals(origin), newer = Screens.update(this, prefs, using);
             runOnUiThread(() -> { if (web != current || TalkService.going()) return; // a conversation wins over a move or a reload: the page keeps trying on its own
                 if (moved) showChats(); else if (newer) web.reload(); });
         }).start();
     }
     private void showNote(String title, String words) { LinearLayout col = column(); col.addView(text(title, 26, R.color.ink, true)); col.addView(text(words, 16, R.color.soft, false)); show(col, null); }
 
-    private void closeWeb() { pageReady = pageBack = false; TalkService.stop(this); if (voice != null) { voice.converse(false, null); voice.hush(); } if (web != null) { root.removeView(web); web.destroy(); web = null; } hookBack(); }
+    private void closeWeb() { activeProxyKey = ""; Relay.stopProxy(); pageReady = pageBack = false; TalkService.stop(this); if (voice != null) { voice.converse(false, null); voice.hush(); } if (web != null) { root.removeView(web); web.destroy(); web = null; } hookBack(); }
     @Override protected void onStop() {
         // Keep an eye on a running task only while you're away from the app, and only if there is one.
         if (!WatchService.WORK.isEmpty() && prefs.getBoolean("notify", false) && mayNotify() && !isChangingConfigurations())
@@ -704,7 +827,7 @@ public class MainActivity extends Activity {
         if (web != null && !talking) web.onPause();
     }
     @Override protected void onResume() { super.onResume(); getSystemService(android.app.NotificationManager.class).cancelAll(); if (web != null) { web.onResume(); tell("back", "null"); } }
-    @Override protected void onDestroy() { TalkService.stop(this); voice.close(); if (scan != null) scan.close(); looking++; closeWeb(); if (instance == this) instance = null; super.onDestroy(); }
+    @Override protected void onDestroy() { if (netCallback != null) try { getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(netCallback); } catch (Exception ignored) { } TalkService.stop(this); voice.close(); if (scan != null) scan.close(); looking++; closeWeb(); if (instance == this) instance = null; super.onDestroy(); }
     @SuppressWarnings("deprecation") @Override public void onBackPressed() { if (backTo != null) backTo.run(); else if (web != null && pageBack) web.evaluateJavascript("history.back()", null); else super.onBackPressed(); }
 
     // ---- small view helpers ----

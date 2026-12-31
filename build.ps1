@@ -9,11 +9,12 @@ if ([version]((& $Node --version) -replace '^v' -replace '-.*') -lt [version]'22
 if ((Get-AuthenticodeSignature $Node).Status -ne 'Valid') { throw "This node.exe isn't signed by its makers: $Node" }
 if (Test-Path $files) { Remove-Item -LiteralPath $files -Recurse -Force }
 New-Item -ItemType Directory -Force "$files\bridge\ui", "$files\node" | Out-Null
-function Build($name, $sources, $more) { & $csc /nologo /optimize /target:winexe /platform:x64 "/win32icon:$root\tray\icon.ico" "/win32manifest:$root\tray\app.manifest" "/out:$name" $more @($sources | ForEach-Object { "$root\tray\$_" }); if ($LASTEXITCODE) { throw "Building $name failed." } }
-& $csc /nologo /platform:x64 /optimize "/out:$files\bridge\GpuTemps.exe" "$root\bridge\GpuTemps.cs"; if ($LASTEXITCODE) { throw 'Building GpuTemps failed.' }
+function Build($name, $sources, $more) { & $csc /nologo /optimize /warnaserror /target:winexe /platform:x64 "/win32icon:$root\tray\icon.ico" "/win32manifest:$root\tray\app.manifest" "/out:$name" $more @($sources | ForEach-Object { "$root\tray\$_" }); if ($LASTEXITCODE) { throw "Building $name failed." } }
+& $csc /nologo /platform:x64 /optimize /warnaserror "/out:$files\bridge\GpuTemps.exe" "$root\bridge\GpuTemps.cs"; if ($LASTEXITCODE) { throw 'Building GpuTemps failed.' }
 Build "$files\BionicPhoneBridge.exe" @('Tray.cs', 'Bridge.cs', 'Windows.cs', 'Forms.cs', 'Version.cs') @('/r:System.Web.Extensions.dll', '/r:System.Security.dll', '/r:System.Core.dll')
 Copy-Item "$root\bridge\*.mjs" "$files\bridge" -Exclude *.test.mjs; Copy-Item "$root\bridge\ui\*" "$files\bridge\ui"; Copy-Item "$root\bridge\phonon" "$files\bridge" -Recurse; Copy-Item $Node "$files\node\node.exe"; Copy-Item "$root\LICENSE" $files; Copy-Item "$root\tray\NODE-LICENSE.txt" "$files\node\LICENSE.txt"
 $zip = Join-Path $out 'files.zip'; if (Test-Path $zip) { Remove-Item -LiteralPath $zip }
 Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory($files, $zip, 'Optimal', $false)
 Build "$out\BionicPhoneSetup.exe" @('Setup.cs', 'Version.cs') @('/r:System.IO.Compression.dll', '/r:System.Core.dll', '/r:Microsoft.CSharp.dll', "/resource:$zip,files.zip")
+if (Test-Path $zip) { Remove-Item -LiteralPath $zip }
 Get-Item "$out\BionicPhoneSetup.exe" | ForEach-Object { "$($_.FullName)  $([math]::Round($_.Length / 1MB, 1)) MB" }

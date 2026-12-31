@@ -12,8 +12,12 @@ rm -rf build && mkdir -p build/gen build/classes build/dex build/assets && cp ..
 #
 "$BT/aapt2.exe" compile --dir res -o build/res.zip
 "$BT/aapt2.exe" link ${DEBUG:+--debug-mode} -I "$JAR" -A build/assets --manifest AndroidManifest.xml --java build/gen -o build/base.apk build/res.zip
-"$J/javac.exe" -nowarn --release 17 -classpath "$JAR" -d build/classes build/gen/app/bionicphone/R.java src/app/bionicphone/*.java
+"$J/javac.exe" -Xlint:all,-deprecation,-serial -Werror --release 17 -classpath "$JAR" -d build/classes build/gen/app/bionicphone/R.java src/app/bionicphone/*.java
 "$BT/d8.bat" --release --min-api 29 --lib "$JAR" --output build/dex $(find build/classes -name '*.class')
+if [ "${COMPILE_ONLY:-}" = "1" ]; then
+  echo "COMPILE_ONLY=1: build/dex/classes.dex compiled successfully."
+  exit 0
+fi
 (cd build/dex && "$J/jar.exe" uf ../base.apk classes.dex)
 "$BT/zipalign.exe" -f 4 build/base.apk build/aligned.apk
 if [ ! -f signing/key.jks ]; then

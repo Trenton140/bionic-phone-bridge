@@ -62,7 +62,7 @@ export function onePage(root, file) {
     .replace(/<link\b[^>]*>/gi, tag => {
       const f = attr(tag, 'href') && local(file.full, attr(tag, 'href'));
       if (!f) return tag;
-      return /stylesheet/i.test(attr(tag, 'rel') ?? '') ? `<style>\n${css(fs.readFileSync(f.full, 'utf8'), f.full).replace(/<\/style/gi, '<\\/style')}\n</style>` : tag.replace(attr(tag, 'href'), () => data(f));
+      return /stylesheet/i.test(attr(tag, 'rel') ?? '') ? `<style>\n${css(fs.readFileSync(f.full, 'utf8'), f.full).replace(/<\/style/gi, '<\\/style')}\n</style>` : tag.replace(/(\bhref\s*=\s*)(?:"[^"]*"|'[^']*')/i, (_, k) => `${k}"${data(f)}"`);
     })
     .replace(/<script\b([^>]*)>\s*<\/script>/gi, (tag, rest) => {
       const src = attr(tag, 'src'), f = src && local(file.full, src);

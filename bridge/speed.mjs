@@ -6,10 +6,10 @@ import { MODELS } from './model.mjs';
 import { dataDir, readJson, writeJson } from './paths.mjs';
 
 const DAY = 864e5, KEEP = 7 * DAY, SAMPLES = 5000;
-const files = new Map(); // full path -> { at: bytes read, rest: unfinished line, model }
+const files = new Map(); // full path -> { at: bytes read, rest: unfinished line, model, clock, state, cur }
 let samples = [];        // [time, tokens per second over the last 3 seconds, model file]
 let replies = [];        // { t, model: its file, read, readMs, wrote, writeMs, context }
-let state = 'idle', since = 0, progress = null, model = null, clock = 0, cur = null; // model: the file of the one that wrote last
+let state = 'idle', since = 0, progress = null, model = null, cur = null; // model: the file of the one that wrote last
 
 const plain = s => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 // LM Studio's log only gives the model's file. It belongs to the model with exactly that file, to the one it was seen with in memory, or to the longest model key it starts with.
@@ -34,19 +34,20 @@ export function learnFile(key) {
 }
 function line(l, f) {
   let m = /^\[(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\]/.exec(l);
-  if (m) clock = new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
+  if (m) f.clock = new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
+  const clock = f.clock ?? 0;
   if (l.includes('print_timing')) {
-    if ((m = /n_gen =\s*(\d+).*tg_3s =\s*([\d.]+) t\/s/.exec(l))) { if (state !== 'writing') { state = 'writing'; since = clock; } model = f.model; samples.push([clock, +m[2], f.model]); if (cur) { cur.live = true; cur.tokens = +m[1]; } }
+    if ((m = /n_gen =\s*(\d+).*tg_3s =\s*([\d.]+) t\/s/.exec(l))) { f.state = 'writing'; state = 'writing'; since = clock; model = f.model; samples.push([clock, +m[2], f.model]); if (f.cur) { f.cur.live = true; f.cur.tokens = +m[1]; cur = f.cur; } }
     else if ((m = /prompt processing.*progress = ([\d.]+)/.exec(l))) progress = +m[1];
-    else if ((m = /prompt eval time =\s*([\d.]+) ms \/\s*(\d+) tokens/.exec(l))) cur = { ...cur, readMs: +m[1], read: +m[2] };
-    else if ((m = /\|\s+eval time =\s*([\d.]+) ms \/\s*(\d+) tokens/.exec(l)) && cur) {
-      model = f.model; const r = { t: clock, model: f.model, read: cur.read ?? 0, readMs: cur.readMs ?? 0, wrote: +m[2], writeMs: +m[1], context: null };
+    else if ((m = /prompt eval time =\s*([\d.]+) ms \/\s*(\d+) tokens/.exec(l))) { f.cur = { ...f.cur, readMs: +m[1], read: +m[2] }; cur = f.cur; }
+    else if ((m = /\|\s+eval time =\s*([\d.]+) ms \/\s*(\d+) tokens/.exec(l)) && f.cur) {
+      model = f.model; const r = { t: clock, model: f.model, read: f.cur.read ?? 0, readMs: f.cur.readMs ?? 0, wrote: +m[2], writeMs: +m[1], context: null };
       replies.push(r);
-      if (!cur.live && r.wrote >= 20) samples.push([clock, +rate(r).toFixed(2), f.model]); // too short for LM Studio to have logged its speed on the way
+      if (!f.cur.live && r.wrote >= 20) samples.push([clock, +rate(r).toFixed(2), f.model]); // too short for LM Studio to have logged its speed on the way
     }
-  } else if (l.includes('launch_slot_')) { if (/processing task/.test(l)) { model = f.model; state = 'reading'; since = clock; progress = null; cur = {}; } }
-  else if ((m = /release: id .*stop processing: n_tokens = (\d+)/.exec(l))) { const r = replies.at(-1); if (r && r.context == null && cur?.readMs != null) r.context = +m[1]; state = 'idle'; cur = null; }
-  else if (/Unloading model|initializing \.\.\./.test(l)) { state = 'idle'; cur = null; }
+  } else if (l.includes('launch_slot_')) { if (/processing task/.test(l)) { model = f.model; f.state = state = 'reading'; since = clock; progress = null; f.cur = cur = {}; } }
+  else if ((m = /release: id .*stop processing: n_tokens = (\d+)/.exec(l))) { const r = replies.at(-1); if (r && r.context == null && f.cur?.readMs != null) r.context = +m[1]; f.state = state = 'idle'; f.cur = cur = null; }
+  else if (/Unloading model|initializing \.\.\./.test(l)) { f.state = state = 'idle'; f.cur = cur = null; }
   else if ((m = /load_model: loading model '([^']+)'/.exec(l))) f.model = loading = path.basename(m[1].replaceAll('\\', '/'));
 }
 
@@ -57,15 +58,16 @@ async function readNew(roots) {
   const found = [];
   for (const dir of roots) for (const f of fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }) : []) {
     if (!f.endsWith('.log')) continue;
-    const full = path.join(dir, f), s = fs.statSync(full);
+    const full = path.join(dir, f);
+    let s; try { s = fs.statSync(full); } catch { continue; }
     if (Date.now() - s.mtimeMs < KEEP + DAY) found.push([s.mtimeMs, full, s.size]);
   }
   for (const [, full, size] of found.sort((a, b) => a[0] - b[0])) {
-    const dir = path.dirname(path.dirname(full)), f = files.get(full) ?? { at: 0, rest: Buffer.alloc(0), model: lastIn.get(dir) ?? null }; // each program has its own logs. A new file goes on with the model of the one before
+    const dir = path.dirname(path.dirname(full)), f = files.get(full) ?? { at: 0, rest: Buffer.alloc(0), model: lastIn.get(dir) ?? null, clock: 0, state: 'idle', cur: null }; // each program has its own logs. A new file goes on with the model of the one before
     files.set(full, f);
     if (size < f.at) { f.at = 0; f.rest = Buffer.alloc(0); }
     if (size === f.at) continue;
-    const h = await fs.promises.open(full, 'r');
+    let h; try { h = await fs.promises.open(full, 'r'); } catch { continue; }
     try {
       while (f.at < size) {
         const buf = Buffer.alloc(Math.min(1 << 20, size - f.at)), { bytesRead } = await h.read(buf, 0, buf.length, f.at);

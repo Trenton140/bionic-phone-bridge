@@ -74,7 +74,8 @@ final class Ears {
                 double sum = 0; for (short x : f) sum += x * (double) x; double loud = Math.sqrt(sum / FRAME), own = mouth.speaking() ? mouth.loud() : 0;
                 long t = SystemClock.elapsedRealtime();
                 if (own > 0) { lastOwn = own; spokeAt = t; } else if (t - spokeAt < 400 && !mouth.speaking() && s == null) own = lastOwn; // the room and the speaker are still finishing its last word
-                if (own > 0) { if (spokeSince == 0) spokeSince = t; if (s == null) { double r = Math.min(1.5, loud / own); leak += (r - leak) * (t - spokeSince < 450 ? .15 : r < leak ? .03 : .008); } } // slowly, so that your voice isn't taken for its own else spokeSince = 0;
+                if (own > 0) { if (spokeSince == 0) spokeSince = t; if (s == null) { double r = Math.min(1.5, loud / own); leak += (r - leak) * (t - spokeSince < 450 ? .15 : r < leak ? .03 : .008); } } // slowly, so that your voice isn't taken for its own
+                else spokeSince = 0;
                 if (s == null && own == 0) floor = loud < floor ? floor * .9 + loud * .1 : Math.min(floor * 1.004, 1500);
                 // While it speaks, only something clearly louder than its own voice in the microphone counts.
                 double need = Math.max(Math.max(floor * 3, 220), own > 0 ? own * leak * 2.2 + floor : 0);
@@ -99,7 +100,7 @@ final class Ears {
             }
         } catch (InterruptedException e) { /* stopped */
         } catch (IOException | RuntimeException e) { if (on) { on = false; page.tell("notHeard", JSONObject.quote("The microphone couldn't start. Another app may be using it. Tap to try again.")); } }
-        finally { if (echo != null) echo.release(); if (calm != null) calm.release(); if (mic != null) { try { mic.stop(); } catch (IllegalStateException ignored) { } mic.release(); } }
+        finally { if (instead != null) try { instead.close(); } catch (IOException ignored) { } if (echo != null) echo.release(); if (calm != null) calm.release(); if (mic != null) { try { mic.stop(); } catch (IllegalStateException ignored) { } mic.release(); } }
     }
     private static boolean ends(String t) { return !t.matches("(?is).*(,|\\b(and|but|or|so|the|a|an|to|of|in|on|at|with|for|from|about|because|if|when|that|is|are|was|i|i'm|my|your|um|uh|like|then|maybe|also))$"); }
 

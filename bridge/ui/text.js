@@ -23,7 +23,7 @@ function inline(to, s) {
   for (const part of s.split(/(`[^`]+`|!\[[^\]]*\]\([^()\n]+\)|\*\*[^*]+\*\*|\[[^\]]+\]\([^()\n]+\)|https:\/\/[^\s<>)\]]+[^\s<>)\].,;:!?])/)) {
     const pic = /^!\[([^\]]*)\]\(([^()\n]+)\)$/.exec(part);
     if (pic) { // a picture on the PC. Pictures on the web stay links, so nothing is fetched from elsewhere by itself.
-      if (/^https:/.test(pic[2])) { const a = el('a', '', pic[1] || 'Picture'); a.href = pic[2]; to.append(a); }
+      if (/^https:\/\//i.test(pic[2])) { const a = el('a', '', pic[1] || 'Picture'); a.href = pic[2]; a.rel = 'noopener noreferrer'; a.target = '_blank'; to.append(a); }
       else if (/\.(png|jpe?g|gif|webp|svg)$/i.test(pic[2]) && typeof pictureOnPc === 'function') to.append(pictureOnPc(pic[2], pic[1]));
       else { const b = el('button', 'file', pic[1] || pic[2]); b.onclick = () => fileSheet(pic[2]); to.append(b); }
       continue;
@@ -33,7 +33,7 @@ function inline(to, s) {
       if (/^(?!file:|[a-z]:[\\/])[a-z][a-z0-9+.-]*:|^#/i.test(any[2])) { to.append(part); continue; }
       const b = el('button', 'file', any[1].replace(/`/g, '')); b.onclick = () => fileSheet(any[2]); to.append(b); continue;
     }
-    if (link || /^https:\/\//.test(part)) { const a = el('a', '', link ? link[1].replace(/`/g, '') : part); a.href = link ? link[2] : part; to.append(a); }
+    if (link || /^https:\/\//i.test(part)) { const a = el('a', '', link ? link[1].replace(/`/g, '') : part); a.href = link ? link[2] : part; a.rel = 'noopener noreferrer'; a.target = '_blank'; to.append(a); }
     else if (/^`.+`$/.test(part)) to.append(el('code', '', part.slice(1, -1)));
     else if (/^\*\*.+\*\*$/.test(part)) to.append(inline(el('strong'), part.slice(2, -2)));
     else if (part) to.append(part.replace(/(^|[\s(])\*([^\s*][^*]*)\*(?=[\s).,;:!?]|$)/g, '$1$2'));

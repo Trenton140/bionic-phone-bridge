@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Static consistency & syntax checks
+        run: node scripts/check.mjs
+
+      - name: Run unit tests
+        run: node --test bridge/*.test.mjs
+
+      - name: Build Windows tray, GPU helper & installer
+        shell: pwsh
+        run: ./build.ps1

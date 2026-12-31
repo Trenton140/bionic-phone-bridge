@@ -15,16 +15,24 @@ final class Pc {
     /** The bridge understood the request and said no. The message is its short reason. */
     static final class Refused extends IOException { Refused(String why) { super(why); } }
 
+    /** Updated by MainActivity's NetworkCallback when the phone is on cellular data only (no Wi-Fi, Ethernet, or VPN). */
+    static volatile boolean cellularOnly;
+
     /** Tries every known address at once and returns the first that really is this computer, or null. */
-    static String reach(SharedPreferences prefs, Pcs.One pc) throws Unpaired { return reach(prefs, pc, true); }
-    private static String reach(SharedPreferences prefs, Pcs.One pc, boolean searching) throws Unpaired {
+    static String reach(SharedPreferences prefs, Pcs.One pc) throws Unpaired { return reach(prefs, pc, true, 15_000_000_000L, 8000); }
+    /** Fast LAN-only probe used to return from relay to Wi-Fi without clearing pc.works if LAN is unreachable. */
+    static String reachLanQuick(SharedPreferences prefs, Pcs.One pc) throws Unpaired {
+        if (cellularOnly) return null;
+        return reachLan(prefs, pc, 2_000_000_000L, 1500);
+    }
+    private static String reachLan(SharedPreferences prefs, Pcs.One pc, long budgetNs, int eachMs) throws Unpaired {
         List<String> hosts = new ArrayList<>(pc.hosts);
         if (hosts.isEmpty()) return null;
         ExecutorService pool = Executors.newFixedThreadPool(hosts.size());
         try {
             CompletionService<Object[]> first = new ExecutorCompletionService<>(pool);
             for (String h : hosts) first.submit(() -> {
-                HttpsURLConnection c = connect(pc, h, "/api/ping", 8000, 8000);
+                HttpsURLConnection c = connect(pc, h, "/api/ping", eachMs, eachMs);
                 try {
                     int status = c.getResponseCode(); // fails here if the certificate is another computer's
                     if (status == 401) throw new Unpaired();
@@ -32,31 +40,87 @@ final class Pc {
                 } finally { c.disconnect(); }
             });
             boolean unpaired = false;
-            long until = System.nanoTime() + 15_000_000_000L;
+            long until = System.nanoTime() + budgetNs;
             for (int i = 0; i < hosts.size(); i++) {
-                Future<Object[]> f = first.poll(until - System.nanoTime(), TimeUnit.NANOSECONDS);
+                long left = until - System.nanoTime();
+                if (left <= 0) break;
+                Future<Object[]> f = first.poll(left, TimeUnit.NANOSECONDS);
                 if (f == null) break;
                 try { Object[] r = f.get(); Pcs.found(prefs, pc, (String) r[0], (JSONObject) r[1]); return (String) r[0]; }
                 catch (ExecutionException e) { if (e.getCause() instanceof Unpaired) unpaired = true; }
             }
-            pc.works = null;
             if (unpaired) throw new Unpaired();
-            if (!searching) return null;
-            String at = Find.where(pc.id, 2500); // the router may have given it a new address
-            if (at == null || hosts.contains(at)) return null;
-            Pcs.address(prefs, pc, at);
-            return reach(prefs, pc, false);
+            return null;
         } catch (InterruptedException e) { return null; }
         finally { pool.shutdownNow(); }
     }
+    private static String reach(SharedPreferences prefs, Pcs.One pc, boolean searching, long budgetNs, int eachMs) throws Unpaired {
+        boolean hasRelay = pc.relay != null && !pc.relay.isEmpty();
+        if (cellularOnly && hasRelay) {
+            String rel = tryRelay(prefs, pc);
+            if (rel != null) return rel;
+        }
+        long lanBudget = hasRelay ? Math.min(budgetNs, 3_500_000_000L) : budgetNs;
+        int lanEach = hasRelay ? Math.min(eachMs, 2500) : eachMs;
+        String lan = reachLan(prefs, pc, lanBudget, lanEach);
+        if (lan != null) return lan;
+        if (hasRelay && !cellularOnly) {
+            String rel = tryRelay(prefs, pc);
+            if (rel != null) return rel;
+        }
+        if (searching && !cellularOnly) {
+            String at = Find.where(pc.id, 2500); // the router may have given it a new address
+            if (at != null && !pc.hosts.contains(at)) {
+                Pcs.address(prefs, pc, at);
+                String foundLan = reachLan(prefs, pc, Math.min(budgetNs, 4_000_000_000L), Math.min(eachMs, 3000));
+                if (foundLan != null) return foundLan;
+            }
+        }
+        pc.works = null;
+        return null;
+    }
+    private static String tryRelay(SharedPreferences prefs, Pcs.One pc) throws Unpaired {
+        if (pc.relay == null || pc.relay.isEmpty()) return null;
+        try (Relay.Response r = Relay.request(pc, "GET", "/api/ping", null, null)) {
+            if (r.status == 401) throw new Unpaired();
+            if (r.status == 200) {
+                JSONObject o = new JSONObject(new String(read(r.body, 20000), "UTF-8"));
+                String name = o.optString("name", pc.name);
+                if (!name.isEmpty()) pc.name = name;
+                pc.works = "relay";
+                return "relay";
+            }
+        } catch (Unpaired e) { throw e; } catch (Exception ignored) { }
+        return null;
+    }
 
     static JSONObject get(SharedPreferences prefs, Pcs.One pc, String path) throws Exception {
+        String host = pc.works != null ? pc.works : reach(prefs, pc);
+        if (host == null) throw new Refused("unreachable");
+        if ("relay".equals(host)) {
+            try (Relay.Response r = Relay.request(pc, "GET", path, null, null)) {
+                checkedRelay(r);
+                return new JSONObject(new String(read(r.body, 500000), "UTF-8"));
+            } catch (Refused | Unpaired e) { throw e; } catch (Exception e) { pc.works = null; throw e; }
+        }
         HttpsURLConnection c = open(prefs, pc, path);
         try { return new JSONObject(new String(read(c.getInputStream(), 500000), "UTF-8")); } finally { c.disconnect(); }
     }
 
     /** Copies one file from the computer, and fails if it arrives incomplete. */
     static void copy(SharedPreferences prefs, Pcs.One pc, String path, OutputStream out) throws Exception {
+        String host = pc.works != null ? pc.works : reach(prefs, pc);
+        if (host == null) throw new Refused("unreachable");
+        if ("relay".equals(host)) {
+            try (Relay.Response r = Relay.request(pc, "GET", path, null, null)) {
+                checkedRelay(r);
+                long expected = r.contentLength(), got = 0;
+                byte[] buf = new byte[65536];
+                for (int k; (k = r.body.read(buf)) > 0; got += k) out.write(buf, 0, k);
+                if (expected >= 0 && got != expected) throw new IOException("incomplete");
+                return;
+            }
+        }
         HttpsURLConnection c = open(prefs, pc, path);
         try (InputStream i = c.getInputStream()) {
             long expected = c.getContentLengthLong(), got = 0;
@@ -73,19 +137,33 @@ final class Pc {
         long got = 0, total = -1, lastGood = System.nanoTime();
         for (int fails = 0; ; ) {
             HttpsURLConnection c = null;
+            Relay.Response rr = null;
             try {
                 String host = pc.works != null ? pc.works : reach(prefs, pc);
                 if (host == null) throw new IOException("unreachable");
-                c = connect(pc, host, path, 10000, 30000);
-                if (got > 0 && tag != null) { c.setRequestProperty("Range", "bytes=" + got + "-"); c.setRequestProperty("If-Range", tag); }
-                int status = c.getResponseCode();
-                if (status != 206) { checked(c); got = 0; } // from the start: the file changed, or it can't be continued
-                tag = c.getHeaderField("ETag");
-                long length = c.getContentLengthLong();
-                total = length < 0 ? -1 : got + length;
-                try (InputStream i = c.getInputStream(); FileOutputStream o = new FileOutputStream(to, got > 0)) {
+                InputStream i;
+                if ("relay".equals(host)) {
+                    Map<String, String> h = new HashMap<>();
+                    if (got > 0 && tag != null) { h.put("range", "bytes=" + got + "-"); h.put("if-range", tag); }
+                    rr = Relay.request(pc, "GET", path, h, null);
+                    if (rr.status != 206) { checkedRelay(rr); got = 0; }
+                    tag = rr.header("etag");
+                    long length = rr.contentLength();
+                    total = length < 0 ? -1 : got + length;
+                    i = rr.body;
+                } else {
+                    c = connect(pc, host, path, 10000, 30000);
+                    if (got > 0 && tag != null) { c.setRequestProperty("Range", "bytes=" + got + "-"); c.setRequestProperty("If-Range", tag); }
+                    int status = c.getResponseCode();
+                    if (status != 206) { checked(c); got = 0; } // from the start: the file changed, or it can't be continued
+                    tag = c.getHeaderField("ETag");
+                    long length = c.getContentLengthLong();
+                    total = length < 0 ? -1 : got + length;
+                    i = c.getInputStream();
+                }
+                try (InputStream in = i; FileOutputStream o = new FileOutputStream(to, got > 0)) {
                     byte[] buf = new byte[32768];
-                    for (int k; (k = i.read(buf)) > 0; ) { o.write(buf, 0, k); got += k; lastGood = System.nanoTime(); fails = 0; if (!p.tell(got, total, false)) throw new InterruptedException(); }
+                    for (int k; (k = in.read(buf)) > 0; ) { o.write(buf, 0, k); got += k; lastGood = System.nanoTime(); fails = 0; if (!p.tell(got, total, false)) throw new InterruptedException(); }
                 }
                 if (total < 0 || got == total) return;
                 throw new IOException("incomplete");
@@ -95,16 +173,33 @@ final class Pc {
                 if (!p.tell(got, total, true)) throw new InterruptedException();
                 if (++fails > 2) pc.works = null; // its address may have changed
                 Thread.sleep(Math.min(8000, 700L * fails));
-            } finally { if (c != null) c.disconnect(); }
+            } finally { if (c != null) c.disconnect(); if (rr != null) rr.close(); }
         }
     }
 
+    private static void checkedRelay(Relay.Response r) throws IOException {
+        if (r.status == 401) throw new Unpaired();
+        if (r.status == 200) return;
+        String why = "status " + r.status;
+        try { why = new JSONObject(new String(read(r.body, 5000), "UTF-8")).optString("error", why); } catch (Exception ignored) { }
+        throw new Refused(r.status == 404 && "not found".equals(why) ? "old" : why);
+    }
+
     /** Answers a question from a notification. Asking twice is safe: the PC knows each question by its key. */
-    static void answer(SharedPreferences prefs, Pcs.One pc, String json) throws Exception { // Android gives a notification button only a few seconds
+    static void answer(SharedPreferences prefs, Pcs.One pc, String json) throws Exception { // Android gives a notification button only ~10s before ANR
+        long deadline = System.nanoTime() + 7_500_000_000L;
         for (int n = 1; ; n++) try {
-            String host = pc.works != null ? pc.works : reach(prefs, pc);
+            long leftMs = Math.max(500, (deadline - System.nanoTime()) / 1_000_000L);
+            String host = pc.works != null ? pc.works : reach(prefs, pc, false, Math.min(3_000_000_000L, leftMs * 1_000_000L), 2500);
             if (host == null) throw new IOException("unreachable");
-            HttpsURLConnection c = connect(pc, host, "/api/answer", 5000, 15000);
+            if ("relay".equals(host)) {
+                Map<String, String> h = new HashMap<>();
+                h.put("content-type", "application/json");
+                h.put("x-bionic-phone", "answer");
+                try (Relay.Response r = Relay.request(pc, "POST", "/api/answer", h, json.getBytes("UTF-8"))) { checkedRelay(r); return; }
+            }
+            leftMs = Math.max(500, (deadline - System.nanoTime()) / 1_000_000L);
+            HttpsURLConnection c = connect(pc, host, "/api/answer", (int) Math.min(2500, leftMs), (int) Math.min(4500, leftMs));
             try {
                 c.setRequestMethod("POST"); c.setDoOutput(true);
                 c.setRequestProperty("Content-Type", "application/json"); c.setRequestProperty("X-Bionic-Phone", "answer");
@@ -112,13 +207,37 @@ final class Pc {
                 checked(c); return;
             } finally { c.disconnect(); }
         } catch (Refused | Unpaired e) { throw e;
-        } catch (IOException e) { pc.works = null; if (n >= 2) throw e; }
+        } catch (IOException e) { pc.works = null; if (n >= 2 || System.nanoTime() >= deadline) throw e; }
     }
 
-    /** Text to one of Gemini's voices, through the computer. The caller reads the sound and closes it. */
-    static HttpsURLConnection speak(SharedPreferences prefs, Pcs.One pc, String json) throws Exception { return post(prefs, pc, "/api/speak", "speak", json); }
+    /** Text to one of Gemini's or local PC's voices, through the computer. The caller reads and closes the returned stream. */
+    static InputStream speakStream(SharedPreferences prefs, Pcs.One pc, String json) throws Exception {
+        String host = pc.works != null ? pc.works : reach(prefs, pc);
+        if (host == null) throw new IOException("unreachable");
+        if ("relay".equals(host)) {
+            Map<String, String> h = new HashMap<>();
+            h.put("content-type", "application/json");
+            h.put("x-bionic-phone", "speak");
+            Relay.Response r = Relay.request(pc, "POST", "/api/speak", h, json.getBytes("UTF-8"));
+            try { checkedRelay(r); } catch (Exception e) { r.close(); throw e; }
+            return new FilterInputStream(r.body) { @Override public void close() throws IOException { try { super.close(); } finally { r.close(); } } };
+        }
+        HttpsURLConnection c = post(prefs, pc, "/api/speak", "speak", json);
+        return new FilterInputStream(c.getInputStream()) { @Override public void close() throws IOException { try { super.close(); } finally { c.disconnect(); } } };
+    }
     /** Tells the computer to forget this phone. */
-    static void unpair(SharedPreferences prefs, Pcs.One pc) throws Exception { post(prefs, pc, "/api/unpair", "answer", "{}").disconnect(); }
+    static void unpair(SharedPreferences prefs, Pcs.One pc) throws Exception {
+        String host = pc.works != null ? pc.works : reach(prefs, pc);
+        if (host == null) throw new IOException("unreachable");
+        if ("relay".equals(host)) {
+            Map<String, String> h = new HashMap<>();
+            h.put("content-type", "application/json");
+            h.put("x-bionic-phone", "answer");
+            try (Relay.Response r = Relay.request(pc, "POST", "/api/unpair", h, "{}".getBytes("UTF-8"))) { checkedRelay(r); }
+            return;
+        }
+        post(prefs, pc, "/api/unpair", "answer", "{}").disconnect();
+    }
     private static HttpsURLConnection post(SharedPreferences prefs, Pcs.One pc, String path, String what, String json) throws Exception {
         String host = pc.works != null ? pc.works : reach(prefs, pc);
         if (host == null) throw new IOException("unreachable");
@@ -133,6 +252,16 @@ final class Pc {
         try {
             if (reach(prefs, to) == null) throw new Refused("unreachable"); // check the far end before copying anything
             try (OutputStream o = new FileOutputStream(f)) { copy(prefs, from, path, o); }
+            if ("relay".equals(to.works)) {
+                Map<String, String> h = new HashMap<>();
+                h.put("content-type", "application/json");
+                h.put("x-bionic-phone", "move");
+                h.put("content-length", String.valueOf(f.length()));
+                try (InputStream fi = new FileInputStream(f); Relay.Response r = Relay.request(to, "POST", "/api/import", h, fi, f.length())) {
+                    checkedRelay(r);
+                    return new JSONObject(new String(read(r.body, 20000), "UTF-8"));
+                }
+            }
             HttpsURLConnection c = connect(to, to.works, "/api/import", 8000, 60000);
             try {
                 c.setRequestMethod("POST");
