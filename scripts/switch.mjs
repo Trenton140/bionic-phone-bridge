@@ -115,7 +115,7 @@ say('The current relay answered /health.');
 const upgradeRoot = path.join(LOCALAPPDATA, 'Bionic Phone Bridge', 'upgrade');
 const copyDir = path.join(upgradeRoot, 'rollback-copy');
 const supervisorDir = path.join(upgradeRoot, 'supervisor');
-for (const d of [copyDir, supervisorDir]) if (fs.existsSync(d) && fs.readdirSync(d).length) stop(`${d} is not empty; clear the old upgrade folder first`);
+for (const d of [copyDir, supervisorDir]) if (fs.existsSync(d) && fs.readdirSync(d).length) stop('an earlier switch is still being settled; change nothing and report this');
 fs.mkdirSync(copyDir, { recursive: true }); fs.mkdirSync(supervisorDir, { recursive: true });
 
 // S30: the rollback keeps a whole copy of the bridge and writes small marker files. If the disk is nearly full the
@@ -124,7 +124,7 @@ fs.mkdirSync(copyDir, { recursive: true }); fs.mkdirSync(supervisorDir, { recurs
 try {
   const st = fs.statfsSync(DATA);
   const freeGb = (st.bavail * st.bsize) / (1024 ** 3);
-  if (freeGb < 2) stop(`only ${freeGb.toFixed(1)} GB free on the disk; clear at least 2 GB before switching`);
+  if (freeGb < 2) stop(`only ${freeGb.toFixed(1)} GB free on the disk; at least 2 GB is needed before switching`);
   say(`Free disk space is fine (${freeGb.toFixed(1)} GB).`);
 } catch (e) { stop('could not read the free disk space (' + (e && e.code) + '); nothing changed'); }
 
