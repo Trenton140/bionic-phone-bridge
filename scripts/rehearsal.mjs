@@ -27,12 +27,14 @@ const MARKER = path.join(LOCALAPPDATA, 'Bionic Phone Bridge', 'upgrade', 'superv
 const TASK = 'BionicPhoneWatchdog';
 const BASELINE = '4e1b860';
 const NODE = process.execPath;
+const V48 = path.join(os.tmpdir(), 'v48-' + process.pid);               // the 4.8 worktree
+const OLD_SERVER = path.join(V48, 'relay', 'server.mjs');               // the 4.8 relay: it accepts the PC's OLD mailbox
 const log = (...a) => console.log('[rehearsal]', ...a);
 const sleep = ms => { const u = Date.now() + ms; while (Date.now() < u); };
 function sh(cmd, args, opts = {}) { const r = spawnSync(cmd, args, { encoding: 'utf8', ...opts }); if (r.status !== 0) throw new Error(`${cmd} ${args.join(' ')} -> ${r.status}: ${(r.stderr || r.stdout || '').slice(-400)}`); return r.stdout || ''; }
 const ps = a => ['-NoProfile', '-ExecutionPolicy', 'Bypass', ...a];
 const healthOf = port => spawnSync(NODE, ['-e', `require('http').get('http://127.0.0.1:${port}/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))`]).status === 0;
-function startRelay(port) { const c = spawn(NODE, [path.join(REPO, 'relay', 'server.mjs')], { env: { ...process.env, PORT: String(port), HOST: '127.0.0.1' }, stdio: 'ignore' }); c.unref(); return c; }
+function startRelay(port, serverPath) { const c = spawn(NODE, [serverPath], { env: { ...process.env, PORT: String(port), HOST: '127.0.0.1' }, stdio: 'ignore' }); c.unref(); return c; }
 function waitRelay(port, up) { for (let i = 0; i < 40; i++) { if (healthOf(port) === up) return true; sleep(500); } return false; }
 function countUnder(dir) { const base = path.resolve(dir).replace(/\\?$/, '\\').replace(/'/g, "''"); const r = spawnSync('powershell', ps(['-Command', `@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith('${base}', [System.StringComparison]::OrdinalIgnoreCase) }).Count`]), { encoding: 'utf8' }); return Number((r.stdout || '0').trim()) || 0; }
 const marker = () => { try { return JSON.parse(fs.readFileSync(MARKER, 'utf8')); } catch { return null; } }
@@ -41,10 +43,9 @@ const fireTask = () => spawnSync('schtasks', ['/run', '/tn', TASK], { stdio: 'ig
 const taskGone = () => spawnSync('schtasks', ['/query', '/tn', TASK], { stdio: 'ignore' }).status !== 0;
 
 function buildAndInstall48() {
-  const v48 = path.join(os.tmpdir(), 'v48-' + process.pid);
-  sh('git', ['worktree', 'add', '--detach', v48, BASELINE], { cwd: REPO });
-  sh('pwsh', ps(['-File', path.join(v48, 'build.ps1')]), { cwd: v48 });
-  sh(path.join(v48, 'build', 'BionicPhoneSetup.exe'), ['/quiet', '/nofirewall'], { timeout: 5 * 60 * 1000 });
+  sh('git', ['worktree', 'add', '--detach', V48, BASELINE], { cwd: REPO });
+  sh('pwsh', ps(['-File', path.join(V48, 'build.ps1')]), { cwd: V48 });
+  sh(path.join(V48, 'build', 'BionicPhoneSetup.exe'), ['/quiet', '/nofirewall'], { timeout: 5 * 60 * 1000 });
   log('installed 4.8 from', BASELINE, '-> countUnder(program)=', countUnder(PROGRAM));
 }
 function buildNew() { sh('pwsh', ps(['-File', path.join(REPO, 'build.ps1')]), { cwd: REPO }); log('built the new installer'); }
@@ -66,9 +67,10 @@ const rand = () => 20000 + Math.floor(Math.random() * 20000);
 
 function healthy() {
   const oldPort = rand(), deadPort = rand();
-  const relay = startRelay(oldPort);
-  assert.ok(waitRelay(oldPort, true), 'the stand-in old relay came up');
-  buildAndInstall48(); buildNew(); seedData(oldPort);
+  buildAndInstall48();                                    // creates the 4.8 worktree, then the old relay runs from it
+  const relay = startRelay(oldPort, OLD_SERVER);
+  assert.ok(waitRelay(oldPort, true), 'the stand-in old relay (4.8) came up');
+  buildNew(); seedData(oldPort);
   const r = runSwitch(oldPort, deadPort, ['--pc-deadline-ms', '5000', '--phone-deadline-ms', '3600000', '--health-tries', '90', '--health-gap-ms', '1000']);
   assert.equal(r.status, 0, 'switch.mjs exited cleanly');
   assert.match(r.stdout, /running and healthy/, 'the new version came up healthy on the old relay');
@@ -81,7 +83,7 @@ function healthy() {
   fireTask(); sleep(4000);
   assert.notEqual(marker() && marker().rolledBack, true, 'one bad look did not roll back (the streak held)');
   log('held after one bad look; streak=', marker() && marker().badStreak);
-  const relay2 = startRelay(oldPort); assert.ok(waitRelay(oldPort, true), 'the old relay is back');
+  const relay2 = startRelay(oldPort, OLD_SERVER); assert.ok(waitRelay(oldPort, true), 'the old relay is back');
   sleep(40000); // the bridge reconnects; oldRelay true again
   // A phone got a whole answer on the new relay: confirm, then the task must stand down and remove itself.
   confirm(DATA);
@@ -94,9 +96,10 @@ function healthy() {
 
 function dies() {
   const oldPort = rand(), deadPort = rand();
-  const relay = startRelay(oldPort);
-  assert.ok(waitRelay(oldPort, true), 'the stand-in old relay came up');
-  buildAndInstall48(); buildNew(); seedData(oldPort);
+  buildAndInstall48();
+  const relay = startRelay(oldPort, OLD_SERVER);
+  assert.ok(waitRelay(oldPort, true), 'the stand-in old relay (4.8) came up');
+  buildNew(); seedData(oldPort);
   // --install-cmd is the test seam the prompt never uses: here it installs NOTHING, so the new version never comes up.
   const noop = `"${NODE}" -e process.exit(0)`;
   const r = runSwitch(oldPort, deadPort, ['--install-cmd', noop, '--pc-deadline-ms', '1', '--phone-deadline-ms', '1', '--health-tries', '4', '--health-gap-ms', '500']);

@@ -109,7 +109,14 @@ say('The new installer is present.');
 if (!health(oldRelay)) stop('the current relay did not answer /health, so I am not changing anything');
 say('The current relay answered /health.');
 
-// 7. NEW RELAY FIRST (S25): try to put the new worker up BEFORE touching the PC, while 4.8 still runs. The audit proved
+// 7. The upgrade folders must be new and empty (checked here, before the deploy, with the other checks).
+const upgradeRoot = path.join(LOCALAPPDATA, 'Bionic Phone Bridge', 'upgrade');
+const copyDir = path.join(upgradeRoot, 'rollback-copy');
+const supervisorDir = path.join(upgradeRoot, 'supervisor');
+for (const d of [copyDir, supervisorDir]) if (fs.existsSync(d) && fs.readdirSync(d).length) stop(`${d} is not empty; clear the old upgrade folder first`);
+fs.mkdirSync(copyDir, { recursive: true }); fs.mkdirSync(supervisorDir, { recursive: true });
+
+// 8. NEW RELAY (S25): try to put the new worker up BEFORE touching the PC, while 4.8 still runs. The audit proved
 // the PC step is safe even if the new relay is not up yet (the 4.8 phone keeps the old relay; the new app moves once
 // the relay is there), so if the deploy can't be done, say which reason and GO ON with the PC step. --relay-base
 // (test) means the new relay is already provided, so no wrangler.
@@ -130,15 +137,8 @@ if (relayBase) {
 }
 if (!relayUp && newName) say(`IMPORTANT: the new relay is not up. Later, deploy a Cloudflare worker named exactly "${newName}" (that name, no other), or the phone can never move to it.`);
 // Stop only if the relay we are KEEPING is down (the same-host case was already refused above).
-if (!health(oldRelay)) stop('the old relay stopped answering /health; nothing changed on the PC');
-say('The old relay still answers /health.');
-
-// 8. The upgrade folders must be new and empty.
-const upgradeRoot = path.join(LOCALAPPDATA, 'Bionic Phone Bridge', 'upgrade');
-const copyDir = path.join(upgradeRoot, 'rollback-copy');
-const supervisorDir = path.join(upgradeRoot, 'supervisor');
-for (const d of [copyDir, supervisorDir]) if (fs.existsSync(d) && fs.readdirSync(d).length) stop(`${d} is not empty; clear the old upgrade folder first`);
-fs.mkdirSync(copyDir, { recursive: true }); fs.mkdirSync(supervisorDir, { recursive: true });
+if (!health(oldRelay)) stop('the relay I must keep is not answering /health; nothing changed on the PC');
+say('The relay being kept is up.');
 
 // ---- ARM (last thing before the stop) ------------------------------------------------------------------------------
 let info;
