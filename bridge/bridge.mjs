@@ -739,7 +739,7 @@ const PC_RELAY_SECRET = crypto.createHmac('sha256', ownKey).update('bionic-relay
 // B1: the relay mailbox the phone must use. The phone learns this from /api/ping over its signed-in encrypted
 // connection; it never computes it and never gets it from the relay. Stable across restarts (keyed by key.pem).
 const RELAY_MAILBOX = mailboxV2Of(PC_RELAY_SECRET);
-let tunnel = null, tunnelOld = null, relayState = 'off';
+let tunnel = null, tunnelOld = null, relayState = 'off', oldState = 'off';
 function dispatchTunneled(reqMeta, phone, sink, relay = '') {
   const fwdHeaders = {};
   for (const [k, v] of Object.entries(reqMeta.headers)) {
@@ -791,8 +791,8 @@ function dispatchTunneled(reqMeta, phone, sink, relay = '') {
 }
 function startTunnel() {
   tunnel?.close(); tunnel = null;
-  tunnelOld?.close(); tunnelOld = null;
-  if (phones.length) move.settle(); // the last phone that it waited for may have been removed
+  tunnelOld?.close(); tunnelOld = null; oldState = 'off';
+  if (phones.length) move.begin(); // the last phone that it waited for may have been removed
   const url = normalizeRelay(process.env.BIONIC_PHONE_RELAY || machine.relay);
   if (!url) { relayState = 'off'; push(); return; }
   // The new (v2) relay: the mailbox is proven from the secret, and the phone learns it from /api/ping.
@@ -817,7 +817,7 @@ function startTunnel() {
       mailbox: mailboxOf(fingerprint),
       getPhones: () => phones,
       dispatch: (reqMeta, phone, sink) => dispatchTunneled(reqMeta, phone, healthy(sink)),
-      onState: () => {},
+      onState: s => { oldState = s; showHealth(); },
     });
   }
 }
@@ -825,6 +825,9 @@ function startTunnel() {
 // a paired phone got a whole answer through a relay, whichever one: a phone may stay on the old relay for days, until its app is updated.
 let watchdogDone = false;
 function confirmWatchdog() { watchdogDone = watchdog.confirm(dataDir) || !watchdog.pending(dataDir); } // if it couldn't be written down, the next answer tries again
+/** While an upgrade still has to prove itself, the watchdog looks here to see that the bridge runs and that a phone with the older app can reach it. */
+function showHealth() { if (!watchdogDone && watchdog.pending(dataDir)) watchdog.pcHealthy(dataDir, { oldRelay: !!tunnelOld && oldState === 'connected' }); }
+setInterval(showHealth, 30000).unref();
 const healthy = sink => watchdogDone ? sink : whole(sink, confirmWatchdog);
 const move = relayMove({ config: machine, set: setMachine, phones: () => phones, done: () => { const old = tunnelOld; tunnelOld = null; if (old) setTimeout(() => old.close(), 120000).unref(); } }); // what is still going on there may finish
 /** Whether this request may answer Bionic's questions. Over the relay that needs its own switch as well. */
@@ -876,6 +879,7 @@ const handleRequest = async (req, res, viaTunnel) => {
     if (viaTunnel && !same(who.id, String(req.headers['x-bionic-phone-id'] ?? ''))) return send(res, 403, { error: 'forbidden' });
     if (Date.now() - (who.seen ?? 0) > 3600000) { who.seen = Date.now(); savePhones(); }
     lastPhone = Date.now();
+    if (!viaTunnel && move.home(who)) push();
     const from = viaTunnel ? 'relay' : String(req.socket.remoteAddress).replace(/^::ffff:/, '');
     if (!seenFrom.has(from) && seenFrom.size < 200) { seenFrom.add(from); console.log(`${new Date().toLocaleTimeString()}  Your phone connected from ${from}`); }
     if (req.method === 'POST' && POSTS.includes(url.pathname)) {

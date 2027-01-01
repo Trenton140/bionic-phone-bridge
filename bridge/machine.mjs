@@ -11,7 +11,9 @@ const usual = {
   remoteAnswers: false, // may a paired phone answer Bionic's questions over the remote relay?
   relay: '',            // optional blind E2EE relay URL (e.g. https://your-relay.workers.dev)
   relayOld: '',         // during a relay change-over, an old relay to also answer (at the old v1 mailbox) so a pre-B1 phone stays connected ('' otherwise)
-  relayConfirmed: [],   // ids of paired phones already seen on the new relay; the old relay is retired once every paired phone is in here
+  relayConfirmed: [],   // ids of paired phones already seen on the new relay
+  relayHome: [],        // and of those, the ones seen at home since; the old relay is retired once every paired phone is in both
+  relayMove: '',        // which change-over these two lists are about
   keepAwake: 'work',    // 'work': while the model works or a phone is connected, 'always', or 'never'
   models: {},           // your own names and limits for models. The models themselves are found by the bridge
 };
