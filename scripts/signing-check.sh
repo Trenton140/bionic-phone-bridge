@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# CI-ONLY (GitHub runner): prove app/build.sh signs with an EXISTING key via SIGNING_DIR, through a folder whose name
+# has a space, and that it makes NO new key when the folder is given but empty. Needs the Android build-tools and a
+# JDK 17 the runner provides. Uploads nothing (no key, no app leaves the job).
+set -euo pipefail
+[ -n "${GITHUB_ACTIONS:-}" ] || { echo "runs only on a GitHub runner"; exit 2; }
+cd "$(dirname "$0")/.."                         # repo root
+: "${JAVA_HOME:?set JAVA_HOME to a JDK 17 folder}"; J="$JAVA_HOME/bin"
+SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"; BT="$SDK/build-tools/36.1.0"
+[ -x "$BT/apksigner.bat" ] || { echo "build-tools 36.1.0 not found at $BT"; exit 2; }
+
+work="$(pwd)/sign-check"; rm -rf "$work"; mkdir -p "$work"
+key="$work/key dir with a space"; mkdir -p "$key"       # a space in the folder name, on purpose
+pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=\n'); printf %s "$pw" > "$key/password.txt"
+"$J/keytool.exe" -genkeypair -keystore "$key/key.jks" -storepass:file "$key/password.txt" -keypass:file "$key/password.txt" -alias app -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Bionic Phone Test" 2>/dev/null
+
+# 1) Build and sign with that existing key.
+SIGNING_DIR="$key" ./app/build.sh
+apk=$(ls BionicPhone-*.apk | head -1); [ -f "$apk" ] || { echo "FAIL: no signed apk"; exit 1; }
+"$BT/apksigner.bat" verify "$apk"
+badge=$("$BT/aapt2.exe" dump badging "$apk")
+echo "$badge" | grep -q "versionName='4.8.1'" || { echo "FAIL: versionName not 4.8.1"; exit 1; }
+echo "$badge" | grep -q "versionCode='10'" || { echo "FAIL: versionCode not 10"; exit 1; }
+echo "OK: built and signed 4.8.1 (code 10) with the existing key, folder name with a space"
+
+# 2) Empty folder: build.sh must STOP and create no key.
+empty="$work/empty dir"; mkdir -p "$empty"
+if SIGNING_DIR="$empty" ./app/build.sh; then echo "FAIL: build.sh should have stopped with an empty SIGNING_DIR"; exit 1; fi
+[ ! -e "$empty/key.jks" ] || { echo "FAIL: a new key was created in the given folder"; exit 1; }
+echo "PASS: existing-key signing works; an empty SIGNING_DIR stops with no new key"
