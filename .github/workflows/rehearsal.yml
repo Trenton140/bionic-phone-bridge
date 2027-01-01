@@ -1,0 +1,30 @@
+name: Switch rehearsal
+# A CI-only end-to-end rehearsal of scripts/switch.mjs. Each scenario runs on its OWN fresh windows runner that GitHub
+# throws away, so nothing is cleaned up and no real machine is touched. Not part of `node --test bridge/*.test.mjs`,
+# so it never runs on the user's PC. Manual (workflow_dispatch) and on pull_request to the change-over branch.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [ux/clear-and-steady]
+
+jobs:
+  healthy:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0            # the rehearsal builds 4.8 from an older commit in a worktree
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node scripts/rehearsal.mjs healthy
+  dies:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node scripts/rehearsal.mjs dies
