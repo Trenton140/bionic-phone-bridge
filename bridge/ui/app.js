@@ -14,7 +14,7 @@ const daysAgo = t => Math.round((dayStart(new Date()) - dayStart(new Date(t))) /
 const shortTime = t => { const d = daysAgo(t); return d < 1 ? clock(t) : d < 7 ? new Date(t).toLocaleDateString(undefined, { weekday: 'short' }) : new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
 const fullTime = t => daysAgo(t) < 1 ? clock(t) : new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const group = t => { const d = daysAgo(t); return d < 1 ? 'Today' : d < 2 ? 'Yesterday' : d < 7 ? 'This week' : d < 31 ? 'This month' : 'Earlier'; };
-const took = ms => ms < 1000 ? 'under 1 s' : ms < 60000 ? (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + ' s' : ms < 3600000 ? `${Math.floor(ms / 60000)} min ${Math.round(ms % 60000 / 1000)} s` : `${Math.floor(ms / 3600000)} h ${Math.round(ms % 3600000 / 60000)} min`;
+const took = ms => (ms = ms < 59500 ? ms : ms < 3570000 ? Math.round(ms / 1000) * 1000 : Math.round(ms / 60000) * 60000) < 1000 ? 'under 1 s' : ms < 60000 ? (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + ' s' : ms < 3600000 ? `${Math.floor(ms / 60000)} min ${Math.round(ms % 60000 / 1000)} s` : `${Math.floor(ms / 3600000)} h ${Math.round(ms % 3600000 / 60000)} min`;
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const button = (text, go, cls = 'btn') => { const b = el('button', cls, text); b.onclick = go; return b; };
 
@@ -60,7 +60,7 @@ function pcAbout(p) {
   if (s.online === false) return "Can't be reached";
   const m = s.model, bits = [m?.state === 'loaded' ? `${m.name} loaded` : m?.state === 'loading' ? `Loading ${m.name}` : `${m?.name ?? 'The model'} unloaded`];
   if (s.busy) bits[0] = `${m?.name ?? 'The model'} is working`;
-  if (s.gpu) bits.push(...(s.gpu.watts != null ? [`${s.gpu.watts} W`] : []), `${s.gpu.temp} °C`);
+  if (s.gpu) bits.push(...(s.gpu.watts != null ? [`${s.gpu.watts} W`] : []), ...(s.gpu.temp != null ? [`${s.gpu.temp} °C`] : []));
   if (s.battery) bits.push(`battery ${batteryWords(s.battery)}`);
   return bits.join(', ');
 }
@@ -216,8 +216,8 @@ function pcCard(box, inSheet) {
   else { say(bad ? `${name} is not loaded` : `${name} is unloaded`, bad || 'Memory is free for other things', bad && 'bad'); top.prepend(el('i', 'dot off')); top.append(button('Load', () => setModel('load'), 'btn main')); }
   const g = status?.gpu, r = status?.ram, stats = el(inSheet ? 'div' : 'button', 'stats');
   if (!inSheet) { stats.onclick = pcSheet; }
-  if (g?.watts != null) stats.append(stat('GPU power', g.watts, 'W', g.limit ? g.watts / g.limit : 0, .97, `Core ${g.temp} °C`, g.temp >= 85));
-  if (g) stats.append(stat('GPU memory', g.usedGB, `/ ${g.totalGB} GB`, g.usedGB / g.totalGB, .96, g.memTemp != null ? `Memory ${g.memTemp} °C` : '', g.memTemp >= 100));
+  if (g?.watts != null) stats.append(stat('GPU power', g.watts, 'W', g.limit ? g.watts / g.limit : 0, .97, g.temp != null ? `Core ${g.temp} °C` : '', g.temp >= 85));
+  if (g?.usedGB != null && g.totalGB) stats.append(stat('GPU memory', g.usedGB, `/ ${g.totalGB} GB`, g.usedGB / g.totalGB, .96, g.memTemp != null ? `Memory ${g.memTemp} °C` : '', g.memTemp >= 100));
   if (r) stats.append(stat('RAM', r.usedGB, `/ ${r.totalGB} GB`, r.usedGB / r.totalGB, .9, `${(r.totalGB - r.usedGB).toFixed(1)} GB free`));
   if (!inSheet) stats.setAttribute('aria-label', 'PC details. ' + [...stats.children].map(d => d.firstChild.textContent + ' ' + d.children[0].textContent).join(', '));
   box.replaceChildren(top, stats, ...(g?.fan ? [fanRow(g.fan, status.cpuFan)] : []), ...(status?.battery ? [batteryRow(status.battery)] : []), ...(status?.speed && (inSheet || status.speed.speed != null) ? [speedRow(status.speed, () => { if (!inSheet) return openSpeed(); closeThen(openSpeed); })] : []));
@@ -232,7 +232,7 @@ function drawPc() {
   if (sheet.open && sheetDraw === drawPcSheet) drawPcSheet(true);
   $('strip').hidden = !online || !status?.gpu && !status?.ram;
   const g = status?.gpu, r = status?.ram, bit = (a, b) => { const s = el('span', '', a + ' '); s.append(el('b', '', b)); return s; };
-  $('strip').replaceChildren(...(g ? [bit('GPU', g.watts != null ? g.watts + ' W' : g.temp + ' °C'), bit(status?.battery ? 'VRAM' : 'GPU memory', g.usedGB + ' GB')] : []), ...(r ? [bit('RAM', r.usedGB + ' GB')] : []), ...(status?.battery ? [stripBattery(status.battery)] : []));
+  $('strip').replaceChildren(...(g && (g.watts ?? g.temp) != null ? [bit('GPU', g.watts != null ? g.watts + ' W' : g.temp + ' °C')] : []), ...(g?.usedGB != null ? [bit(status?.battery ? 'VRAM' : 'GPU memory', g.usedGB + ' GB')] : []), ...(r ? [bit('RAM', r.usedGB + ' GB')] : []), ...(status?.battery ? [stripBattery(status.battery)] : []));
 }
 // A switch that lives on the PC. It only moves when the PC has confirmed it, and says so when that takes a moment.
 const flips = new Map(); // the ones that wait: name -> since when
@@ -249,7 +249,7 @@ function switchRow(name, words, on, set) {
 }
 function pcFacts() {
   const dl = el('dl', 'num'), add = (a, b) => dl.append(el('dt', '', a), el('dd', '', b)), g = status?.gpu, r = status?.ram;
-  if (g) { add('GPU load', g.use + '%'); add('GPU temperature', g.temp + ' °C'); if (g.memTemp != null) add('GPU memory temperature', g.memTemp + ' °C'); if (g.hotSpot != null) add('GPU hot spot', g.hotSpot + ' °C'); if (g.fan) { g.fan.all.forEach((rpm, i, a) => add(a.length > 1 ? `GPU fan ${i + 1}` : 'GPU fan', rpm.toLocaleString() + ' RPM')); if (g.fan.max) add('GPU fan maximum', g.fan.max.toLocaleString() + ' RPM'); } else if (g.fan === null) add('GPU fan', 'Not reported'); if (g.limit) add('GPU power limit', g.limit + ' W'); }
+  if (g) { if (g.use != null) add('GPU load', g.use + '%'); if (g.temp != null) add('GPU temperature', g.temp + ' °C'); if (g.memTemp != null) add('GPU memory temperature', g.memTemp + ' °C'); if (g.hotSpot != null) add('GPU hot spot', g.hotSpot + ' °C'); if (g.fan) { g.fan.all.forEach((rpm, i, a) => add(a.length > 1 ? `GPU fan ${i + 1}` : 'GPU fan', rpm.toLocaleString() + ' RPM')); if (g.fan.max) add('GPU fan maximum', g.fan.max.toLocaleString() + ' RPM'); } else if (g.fan === null) add('GPU fan', 'Not reported'); if (g.limit) add('GPU power limit', g.limit + ' W'); }
   if (status?.cpuFan != null) add('CPU fan', status.cpuFan.toLocaleString() + ' RPM');
   if (r) add('RAM free', (r.totalGB - r.usedGB).toFixed(1) + ' GB');
   if (open && used != null && status?.context && status.sized !== false) add('Context used', `${used.toLocaleString()} of ${status.context.toLocaleString()}`);
@@ -411,7 +411,7 @@ $('pick').onclick = async () => { swapTo = ''; pickNote = ''; pickPage = ''; ope
 // ---- speaking a message ----
 const voiceHelp = () => openSheet(() => fillSheet('Gemini voice typing', el('p', 'about', "Google's Gemini Transcribe 1 understands speech better than ordinary voice typing. It removes filler words and follows corrections as you speak."),
   el('p', 'about', "Your recordings go to Google. With a free key, Google may use them to improve its products. Your PC doesn't keep them."),
-  el('p', 'about', 'To turn it on, click the Bionic Phone icon next to the clock on your PC, choose Gemini key, and paste your own key from aistudio.google.com/apikey.')));
+  el('p', 'about', 'To turn it on, click the Bionic Phone icon next to the clock on your PC, choose Settings and then Add a Gemini key, and paste your own key from aistudio.google.com/apikey.')));
 let recording = null, recTimer = 0;
 const voiceWhy = { nokey: 'Gemini voice typing has no key yet.', badkey: 'Google refused the key. Save it again on your PC.', limit: "You've reached Google's limit for now. Try again later.", silent: "Didn't hear any words.", google: "Couldn't reach Gemini. Try again.", unsure: "Your PC didn't answer. Try again.", nolink: "Your PC can't be reached.", bad: "The recording couldn't be used." };
 // The voice meter: one bar for each moment, as tall as you were loud, moving left across the message box.
@@ -541,7 +541,7 @@ function drawList() {
 $('find').oninput = () => {
   drawList(); clearTimeout(searchTimer);
   const q = $('find').value.trim().toLowerCase();
-  if (q.length > 1) searchTimer = setTimeout(async () => { try { hits = { q, list: await get('/api/search?q=' + encodeURIComponent(q), { most: 45000 }) }; } catch { hits = { q, list: [], lost: true }; } if (!open) drawList(); }, 300);
+  if (q.length > 1) searchTimer = setTimeout(async () => { let now; try { now = { q, list: await get('/api/search?q=' + encodeURIComponent(q), { most: 45000 }) }; } catch { now = { q, list: [], lost: true }; } if ($('find').value.trim().toLowerCase() !== q) return; /* an older search that came in late */ hits = now; if (!open) drawList(); }, 300);
   else hits = q ? { q, list: [] } : null;
 };
 

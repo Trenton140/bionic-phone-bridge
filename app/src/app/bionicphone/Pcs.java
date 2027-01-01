@@ -13,6 +13,7 @@ import org.json.*;
 /** The computers this phone is paired with. Each one is known by its own certificate, so its address may change. */
 final class Pcs {
     static final class One {
+        String sealed = "";                            // the token as it is stored. Kept as it was, so a key store that fails for a moment can't cost the pairing
         String id, name, token;                        // id: the certificate's fingerprint
         int port = PORT;                               // the bridge port chosen at pairing (BIONIC_PHONE_PORT on the PC)
         String relay = "";                             // optional blind E2EE relay URL
@@ -22,7 +23,7 @@ final class Pcs {
         List<String> hosts = new ArrayList<>();        // newest first
         volatile String works;                         // the address that answered last, or "relay"
         JSONArray wake = new JSONArray();              // [{ mac, to }]: how to wake it
-        JSONObject json() throws JSONException { return base().put("token", seal(token)); } // seal() throws if the key store can't protect the token
+        JSONObject json() throws JSONException { if (sealed.isEmpty()) sealed = seal(token); return base().put("token", sealed == null ? "" : sealed); } // seal() throws if the key store can't protect the token
         JSONObject jsonWithoutToken() throws JSONException { return base().put("token", ""); } // used only when the token can't be protected: keep the entry, store no token, re-pair needed
         private JSONObject base() throws JSONException { return new JSONObject().put("id", id).put("name", name).put("port", port).put("relay", relay == null ? "" : relay).put("mailbox", mailbox).put("relayNext", relayNext).put("mailboxNext", mailboxNext).put("relayPrev", relayPrev).put("hosts", new JSONArray(hosts)).put("wake", wake); }
     }
@@ -78,7 +79,7 @@ final class Pcs {
                     JSONObject o = a.getJSONObject(i);
                     One p = new One();
                     String rawTok = o.getString("token");
-                    p.id = o.getString("id"); p.name = o.getString("name"); p.token = unseal(rawTok);
+                    p.id = o.getString("id"); p.name = o.getString("name"); p.token = unseal(rawTok); if (rawTok.startsWith(ENC_PREFIX)) p.sealed = rawTok;
                     if (!rawTok.startsWith(ENC_PREFIX) && !p.token.isEmpty()) needSave = true;
                     int savedPort = o.optInt("port", PORT); if (savedPort >= 1 && savedPort <= 65535) p.port = savedPort; // paired with an older version: default port
                     String savedRelay = Relay.normalize(o.optString("relay", ""));

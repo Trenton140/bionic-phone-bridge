@@ -219,7 +219,7 @@ async function pcAnswers(list, spoken, add, signal) {
 async function pcSays(list, spoken, add, signal) {
   let r;
   const h = typeof proxyHeaders === 'function' ? proxyHeaders({ 'content-type': 'application/json' }) : { 'content-type': 'application/json' };
-  try { r = await fetch('/api/talk', { method: 'POST', headers: h, body: JSON.stringify({ items: list.map(({ who, text }) => ({ who, text })), spoken }), signal }); } catch (e) { if (signal.aborted) return; throw new Error('nolink'); }
+  try { r = await fetch('/api/talk', { method: 'POST', headers: h, body: JSON.stringify({ items: list.slice(-300).map(({ who, text }) => ({ who, text })), spoken }), signal }); } catch (e) { if (signal.aborted) return; throw new Error('nolink'); }
   if (r.status === 404 || r.status === 405) throw new Error('oldpc');
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? 'failed');
   const read = r.body.getReader(), d = new TextDecoder(); let rest = '';

@@ -656,7 +656,7 @@ const readBody = (req, most = 40000, timeoutMs = 30000) => new Promise((ok, no) 
   timer.unref?.();
   req.setEncoding('utf8');
   req.on('data', d => { b += d; if (b.length > most) { finish(no, new Error('too big')); req.destroy(); } });
-  req.on('end', () => { try { finish(ok, JSON.parse(b)); } catch (e) { finish(no, e); } });
+  req.on('end', () => { let v = null; try { v = JSON.parse(b); } catch { /* not JSON */ } v && typeof v === 'object' ? finish(ok, v) : finish(no, Object.assign(new Error('not a request'), { code: 'bad' })); });
   req.on('error', e => finish(no, e));
   req.on('aborted', () => finish(no, new Error('cut off')));
 });
@@ -859,7 +859,10 @@ const handleRequest = async (req, res, viaTunnel) => {
       if (typeof nonce !== 'string' || !/^[a-f0-9]{32}$/.test(nonce) || !pairNonces.has(nonce) || Date.now() - pairNonces.get(nonce) > 600000) return send(res, 400, { error: 'bad' });
       pairNonces.delete(nonce);
       if (++p.tries >= 5 && p === backup) { p.tries = 0; p.wait = Date.now() + 600000; }
-      if (!same(given, proof(p, 'phone', nonce))) return send(res, 403, { error: 'code' });
+      if (!same(given, proof(p, 'phone', nonce))) {
+        if (p === pairing && p.tries >= 5) { console.log(`${new Date().toLocaleTimeString()}  Five wrong tries: that pairing code no longer works.`); tell({ codeUsed: true }); } // the window then shows a new one
+        return send(res, 403, { error: 'code' });
+      }
       const token = crypto.randomBytes(32).toString('hex');
       const called = typeof name === 'string' && name.replace(/[<>\p{Cc}]/gu, '').trim().slice(0, 40) || 'Phone';
       phones.push({ id: crypto.randomBytes(4).toString('hex'), hash: sha(token), name: called, added: Date.now(), seen: Date.now() });
@@ -918,10 +921,11 @@ const handleRequest = async (req, res, viaTunnel) => {
         return res.headersSent ? res.end() : send(res, 409, { error: 'silent' });
       }
       if (url.pathname === '/api/addons') { // skills and MCP connections
+        if (!addons.mayChange(action, on, viaTunnel, mayApprove(viaTunnel))) return send(res, 403, { error: 'answersoff' });
         try {
           if (action === 'skill' && typeof id === 'string' && typeof on === 'boolean') { await addons.setSkill(id, on); return send(res, 200, { ok: true, ...addons.list() }); }
-          if (action === 'mcp' && typeof id === 'string' && typeof on === 'boolean') { if (on && !mayApprove(viaTunnel)) return send(res, 403, { error: 'answersoff' }); const said = await addons.setConnection(id, on); return send(res, 200, { ok: true, said, ...addons.list() }); }
-          if (action === 'add-mcp' && typeof name === 'string' && name.trim() && name.length <= 60 && typeof value === 'string' && value.length <= 500 && /^https?:\/\/[^\s"<>]+$/i.test(value)) { if (!mayApprove(viaTunnel)) return send(res, 403, { error: 'answersoff' }); const r = await addons.addConnection(name.trim(), value.trim()); console.log(`${new Date().toLocaleTimeString()}  An MCP connection was added from your phone`); return send(res, 200, { ok: true, said: r.said, ...addons.list() }); }
+          if (action === 'mcp' && typeof id === 'string' && typeof on === 'boolean') { const said = await addons.setConnection(id, on); return send(res, 200, { ok: true, said, ...addons.list() }); }
+          if (action === 'add-mcp' && typeof name === 'string' && name.trim() && name.length <= 60 && typeof value === 'string' && value.length <= 500 && /^https?:\/\/[^\s"<>]+$/i.test(value)) { const r = await addons.addConnection(name.trim(), value.trim()); console.log(`${new Date().toLocaleTimeString()}  An MCP connection was added from your phone`); return send(res, 200, { ok: true, said: r.said, ...addons.list() }); }
           if (action === 'remove-mcp' && typeof id === 'string') { await addons.removeConnection(id); return send(res, 200, { ok: true, ...addons.list() }); }
         } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
         return send(res, 400, { error: 'bad' });
@@ -1010,8 +1014,8 @@ const handleRequest = async (req, res, viaTunnel) => {
         if (action !== 'send') return send(res, 400, { error: 'bad' });
         const m = outbox.take(key);
         if (!m) return send(res, 409, { error: 'gone' });
-        if (isId(project) && isId(id) && workingNow(project, id)) { // "Send now" stops the model first
-          try { await stopChat(project, id); } catch (e) { if (e.code !== 'notrunning') { outbox.settle(m, false); return send(res, 409, { error: e.code ?? 'failed' }); } }
+        if (workingNow(m.project, m.id)) { // "Send now" stops the model first, in the chat that the message is for
+          try { await stopChat(m.project, m.id); } catch (e) { if (e.code !== 'notrunning') { outbox.settle(m, false); return send(res, 409, { error: e.code ?? 'failed' }); } }
         }
         m.viaTunnel = viaTunnel; // the origin that matters is where THIS request came from: a message refused from away is sent on once a home request delivers it, and a home-queued message sent on from away is gated
         let r; try { r = await sendNow(m); } catch (e) { outbox.settle(m, false); outbox.hold(m.id, 'failed'); throw e; }
@@ -1176,7 +1180,7 @@ const handleRequest = async (req, res, viaTunnel) => {
   } catch (e) {
     console.error(new Date().toISOString(), req.method, String(req.url).split('?')[0], e.message);
     if (e.code === 'bionicdata') bionicData = true;
-    if (!res.headersSent) send(res, e.code === 'bionicdata' ? 503 : 500, { error: e.code === 'bionicdata' ? 'bionicdata' : 'error' });
+    if (!res.headersSent) send(res, e.code === 'bionicdata' ? 503 : e.code === 'bad' ? 400 : 500, { error: ['bionicdata', 'bad'].includes(e.code) ? e.code : 'error' });
   }
 };
 // Two listeners share one handler. The LAN/direct one is never trusted as the relay; the loopback one only the tunnel reaches, so the relay flag can't be forged by a smuggled request.

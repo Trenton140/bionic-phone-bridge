@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 process.env.BIONIC_PHONE_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'bp-check-'));
-const { keptOut } = await import('./check.mjs');
+const { keptOut, asReport } = await import('./check.mjs');
 const PRIVATE = 2, PUBLIC = 4, ALL = 0x7fffffff;
 const win = more => ({ on: true, guard: true, nets: 1, public: ['Home'], cover: 1 | PRIVATE, ...more });
 
@@ -23,4 +23,12 @@ test('nothing is said when phones can connect', () => {
 });
 test('no answer from Windows is not a complaint', () => {
   for (const w of [null, undefined, {}, { on: true }]) assert.equal(keptOut(w), false);
+});
+test('a bug report has no network name, folder or address in it', () => {
+  const r = asReport({ version: '1', bionic: null, node: 'v24', list: [
+    { state: 'bad', title: 'Your network', text: 'Windows treats your network "MyHouse" as a public place.', safe: 'Windows treats the network as a public place.' },
+    { state: 'bad', title: 'Settings folder', text: "can't save in C:\\Users\\someone\\data", safe: "The bridge can't save its settings." },
+    { state: 'ok', title: 'Network', text: 'This PC is at 192.168.1.20.' }] });
+  assert.doesNotMatch(r, /MyHouse|someone|192\.168/);
+  assert.match(r, /as a public place/);
 });
