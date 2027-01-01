@@ -139,9 +139,13 @@ machine.relayOld = oldRelay; machine.relay = newRelay; machine.relayConfirmed = 
 writeJsonAtomic(path.join(DATA, 'machine.json'), machine);
 say('Set the relay lines (old relay kept for the phone; new address is the target).');
 
-// Install the new version into the same program folder (/nofirewall: the 4.8 rule already exists).
-const ins = spawnSync(SETUP, ['/quiet', '/nofirewall'], { encoding: 'utf8', timeout: 5 * 60 * 1000 });
-if (ins.status !== 0) say('The installer reported a problem (' + (ins.status) + '); the watchdog will restore 4.8 if the new version does not come up.');
+// Install the new version into the same program folder (/nofirewall: the 4.8 rule already exists). --install-cmd is a
+// test-only seam the prompt never uses; the real run goes straight to the installer.
+const installCmd = arg('--install-cmd');
+let installStatus;
+if (installCmd) installStatus = runCmd(installCmd, REPO, 5 * 60 * 1000).ok ? 0 : 1;
+else installStatus = spawnSync(SETUP, ['/quiet', '/nofirewall'], { encoding: 'utf8', timeout: 5 * 60 * 1000 }).status;
+if (installStatus !== 0) say('The installer reported a problem (' + installStatus + '); the watchdog will restore 4.8 if the new version does not come up.');
 else say('Installed the new version.');
 
 // Wait for the new bridge to come up and report healthy on the old relay.

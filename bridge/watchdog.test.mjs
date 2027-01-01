@@ -232,3 +232,21 @@ test('cancelUpgrade disarms: the task is removed and the marker, pointer and cop
   assert.equal(pending(s.dataDir), false, 'nothing is pending after cancel');
   assert.equal(fs.existsSync(s.copyDir), false, 'the rollback copy is gone');
 });
+
+test('rollback reverts the relay lines but keeps relayHome/relayMove; a second arm starts cleanly', () => {
+  const s = scene(); arm(s); // marker.relay = 'wss://old.example'
+  fs.writeFileSync(path.join(s.dataDir, 'machine.json'), JSON.stringify({ relay: 'wss://new.example', relayOld: 'wss://old.example', relayConfirmed: ['p1'], relayHome: ['p1'], relayMove: 'to-new', name: 'PC' }));
+  setHealthy(s);
+  const r = runToEnd(s.supervisorDir, Date.now() + 10 * 60 * 1000, mockOps(s));
+  assert.equal(r.restored, true, 'it rolled back');
+  const mc = JSON.parse(fs.readFileSync(path.join(s.dataDir, 'machine.json'), 'utf8'));
+  assert.equal(mc.relay, 'wss://old.example', 'relay reverted');
+  assert.equal(mc.relayOld, '', 'relayOld cleared');
+  assert.deepEqual(mc.relayConfirmed, [], 'relayConfirmed cleared');
+  assert.deepEqual(mc.relayHome, ['p1'], 'relayHome preserved across the rollback');
+  assert.equal(mc.relayMove, 'to-new', 'relayMove preserved across the rollback');
+  const s2 = { ...s, copyDir: profileDir(), supervisorDir: profileDir() };
+  const again = armUpgrade({ dataDir: s2.dataDir, programDir: s2.programDir, copyDir: s2.copyDir, supervisorDir: s2.supervisorDir, nodeExe: s2.nodeExe, pcDeadlineMs: 1000, phoneDeadlineMs: 5000, prevVersion: '4.8' });
+  assert.ok(again.taskName, 'the second arm returned a task name');
+  assert.equal(pending(s2.dataDir), true, 'the second arm is pending and ready');
+});
