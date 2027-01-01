@@ -1,13 +1,15 @@
 // One command to move THIS PC to the new bridge from away, unattended. Antigravity runs it after the tests pass; it
-// improvises nothing on the running bridge. It pushes and publishes nothing and writes no relay address, key or token
-// into the repo or the report. Windows only.
+// improvises nothing on the running bridge. It writes no relay address, key or token into the repo or the report, and
+// pushes nothing to git (it does deploy the new relay worker to Cloudflare, under a new name). Windows only.
 //
-//   node scripts/switch.mjs --new-name <new-worker-name> [--baseline <commit>] [--deploy]
+//   node scripts/switch.mjs --new-name <new-worker-name> --deploy [--baseline <commit>]
 //
 // Only the NEW worker's name is given; the address is built from the subdomain already in machine.json, so no relay
-// address passes through the prompt. Order: every check that can fail runs BEFORE the watchdog is armed; arming is the
-// last thing before the running bridge is stopped (the 10-minute PC window starts there). If a step fails after arming
-// but before the new version is up, the arming is undone so a healthy 4.8 is never rolled back.
+// address passes through the prompt. Order (S25): every check that can fail runs first; then the NEW relay is deployed
+// while 4.8 still runs untouched (if that can't be done the PC step goes on anyway, and the report names the worker to
+// deploy later); it stops before arming only if the relay it is KEEPING is down, or the new host equals the old. Then
+// the watchdog is armed and the PC switched. If a step fails after arming, the arming is undone or the watchdog
+// restores 4.8, so a healthy 4.8 is never left rolled back.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -107,7 +109,31 @@ say('The new installer is present.');
 if (!health(oldRelay)) stop('the current relay did not answer /health, so I am not changing anything');
 say('The current relay answered /health.');
 
-// 7. The upgrade folders must be new and empty.
+// 7. NEW RELAY FIRST (S25): try to put the new worker up BEFORE touching the PC, while 4.8 still runs. The audit proved
+// the PC step is safe even if the new relay is not up yet (the 4.8 phone keeps the old relay; the new app moves once
+// the relay is there), so if the deploy can't be done, say which reason and GO ON with the PC step. --relay-base
+// (test) means the new relay is already provided, so no wrangler.
+let relayUp = false;
+if (relayBase) {
+  relayUp = health(newRelay);
+  say(relayUp ? 'The new relay is up.' : 'The new relay did not answer; going on with the PC step.');
+} else if (!process.argv.includes('--deploy')) {
+  say('No --deploy given, so the new relay was not put up; going on with the PC step.');
+} else if (!wranglerSignedIn()) {
+  say('This PC is not signed in to Cloudflare, so the new relay was not put up; going on with the PC step.');
+} else if (!runCmd(`npx wrangler deploy --name ${newName}`, RELAY_DIR, 3 * 60 * 1000).ok) {
+  say('The new relay deploy did not succeed; going on with the PC step.');
+} else {
+  say('Deployed the new relay worker under its new name (the old worker is untouched).');
+  for (let i = 0; i < 24; i++) { if (health(newRelay)) { relayUp = true; break; } sleep(5000); } // a fresh worker can be slow
+  say(relayUp ? 'The new relay answered /health.' : 'The new relay did not answer /health in time; going on with the PC step.');
+}
+if (!relayUp && newName) say(`IMPORTANT: the new relay is not up. Later, deploy a Cloudflare worker named exactly "${newName}" (that name, no other), or the phone can never move to it.`);
+// Stop only if the relay we are KEEPING is down (the same-host case was already refused above).
+if (!health(oldRelay)) stop('the old relay stopped answering /health; nothing changed on the PC');
+say('The old relay still answers /health.');
+
+// 8. The upgrade folders must be new and empty.
 const upgradeRoot = path.join(LOCALAPPDATA, 'Bionic Phone Bridge', 'upgrade');
 const copyDir = path.join(upgradeRoot, 'rollback-copy');
 const supervisorDir = path.join(upgradeRoot, 'supervisor');
@@ -167,21 +193,8 @@ try {
   for (let i = 0; i < HEALTH_TRIES; i++) { if (countUnder(PROGRAM) > 0 && healthyOnOldRelay()) { healthy = true; break; } sleep(HEALTH_GAP_MS); }
   if (!healthy) { say('The new version did not come up healthy in time. The watchdog restores 4.8 on its own within about ten minutes; nothing for you to do.'); printReport(); process.exit(0); }
   say('The new version is running and healthy on the PC, with the old relay up.');
-
-  // Deploy the new worker, only if wrangler is already signed in (point 2). Never sign in or wait for input here.
-  if (process.argv.includes('--deploy')) {
-    if (!wranglerSignedIn()) say('Wrangler is not signed in, so the new relay was NOT deployed. The phone stays on the old relay; deploy it later.');
-    else {
-      const dep = runCmd(`npx wrangler deploy --name ${newName || 'relay'}`, RELAY_DIR, 3 * 60 * 1000);
-      if (dep.ok) {
-        say('Deployed the new relay worker under its new name (the old worker is untouched).');
-        say(health(newRelay) ? 'The new relay answered /health.' : 'The new relay did not answer /health yet; the phone stays on the old relay.');
-        say(health(oldRelay) ? 'The old relay still answers /health.' : 'Warning: the old relay stopped answering /health.');
-      } else say('The new-relay deploy did not succeed; the phone stays on the old relay.');
-    }
-  } else {
-    say(health(oldRelay) ? 'The old relay still answers /health (the phone keeps working).' : 'Warning: the old relay stopped answering /health.');
-  }
+  say(health(newRelay) ? 'The new relay still answers /health.' : 'Warning: the new relay stopped answering /health.');
+  say(health(oldRelay) ? 'The old relay still answers /health (the phone keeps working).' : 'Warning: the old relay stopped answering /health.');
 
   say('On the phone: open the app once within the next 90 minutes, on any network. Your current app is enough; that one answer tells the PC the switch is healthy. If it never hears from the phone, the PC returns to the old version on its own.');
   printReport();
