@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 // Buttons and labels, by their English words.
-export const WORDS = ['Send', 'New Chat', 'Show more', 'Rollback and Edit', 'Rollback', 'Fork', 'Continue', 'Interrupted', 'Interrupt', 'Stop', 'Shell mode', 'Ask every time', 'Auto Review', 'Allow all', 'Off', 'On', 'Low', 'Medium', 'High', 'Extra high', 'Submit', 'Yes', 'No', 'Cancel', 'Choose a model', 'Model', 'Local', 'Remote', 'Remove image', 'Remove file', 'Remove file attachment', 'Rollback to this message?', 'Projects and chats', 'Enable this skill', 'Web address', 'Add MCP', 'Remove MCP', 'Remove'];
+export const WORDS = ['Send', 'New Chat', 'Show more', 'Rollback and Edit', 'Rollback', 'Fork', 'Continue', 'Interrupted', 'Interrupt', 'Stop', 'Shell mode', 'Ask every time', 'Auto Review', 'Allow all', 'Off', 'On', 'Low', 'Medium', 'High', 'Extra high', 'Submit', 'Yes', 'Allow', 'No', 'Cancel', 'Choose a model', 'Model', 'Local', 'Remote', 'Remove image', 'Remove file', 'Remove file attachment', 'Rollback to this message?', 'Projects and chats', 'Enable this skill', 'Web address', 'Add MCP', 'Remove MCP', 'Remove'];
 // Sentences with something filled in. {} stands for that part.
 const LINES = { create: 'Create session in {}', reading: 'Processing prompt {}', readingPlain: 'Processing prompt', run: 'Do you want to run {}?', model: 'Model: {}', no: 'No, tell the agent to do something else', more: 'More actions for {}', turnOn: 'Turn on {}', turnOff: 'Turn off {}' };
 const LEVELS = ['Off', 'On', 'Low', 'Medium', 'High', 'Extra high'], SHELL = ['Off', 'Ask every time', 'Auto Review', 'Allow all'];

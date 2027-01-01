@@ -12,18 +12,23 @@ const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').m
 const WINDOWS = port => `$ErrorActionPreference='SilentlyContinue'
 $node='${process.execPath.replaceAll("'", "''")}'
 $fw=New-Object -ComObject HNetCfg.FwPolicy2
-$allow=0;$block=@()
+$allow=0;$cover=0;$block=@()
 foreach($r in $fw.Rules){ if(-not $r.Enabled -or $r.Direction -ne 1){continue}; $app=[Environment]::ExpandEnvironmentVariables([string]$r.ApplicationName); if($app -and $app -ne $node){continue}; $ports=[string]$r.LocalPorts
- if($r.Action -eq 1){ if(($r.Protocol -in 6,256) -and ($ports -in '','*' -or ($ports -split ',') -contains '${port}') -and ($app -or $ports -notin '','*')){$allow++} }
+ if($r.Action -eq 1){ if(($r.Protocol -in 6,256) -and ($ports -in '','*' -or ($ports -split ',') -contains '${port}') -and ($app -or $ports -notin '','*')){$allow++;$cover=$cover -bor [int]$r.Profiles} }
  elseif($app){$block+=[string]$r.Name} }
 $on=($fw.FirewallEnabled(1) -or $fw.FirewallEnabled(2) -or $fw.FirewallEnabled(4))
+$routes=@(Get-NetRoute -DestinationPrefix '0.0.0.0/0' | ForEach-Object { $_.InterfaceIndex }); $cards=@(Get-NetAdapter -Physical | ForEach-Object { $_.InterfaceIndex })
+$nets=@(Get-NetConnectionProfile | Where-Object { $routes -contains $_.InterfaceIndex -and $cards -contains $_.InterfaceIndex })
+$public=@($nets | Where-Object { [int]$_.NetworkCategory -eq 0 } | ForEach-Object { [string]$_.Name })
 $shut=($fw.BlockAllInboundTraffic(1) -and $fw.BlockAllInboundTraffic(2))
 $sleep=-1; $q=powercfg /query SCHEME_CURRENT SUB_SLEEP STANDBYIDLE; $h=[regex]::Matches(($q -join ' '),'0x([0-9a-fA-F]{8})'); if($h.Count -ge 2){$sleep=[Convert]::ToInt64($h[$h.Count-2].Groups[1].Value,16)}
 $armed=@(powercfg /devicequery wake_armed)
 $wired=@(Get-NetAdapter -Physical | Where-Object { $_.Status -eq 'Up' -and $_.MediaType -eq '802.3' } | ForEach-Object { $_.InterfaceDescription })
 $fast=(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power').HiberbootEnabled
-@{allow=$allow;block=$block;on=$on;shut=$shut;sleep=$sleep;wired=$wired;wakes=@($wired | Where-Object { $armed -contains $_ }).Count;fast=$fast} | ConvertTo-Json -Compress`;
+@{allow=$allow;cover=$cover;guard=$fw.FirewallEnabled(4);nets=$nets.Count;public=$public;block=$block;on=$on;shut=$shut;sleep=$sleep;wired=$wired;wakes=@($wired | Where-Object { $armed -contains $_ }).Count;fast=$fast} | ConvertTo-Json -Compress`;
 
+/** True when every network card here is on a network that Windows calls public, and no rule lets phones in there. New home networks start out as public. */
+export const keptOut = win => !!win?.on && win.guard !== false && win.public?.length > 0 && win.public.length >= (win.nets ?? 1) && !((win.cover ?? 0) & 4);
 export async function checkSetup({ port = 8788, addresses = [], phones = 0, bionicData = false, lan = true } = {}) {
   const out = [], add = (id, state, title, text, act) => out.push({ id, state, title, text, ...(act ? { act } : {}) });
   const [exe, now, version, win] = await Promise.all([findBionic(true), bionicNow(), bionicVersion(), shell(WINDOWS(port), 45000).then(t => { try { return JSON.parse(t); } catch { return null; } }), look()]);
@@ -63,6 +68,7 @@ export async function checkSetup({ port = 8788, addresses = [], phones = 0, bion
   else if (win.shut) add('firewall', 'bad', 'Windows Firewall', 'Windows blocks all incoming connections. Turn off "Block all incoming connections" in Windows Security, under Firewall.');
   else if (win.block?.length) add('firewall', 'bad', 'Windows Firewall', 'A Windows rule blocks the bridge. This happens when someone chose Cancel in a Windows firewall message.', 'firewall');
   else if (win.on && !win.allow) add('firewall', 'bad', 'Windows Firewall', "Windows doesn't let phones reach the bridge yet.", 'firewall');
+  else if (keptOut(win)) add('firewall', 'bad', 'Your network', `Windows treats your network${win.public[0] ? ` "${win.public[0]}"` : ''} as a public place, so phones on it can't connect. Is it your home, or another network you trust? Then make it private. Never do that in a cafe or hotel.`, 'network');
   else add('firewall', 'ok', 'Windows Firewall', 'Phones on your network can reach the bridge.');
   add('phones', phones ? 'ok' : 'warn', 'Phones', phones ? `${phones === 1 ? 'One phone is' : phones + ' phones are'} paired.` : 'No phone is paired yet.', phones ? undefined : 'pair');
   // ---- staying reachable

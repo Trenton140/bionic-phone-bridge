@@ -45,26 +45,31 @@ export function listFolder(root, asked) {
 }
 
 // ---- a web page with its styles, scripts and pictures built in, so it works as a single file ----
-const LIMIT = 40e6;
+// The file can come from anywhere, so every pattern here takes time in line with its length, and there is a limit to how much is looked up and built in.
+const LIMIT = 40e6, REFS = 2000;
+export const PAGE_MOST = 5e6; // a larger page is shown as it is
 export function onePage(root, file) {
-  let total = file.size;
+  if (file.size > PAGE_MOST) return fs.readFileSync(file.full, 'utf8');
+  let total = file.size, refs = 0; const looked = new Map();
   const local = (from, ref) => {
-    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(ref)) return null; // on the web, or already built in
-    const clean = ref.replace(/[?#].*$/, ''), f = findFile(root, path.join(path.dirname(from), clean)) ?? (clean.startsWith('/') ? findFile(root, path.join(path.dirname(file.full), clean)) : null);
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(ref) || ref.length > 1000 || ++refs > REFS) return null; // on the web, already built in, or too much
+    const clean = ref.replace(/[?#].*$/, ''), at = path.join(path.dirname(from), clean);
+    if (!looked.has(at)) looked.set(at, findFile(root, at) ?? (clean.startsWith('/') ? findFile(root, path.join(path.dirname(file.full), clean)) : null));
+    const f = looked.get(at);
     if (!f || (total += f.size) > LIMIT) return null;
     return f;
   };
   const data = f => `data:${typeOf(f.full)};base64,${fs.readFileSync(f.full).toString('base64')}`;
-  const css = (text, from) => text.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (all, q, ref) => { const f = local(from, ref); return f ? `url("${data(f)}")` : all; });
+  const css = (text, from) => text.replace(/url\(\s{0,20}(?:"([^"\n]{1,1000})"|'([^'\n]{1,1000})'|([^'"()\s]{1,1000}))\s{0,20}\)/gi, (all, a, b, c) => { const f = local(from, a ?? b ?? c); return f ? `url("${data(f)}")` : all; });
   const attr = (tag, name) => new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag)?.slice(1).find(v => v != null);
   const last = []; // scripts marked "defer" run once the page is read, so they go at its end
   const page = fs.readFileSync(file.full, 'utf8')
-    .replace(/<link\b[^>]*>/gi, tag => {
+    .replace(/<link\b[^<>]*>/gi, tag => {
       const f = attr(tag, 'href') && local(file.full, attr(tag, 'href'));
       if (!f) return tag;
       return /stylesheet/i.test(attr(tag, 'rel') ?? '') ? `<style>\n${css(fs.readFileSync(f.full, 'utf8'), f.full).replace(/<\/style/gi, '<\\/style')}\n</style>` : tag.replace(/(\bhref\s*=\s*)(?:"[^"]*"|'[^']*')/i, (_, k) => `${k}"${data(f)}"`);
     })
-    .replace(/<script\b([^>]*)>\s*<\/script>/gi, (tag, rest) => {
+    .replace(/<script\b([^<>]*)>\s*<\/script>/gi, (tag, rest) => {
       const src = attr(tag, 'src'), f = src && local(file.full, src);
       if (!f) return tag;
       const code = fs.readFileSync(f.full, 'utf8').replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--');
@@ -73,7 +78,7 @@ export function onePage(root, file) {
       last.push(built);
       return '';
     })
-    .replace(/<(?:img|source|video|audio)\b[^>]*>/gi, tag => tag.replace(/\b(src|poster)\s*=\s*(["'])([^"']+)\2/gi, (all, name, q, ref) => { const f = local(file.full, ref); return f ? `${name}="${data(f)}"` : all; }));
+    .replace(/<(?:img|source|video|audio)\b[^<>]*>/gi, tag => tag.replace(/\b(src|poster)\s*=\s*(["'])([^"']+)\2/gi, (all, name, q, ref) => { const f = local(file.full, ref); return f ? `${name}="${data(f)}"` : all; }));
   const end = page.toLowerCase().lastIndexOf('</body>');
   return !last.length ? page : end < 0 ? page + last.join('\n') : page.slice(0, end) + last.join('\n') + page.slice(end);
 }

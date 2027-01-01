@@ -22,6 +22,7 @@ const vCsFile = match('tray/Version.cs', /AssemblyFileVersion\("([^"]+)"\)/, 'As
 const vCsInfo = match('tray/Version.cs', /AssemblyInformationalVersion\("([^"]+)"\)/, 'AssemblyInformationalVersion');
 const vManifest = match('tray/app.manifest', /<assemblyIdentity[^>]*version="([^"]+)"/, 'assemblyIdentity version');
 const vAndroid = match('app/AndroidManifest.xml', /android:versionName="([^"]+)"/, 'android:versionName');
+const vApp = match('app/src/app/bionicphone/MainActivity.java', /static final String VERSION = "([^"]+)"/, 'VERSION');
 
 const norm = v => v ? v.replace(/\.0\.0$/, '') : v;
 const pad4 = v => { const p = v.split('.'); while (p.length < 4) p.push('0'); return p.join('.'); };
@@ -32,6 +33,7 @@ for (const [label, got, exp] of [
   ['tray/Version.cs AssemblyFileVersion', vCsFile, expected4],
   ['tray/app.manifest version', vManifest, expected4],
   ['app/AndroidManifest.xml versionName', norm(vAndroid), norm(vBridge)],
+  ['MainActivity.java VERSION', vApp, vBridge],
 ]) {
   if (got && exp && got !== exp) fail(`${label} is "${got}", expected "${exp}"`);
 }

@@ -22,9 +22,26 @@ Tray program  --starts it, JSON lines--^              -->  LM Studio (loading mo
 | `bridge/local-voice.mjs`, `voice-worker.mjs`, `phonon/` | The voices that run on the PC |
 | `bridge/carryon.mjs` | Sends "carry on" once when a chat was cut off because it was full. Off, unless `settings.json` in the data folder has `"carryOn": true` |
 | `bridge/cert.mjs`, `qr.mjs`, `paths.mjs` | The certificate, QR codes, where files are |
-| `bridge/ui` | The app's screens. `more.js`: chats on the phone. `talk.js`: voice |
+| `bridge/ui` | The app's screens. `net.js`: asking the PC, also over a bad connection. `more.js`: chats on the phone. `talk.js`: voice |
+| `bridge/flow.test.mjs` | The screens against a pretend computer that is slow, silent or gone |
 | `tray` | The program next to the clock (`Tray.cs` and others) and the installer (`Setup.cs`) |
 | `app` | The Android app |
+
+## What the screens promise
+
+Keep these when you change something:
+
+- A message is stored on the phone before it is sent, and only removed when the PC confirmed it. Each one has a key, and the PC takes a key once, so it is always safe to send it again. The key is written down before the message goes out. After a stop halfway the PC answers "unsure", and only the person decides.
+- When the PC refuses a message, it is kept with the reason and what to do. It is never tried again by itself.
+- An answer to a question fits one appearance of that question. `readAsk` marks each one, and the mark is part of the key. The mark also changes when something is added to the chat. Every press goes to a button inside that question, never to one beside it, in another question, or in the message box, and no key is ever pressed. Submit is pressed only when the chosen answer, and no other, is selected. When any of this can't be shown, nothing is pressed.
+- What waits for a computer goes to that computer only, and asks first after a day. The page of another computer can't change it: `askChat` in the app asks before it is moved or deleted.
+- Nothing looks done before the PC said so: messages, answers to questions, and switches.
+- A request counts as lost when it is silent for too long, not when it takes long. `patience()` in `net.js` sets how long, from how fast the line has been.
+- Loading signs come after 0.4 seconds and are never there for a minimum time, so a fast connection doesn't flicker or wait.
+- Everything that can fail has a way to try again.
+- The phone takes a relay address and mailbox only from the PC's own answer inside the encrypted connection, and goes over to them once a whole answer came that way (`Pcs.relays`, `Relay.look`). The PC closes the old relay only when each phone gave back a word from such an answer and was then reached directly once (`relaymove.mjs`).
+- The PC's screens also run in the Android app of 4.8. What that app doesn't have (`keepFile`, `keptFile`, `keepOnly`, `askChat`, `pairAgain`) is always asked for first.
+- Through the relay, a request that may have arrived is only repeated when that does no harm (`Relay.repeats`).
 
 ## Run it from the source
 
@@ -39,7 +56,7 @@ node bridge\bridge.mjs
 
 The app uses port 8788, unless the QR code or the computer's answer on the network names another. You can also type it, as in `192.168.1.20:8789`. For an emulator: `adb reverse tcp:8789 tcp:8789`, then pair with the address `127.0.0.1:8789`.
 
-`node bridge\check.mjs` prints the setup check. `node --test bridge\qr.test.mjs` tests the QR code.
+`node bridge\check.mjs` prints the setup check. `node --test bridge\*.test.mjs` tests the QR code.
 
 ## Build the installer
 

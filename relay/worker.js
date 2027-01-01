@@ -3,7 +3,8 @@
 // Deploy with: cd relay && npx wrangler deploy
 // It never sees pairing tokens, chats, files, or keys: only SHA-256 auth hashes and opaque ciphertext.
 
-const MAX_PHONES = 8;        // authenticated phones
+const MAX_PHONES = 32;       // authenticated phone connections (S15: the per-phone cap does the real work; 8 was too few for 3 phones x 3)
+const PER_PHONE = 3;         // connections one phone may hold, so it can't use up the others' slots
 const MAX_PENDING = 16;      // sockets still waiting to authenticate
 const AUTH_TIMEOUT_MS = 10000; // close a socket that never authenticates
 const CLEANUP_MS = 600000;   // sweep an idle mailbox so its secret doesn't linger
@@ -57,8 +58,9 @@ export class Mailbox {
     let pending = 0, phones = 0;
     for (const w of this.state.getWebSockets('phone')) {
       const a = w.deserializeAttachment();
-      if (a && !a.authed) {
-        if (now - (a.at || 0) >= AUTH_TIMEOUT_MS) { try { w.close(4408, 'auth timeout'); } catch { /* ignore */ } continue; }
+      if (!a || a.gone) continue;
+      if (!a.authed) {
+        if (now - (a.at || 0) >= AUTH_TIMEOUT_MS) { this.drop(w, 4408, 'auth timeout'); continue; }
         pending++;
       }
       phones++;
@@ -66,19 +68,29 @@ export class Mailbox {
     let pcPending = 0, pcs = 0;
     for (const w of this.state.getWebSockets('pc')) {
       const a = w.deserializeAttachment();
-      if (a && !a.registered) {
-        if (now - (a.at || 0) >= AUTH_TIMEOUT_MS) { try { w.close(4408, 'register timeout'); } catch { /* ignore */ } continue; }
+      if (!a || a.gone) continue;
+      if (!a.registered) {
+        if (now - (a.at || 0) >= AUTH_TIMEOUT_MS) { this.drop(w, 4408, 'register timeout'); continue; }
         pcPending++;
-      } else if (a?.registered) pcs++;
+      } else pcs++;
     }
     if (pending > 0 || pcPending > 0) { await this.state.storage.setAlarm(now + AUTH_TIMEOUT_MS); return; }
     if (phones === 0 && pcs === 0) { try { await this.state.storage.deleteAll(); } catch { /* ignore */ } } // only a registered pc or an authed phone keeps the mailbox
   }
 
+  // B7/B6: a socket stays in getWebSockets() after close() until the peer answers the close, so a removed or silent phone
+  // that ignores the close keeps its place and counts toward the limits, locking everyone else out. Mark the attachment
+  // gone before closing and skip gone sockets in every count, lookup and message, so a place is freed the instant we give
+  // up on it, before Cloudflare drops the dead socket.
+  drop(ws, code, reason) {
+    try { const a = ws.deserializeAttachment() || {}; if (!a.gone) ws.serializeAttachment({ ...a, gone: true }); } catch { /* ignore */ }
+    try { ws.close(code, reason); } catch { /* ignore */ }
+  }
+
   getPcSocket() {
     for (const ws of this.state.getWebSockets('pc')) {
       const att = ws.deserializeAttachment();
-      if (att?.registered) return ws;
+      if (att?.registered && !att.gone) return ws;
     }
     return null;
   }
@@ -86,7 +98,7 @@ export class Mailbox {
   getPhoneSocket(connId) {
     for (const ws of this.state.getWebSockets('phone')) {
       const att = ws.deserializeAttachment();
-      if (att?.authed && att.connId === connId) return ws;
+      if (att?.authed && !att.gone && att.connId === connId) return ws;
     }
     return null;
   }
@@ -99,26 +111,26 @@ export class Mailbox {
 
     if (role === 'pc') { // an unregistered pc socket is swept like a pending phone; cap how many may wait
       let pcPending = 0, oldest = null, oldestAt = Infinity;
-      for (const w of this.state.getWebSockets('pc')) { const a = w.deserializeAttachment(); if (a && !a.registered) { pcPending++; if ((a.at || 0) < oldestAt) { oldest = w; oldestAt = a.at || 0; } } }
-      if (pcPending >= 4) { try { oldest?.close(4429, 'replaced by a newer connection'); } catch { /* ignore */ } }
+      for (const w of this.state.getWebSockets('pc')) { const a = w.deserializeAttachment(); if (a && !a.gone && !a.registered) { pcPending++; if ((a.at || 0) < oldestAt) { oldest = w; oldestAt = a.at || 0; } } }
+      if (pcPending >= 4 && oldest) this.drop(oldest, 4429, 'replaced by a newer connection');
     }
     if (role === 'phone') {
       if (!this.getPcSocket()) return new Response('pc offline', { status: 503 });
       let authed = 0, pending = 0;
-      for (const w of this.state.getWebSockets('phone')) { const a = w.deserializeAttachment(); if (a?.authed) authed++; else pending++; }
+      for (const w of this.state.getWebSockets('phone')) { const a = w.deserializeAttachment(); if (!a || a.gone) continue; if (a.authed) authed++; else pending++; }
       // Only authenticated phones count toward the limit, so idle unauthenticated sockets can't lock the real phone out.
       if (authed >= MAX_PHONES) return new Response('too many connections', { status: 429 });
       if (pending >= MAX_PENDING) { // a real phone authenticates within a second, so drop the oldest waiting socket rather than lock the newcomer out
         let oldest = null, oldestAt = Infinity;
-        for (const w of this.state.getWebSockets('phone')) { const a = w.deserializeAttachment(); if (a && !a.authed && (a.at || 0) < oldestAt) { oldest = w; oldestAt = a.at || 0; } }
-        try { oldest?.close(4429, 'replaced by a newer connection'); } catch { /* ignore */ }
+        for (const w of this.state.getWebSockets('phone')) { const a = w.deserializeAttachment(); if (a && !a.gone && !a.authed && (a.at || 0) < oldestAt) { oldest = w; oldestAt = a.at || 0; } }
+        if (oldest) this.drop(oldest, 4429, 'replaced by a newer connection');
       }
     }
 
     const [client, server] = Object.values(new WebSocketPair());
     this.state.acceptWebSocket(server, [role]);
     server.serializeAttachment(role === 'pc'
-      ? { role: 'pc', registered: false, at: Date.now() }
+      ? { role: 'pc', registered: false, at: Date.now(), mbox: m[2] }
       : { role: 'phone', authed: false, connId: 0, authHash: '', at: Date.now() });
     await this.armSweep(AUTH_TIMEOUT_MS); // both a pending phone and an unregistered pc get the register/auth timeout
 
@@ -128,31 +140,33 @@ export class Mailbox {
   async webSocketMessage(ws, data) {
     const isText = typeof data === 'string';
     const size = isText ? data.length : data.byteLength;
-    if (size > MAX_FRAME) { ws.close(1009, 'too big'); return; }
+    if (size > MAX_FRAME) { this.drop(ws, 1009, 'too big'); return; }
 
     const att = ws.deserializeAttachment();
-    if (!att) { ws.close(1011, 'missing state'); return; }
+    if (!att) { try { ws.close(1011, 'missing state'); } catch { /* ignore */ } return; }
+
+    if (att.gone) { try { ws.close(4000, 'gone'); } catch { /* ignore */ } return; }
 
     if (att.role === 'pc') {
       if (!att.registered) {
-        if (!isText) { ws.close(4401, 'register first'); return; }
+        if (!isText) { this.drop(ws, 4401, 'register first'); return; }
         let msg;
-        try { msg = JSON.parse(data); } catch { ws.close(4400, 'bad json'); return; }
-        if (!msg || typeof msg !== 'object') { ws.close(4400, 'bad json'); return; }
+        try { msg = JSON.parse(data); } catch { this.drop(ws, 4400, 'bad json'); return; }
+        if (!msg || typeof msg !== 'object') { this.drop(ws, 4400, 'bad json'); return; }
         if (msg.t !== 'register' || !isHex64(msg.secret) || !Array.isArray(msg.allow)) {
-          ws.close(4401, 'bad register');
+          this.drop(ws, 4401, 'bad register');
           return;
         }
-        const savedSecret = await this.state.storage.get('secret');
-        if (savedSecret && !safeEq(savedSecret, msg.secret)) {
-          ws.close(4403, 'mailbox taken');
+        // B1: ownership is proven, never stored. The mailbox must equal sha256("bionic-mailbox-v2|"+secret), so only
+        // the PC that holds the secret can register here, and the idle sweep no longer leaves a secret to take over.
+        if ((await sha256Hex('bionic-mailbox-v2|' + msg.secret)) !== att.mbox) {
+          this.drop(ws, 4403, 'mailbox mismatch');
           return;
         }
-        if (!savedSecret) await this.state.storage.put('secret', msg.secret);
         const allow = msg.allow.filter(isHex64);
         await this.state.storage.put('allow', allow);
         for (const other of this.state.getWebSockets('pc')) {
-          if (other !== ws) try { other.close(4000, 'replaced'); } catch { /* ignore */ }
+          if (other !== ws) this.drop(other, 4000, 'replaced');
         }
         ws.serializeAttachment({ role: 'pc', registered: true });
         ws.send(JSON.stringify({ t: 'ready' }));
@@ -169,14 +183,15 @@ export class Mailbox {
           const allowSet = new Set(allow);
           for (const pws of this.state.getWebSockets('phone')) {
             const pa = pws.deserializeAttachment();
-            if (pa?.authed && !allowSet.has(pa.authHash)) {
-              try { pws.close(4403, 'revoked'); } catch { /* ignore */ }
+            if (pa?.authed && !pa.gone && !allowSet.has(pa.authHash)) {
+              this.drop(pws, 4403, 'revoked');
             }
           }
         } else if (msg.t === 'msg' && Number.isInteger(msg.conn) && typeof msg.data === 'string') {
           this.getPhoneSocket(msg.conn)?.send(msg.data);
         } else if (msg.t === 'kick' && Number.isInteger(msg.conn)) {
-          try { this.getPhoneSocket(msg.conn)?.close(4403, 'kicked'); } catch { /* ignore */ }
+          const k = this.getPhoneSocket(msg.conn);
+          if (k) this.drop(k, 4403, 'kicked');
         }
         return;
       }
@@ -190,17 +205,22 @@ export class Mailbox {
 
     // Phone message
     const pc = this.getPcSocket();
-    if (!pc) { ws.close(4503, 'pc offline'); return; }
+    if (!pc) { this.drop(ws, 4503, 'pc offline'); return; }
 
     if (!att.authed) {
-      if (!isText) { ws.close(4401, 'auth first'); return; }
+      if (!isText) { this.drop(ws, 4401, 'auth first'); return; }
       let msg;
-      try { msg = JSON.parse(data); } catch { ws.close(4400, 'bad json'); return; }
-      if (!msg || typeof msg !== 'object') { ws.close(4400, 'bad json'); return; }
-      if (msg.t !== 'auth' || !isHex64(msg.key)) { ws.close(4401, 'bad auth'); return; }
+      try { msg = JSON.parse(data); } catch { this.drop(ws, 4400, 'bad json'); return; }
+      if (!msg || typeof msg !== 'object') { this.drop(ws, 4400, 'bad json'); return; }
+      if (msg.t !== 'auth' || !isHex64(msg.key)) { this.drop(ws, 4401, 'bad auth'); return; }
       const h = await sha256Hex(msg.key);
       const allow = (await this.state.storage.get('allow')) || [];
-      if (!allow.includes(h)) { ws.close(4403, 'forbidden'); return; }
+      if (!allow.includes(h)) { this.drop(ws, 4403, 'forbidden'); return; }
+      // Finding 2: cap connections per phone, evicting that phone's oldest, so one phone (or one being removed,
+      // still holding sockets) can't use up the places of the others.
+      const mine = [];
+      for (const pws of this.state.getWebSockets('phone')) { const pa = pws.deserializeAttachment(); if (pa?.authed && !pa.gone && pa.authHash === h) mine.push([pa.connId || 0, pws]); }
+      if (mine.length >= PER_PHONE) { mine.sort((a, b) => a[0] - b[0]); this.drop(mine[0][1], 4429, 'replaced by a newer connection'); }
       let nextConn = (await this.state.storage.get('nextConn')) || 1;
       const connId = nextConn;
       nextConn = nextConn >= 0xffff ? 1 : nextConn + 1;
@@ -236,7 +256,8 @@ export class Mailbox {
     if (att.role === 'pc' && att.registered) {
       if (!this.getPcSocket()) {
         for (const pws of this.state.getWebSockets('phone')) {
-          try { pws.close(4503, 'pc offline'); } catch { /* ignore */ }
+          const pa = pws.deserializeAttachment();
+          if (pa && !pa.gone) this.drop(pws, 4503, 'pc offline');
         }
       }
     } else if (att.role === 'phone' && att.authed && att.connId) {

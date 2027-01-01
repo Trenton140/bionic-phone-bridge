@@ -35,6 +35,7 @@ final class Relay {
         final Map<String, String> headers;
         final InputStream body;
         private final Runnable onClose;
+        String url = "", mailbox = ""; // which way it came
         Response(int status, Map<String, String> headers, InputStream body, Runnable onClose) {
             this.status = status; this.headers = headers; this.body = body; this.onClose = onClose;
         }
@@ -66,25 +67,39 @@ final class Relay {
         } catch (URISyntaxException e) { return null; }
     }
 
+    /** The connection is fine, but this one answer took too long. Nothing else that is going on may suffer from it. */
+    static final class TooLong extends IOException { TooLong() { super("no answer yet"); } }
+
+    /** The relay doesn't let this phone through: the computer isn't connected there, or no longer knows this phone. Only the computer itself can say that the pairing is over. */
+    static final class TurnedAway extends IOException { TurnedAway() { super("relay refused"); } }
+
     static Response request(Pcs.One pc, String method, String path, Map<String, String> headers, byte[] body) throws Exception {
         if (pc == null || pc.relay == null || pc.relay.isEmpty() || pc.token == null || pc.token.isEmpty()) throw new Pc.Unpaired();
         for (int attempt = 0; attempt < 2; attempt++) {
-            String key = pc.id + "|" + pc.relay;
-            Tunnel cached = TUNNELS.get(key);
-            boolean reused = cached != null && cached.isAlive();
+            boolean reused = live(pc) != null;
             Tunnel t = tunnel(pc);
             try {
                 InputStream in = body == null ? null : new ByteArrayInputStream(body);
-                return t.request(method, path, headers, in, body == null ? 0 : body.length);
-            } catch (Pc.Unpaired e) {
+                return from(t, method, path, headers, in, body == null ? 0 : body.length);
+            } catch (Pc.Unpaired | TooLong e) {
                 throw e;
             } catch (Exception e) {
-                TUNNELS.remove(key, t);
+                TUNNELS.remove(t.key, t);
                 t.close();
-                if (!reused || attempt == 1) throw e;
+                if (!t.answered) AVOID.put(t.key, now());
+                // It may have reached the computer, so only what does no harm twice is asked again.
+                if (attempt == 1 || !reused && ways(pc).size() < 2 || !repeats(method, path, body)) throw e;
             }
         }
         throw new IOException("relay failed");
+    }
+
+    /** Reads, what the computer does once for each key, and settings that end up the same. */
+    static boolean repeats(String method, String path, byte[] body) {
+        if ("GET".equals(method) || "HEAD".equals(method)) return true;
+        String p = path.split("\\?")[0];
+        if (Arrays.asList("/api/label", "/api/chat-settings", "/api/stop", "/api/upload").contains(p)) return true;
+        try { return body != null && new JSONObject(new String(body, StandardCharsets.UTF_8)).optString("key").length() >= 8; } catch (JSONException e) { return false; }
     }
 
     static Response request(Pcs.One pc, String method, String path, Map<String, String> headers, InputStream body, long bodyLen) throws Exception {
@@ -98,24 +113,85 @@ final class Relay {
         }
         Tunnel t = tunnel(pc);
         try {
-            return t.request(method, path, headers, body, bodyLen);
-        } catch (Pc.Unpaired e) {
+            return from(t, method, path, headers, body, bodyLen);
+        } catch (Pc.Unpaired | TooLong e) {
             throw e;
         } catch (Exception e) {
-            TUNNELS.remove(pc.id + "|" + pc.relay, t);
+            TUNNELS.remove(t.key, t);
             t.close();
             throw e;
         }
     }
 
+    private static final Map<String, Long> RESTS = new ConcurrentHashMap<>(), LOOKED = new ConcurrentHashMap<>(), ASKED = new ConcurrentHashMap<>(); // by computer: when the other addresses last failed, when the new one was last tried, and when it was last asked where it is
+    private static final Map<String, Long> AVOID = new ConcurrentHashMap<>(); // by connection: when it last took a request and gave no answer. For a few minutes the others come first
+
+    /** The ways to a computer: the relay that works, the one it is moving to, and the one that was left, where a computer that went back to an older version answers. */
+    private static List<String[]> ways(Pcs.One pc) {
+        List<String[]> out = new ArrayList<>(); Set<String> seen = new HashSet<>();
+        for (String[] w : new String[][]{{pc.relay, pc.mailbox}, {pc.relayNext, pc.mailboxNext}, {pc.relayPrev, ""}}) {
+            if (w[0] == null || w[0].isEmpty()) continue;
+            if (w[1] == null) w[1] = "";
+            if (seen.add(w[0] + "|" + w[1])) out.add(w);
+        }
+        out.sort(Comparator.comparing(w -> avoided(key(pc, w)))); // keeps the order otherwise
+        return out;
+    }
+    private static boolean avoided(String key) { return now() - AVOID.getOrDefault(key, 0L) < 180000; }
+    private static String key(Pcs.One pc, String[] way) { return pc.id + "|" + way[0] + "|" + way[1]; }
+    private static Tunnel live(Pcs.One pc) { for (String[] w : ways(pc)) { Tunnel t = TUNNELS.get(key(pc, w)); if (t != null && t.isAlive()) return t; } return null; }
+
+    /** A connection to the computer, the first one that works. This is only about connecting: a request that was already on its way is never repeated at another address. */
     private static Tunnel tunnel(Pcs.One pc) throws Exception {
-        String key = pc.id + "|" + pc.relay;
+        look(pc);
+        Tunnel t = live(pc);
+        if (t != null) return elsewhere(pc, t);
+        Exception first = null;
+        for (String[] w : ways(pc)) {
+            // Without any connection all of them fail, and every try costs time that a line which just came back needs. So after a miss the others rest a while, unless the relay itself said no.
+            if (first != null && !(first instanceof TurnedAway) && now() - RESTS.getOrDefault(pc.id, 0L) < 30000) break;
+            try { t = tunnelFor(pc.id, pc.token, w[0], w[1]); RESTS.remove(pc.id); return elsewhere(pc, t); } catch (Exception e) { AVOID.put(key(pc, w), now()); if (first == null) first = e; }
+        }
+        if (ways(pc).size() > 1 && now() - RESTS.getOrDefault(pc.id, 0L) >= 30000) RESTS.put(pc.id, now());
+        for (String[] w : ways(pc)) AVOID.remove(key(pc, w)); // none of them works, so that says nothing about this one
+        throw first == null ? new IOException("no relay") : first;
+    }
+    /** When the computer answers at another relay than the one that counts, it is asked there what counts now, once a minute and without holding anything up. */
+    private static Tunnel elsewhere(Pcs.One pc, Tunnel t) {
+        if (t.relayUrl.equals(pc.relay) && t.mailbox.equals(pc.mailbox)) return t;
+        synchronized (ASKED) { if (now() - ASKED.getOrDefault(pc.id, 0L) < 60000) return t; ASKED.put(pc.id, now()); }
+        String[] way = {t.relayUrl, t.mailbox};
+        Thread ask = new Thread(() -> { try { Pc.askWho(null, pc, way); } catch (Exception ignored) { } }, "relay-ask");
+        ask.setDaemon(true); ask.start();
+        return t;
+    }
+    private static long now() { return System.nanoTime() / 1_000_000L + 100_000L; }
+
+    /** Tries the relay that the computer is moving to, once a minute and without holding anything up. The phone goes over to it only when a whole answer of the computer came that way, so a relay that doesn't work changes nothing. */
+    static void look(Pcs.One pc) {
+        if (pc.relayNext == null || pc.relayNext.isEmpty() || pc.token == null || pc.token.isEmpty()) return;
+        synchronized (LOOKED) { if (now() - LOOKED.getOrDefault(pc.id, 0L) < 60000) return; LOOKED.put(pc.id, now()); }
+        String[] way = {pc.relayNext, pc.mailboxNext == null ? "" : pc.mailboxNext};
+        Thread t = new Thread(() -> {
+            try {
+                if (Pc.askWho(null, pc, way) == null) throw new IOException("no answer");
+            } catch (Exception e) { Log.i("BionicPhone", "the new relay doesn't work yet: " + e.getMessage()); Tunnel dead = TUNNELS.remove(key(pc, way)); if (dead != null) dead.close(); }
+        }, "relay-look");
+        t.setDaemon(true); t.start();
+    }
+    static void lookNow(Pcs.One pc) { LOOKED.remove(pc.id); look(pc); }
+    /** One request over exactly this way. */
+    static Response requestVia(Pcs.One pc, String[] way, String path) throws Exception { return from(tunnelFor(pc.id, pc.token, way[0], way[1]), "GET", path, null, null, 0); }
+    private static Response from(Tunnel t, String method, String path, Map<String, String> headers, InputStream body, long length) throws Exception { Response r = t.request(method, path, headers, body, length); r.url = t.relayUrl; r.mailbox = t.mailbox; return r; }
+
+    private static Tunnel tunnelFor(String pcId, String token, String relayUrl, String mailbox) throws Exception {
+        String key = pcId + "|" + relayUrl + "|" + mailbox;
         Tunnel existing = TUNNELS.get(key);
         if (existing != null && existing.isAlive()) return existing;
         synchronized (TUNNELS) {
             existing = TUNNELS.get(key);
             if (existing != null && existing.isAlive()) return existing;
-            Tunnel created = new Tunnel(pc.id, pc.token, pc.relay);
+            Tunnel created = new Tunnel(pcId, token, relayUrl, mailbox, key);
             TUNNELS.put(key, created);
             try { created.connect(); }
             catch (Exception e) { TUNNELS.remove(key, created); created.close(); throw e; }
@@ -213,13 +289,16 @@ final class Relay {
         return out;
     }
 
+    /** Whether a line counts as dead. What is still on its way out gets time too: 2 KB a second is a very slow line, but not a dead one. */
+    static boolean tooQuiet(long quietMs, long sentBytes) { return quietMs > 15000 + sentBytes / 2; }
+
     // ---- persistent E2EE WebSocket tunnel ----
     private static final class Tunnel {
-        private final String pcId, token, relayUrl;
+        private final String pcId, token, relayUrl, mailbox, key;
         private final AtomicInteger nextStream = new AtomicInteger(1);
         private final Map<Integer, StreamState> streams = new ConcurrentHashMap<>();
         private final Object sendLock = new Object();
-        private volatile boolean alive, closed;
+        private volatile boolean alive, ready, closed; // C6: `ready` is set only once the AES keys exist, so a half-connected tunnel is never handed out as usable
         private Socket socket;
         private OutputStream rawOut;
         private SecretKeySpec sendKey, recvKey;
@@ -227,15 +306,40 @@ final class Relay {
         private CountDownLatch welcomeLatch = new CountDownLatch(1);
         private volatile String welcomeText;
         private volatile int closeCode;
+        private volatile boolean answered; // whether any answer ever came this way
+        private volatile long heardAt = System.nanoTime(), busySince; // when something last arrived, and since when an answer is awaited
+        private volatile long sent, through, sentAt; // bytes handed to the line, how many of them surely arrived, and when the last ones went out
+        private final Map<Integer, Long> pings = new ConcurrentHashMap<>(); // what had been sent before each one
+        private final Object work = new Object();
 
-        Tunnel(String pcId, String token, String relayUrl) { this.pcId = pcId; this.token = token; this.relayUrl = relayUrl; }
-        boolean isAlive() { return alive && !closed; }
+        Tunnel(String pcId, String token, String relayUrl, String mailbox, String key) { this.key = key; this.pcId = pcId; this.token = token; this.relayUrl = relayUrl; this.mailbox = mailbox; }
+        boolean isAlive() { return alive && ready && !closed; }
+
+        /** While something is awaited, the PC is asked every few seconds whether it is still there. A line that went dead without a word, for example in a tunnel or an elevator, is noticed that way. */
+        private void beatLoop() {
+            long asked = 0; int number = 0;
+            try {
+                while (!closed) {
+                    synchronized (work) { while (streams.isEmpty() && !closed) work.wait(); }
+                    Thread.sleep(1000);
+                    if (closed || streams.isEmpty()) continue;
+                    long now = System.nanoTime(), quiet = (now - Math.max(heardAt, busySince)) / 1_000_000L;
+                    if (tooQuiet(quiet, sent - through)) { close(); return; }
+                    // Also while a lot arrives: a relay closes a connection from which it hears nothing for a while.
+                    if (now - asked > 4_000_000_000L && (quiet > 4000 || now - sentAt > 10_000_000_000L)) {
+                        asked = now; int n = ++number;
+                        new Thread(() -> { try { synchronized (sendLock) { pings.put(n, sent); sendEncrypted(MUX_PING, n, new byte[]{1}); } } catch (Exception e) { close(); } }, "relay-ping").start(); // on its own: while a big upload is going out, this has to wait its turn
+                    }
+                }
+            } catch (InterruptedException ignored) { }
+        }
 
         void connect() throws Exception {
             String tokenHash = sha256Hex(token);
-            String mailbox = sha256Hex("bionic-mailbox-v1|" + pcId);
+            // The mailbox that the computer told us. Without one it is 4.8, or hasn't told yet: then the old one, made from its fingerprint.
+            String mb = (mailbox != null && !mailbox.isEmpty()) ? mailbox : sha256Hex("bionic-mailbox-v1|" + pcId);
             String relayKey = hmacHex(tokenHash, "bionic-relay-auth-v1|" + pcId);
-            URI uri = new URI(relayUrl + "/v1/phone/" + mailbox);
+            URI uri = new URI(relayUrl + "/v1/phone/" + mb);
             boolean tls = "wss".equalsIgnoreCase(uri.getScheme());
             String host = uri.getHost();
             int port = uri.getPort() > 0 ? uri.getPort() : (tls ? 443 : 80);
@@ -304,12 +408,15 @@ final class Relay {
             sendWs(0x1, new JSONObject().put("t", "hello").put("pub", Base64.encodeToString(pubP, Base64.NO_WRAP)).put("nonce", noncePHex).put("auth", auth).toString().getBytes(StandardCharsets.UTF_8));
 
             if (!welcomeLatch.await(10, TimeUnit.SECONDS)) {
-                if (closeCode == 4403) throw new Pc.Unpaired();
+                // B1: a 4403 from the relay edge means the relay refused this connection (wrong/stale mailbox, a
+                // change-over in progress, revoked at the relay). It is transient, not proof the PC dropped us: only
+                // the PC's own 401 response unpairs. So retry rather than tell the user to pair again.
+                if (closeCode == 4403) throw new TurnedAway();
                 throw new IOException("relay timeout");
             }
             String wRaw = welcomeText;
             if (wRaw == null) {
-                if (closeCode == 4403) throw new Pc.Unpaired();
+                if (closeCode == 4403) throw new TurnedAway();
                 throw new IOException("relay closed");
             }
             JSONObject w = new JSONObject(wRaw);
@@ -336,6 +443,8 @@ final class Relay {
             byte[] okm = hkdfSha256(ikm, salt, ("bionic-phone-e2ee-v1|" + pcId).getBytes(StandardCharsets.UTF_8), 64);
             sendKey = new SecretKeySpec(Arrays.copyOfRange(okm, 0, 32), "AES");
             recvKey = new SecretKeySpec(Arrays.copyOfRange(okm, 32, 64), "AES");
+            ready = true; // the keys are set, so other requests may use it now
+            Thread beat = new Thread(this::beatLoop, "relay-beat"); beat.setDaemon(true); beat.start();
         }
 
         private void readLoop(BufferedInputStream in) {
@@ -346,6 +455,7 @@ final class Relay {
                     int b0 = in.read();
                     int b1 = in.read();
                     if (b0 < 0 || b1 < 0) break;
+                    heardAt = System.nanoTime();
                     boolean fin = (b0 & 0x80) != 0;
                     int op = b0 & 0x0f;
                     boolean masked = (b1 & 0x80) != 0;
@@ -396,9 +506,10 @@ final class Relay {
             int sid = ((plain[1] & 255) << 24) | ((plain[2] & 255) << 16) | ((plain[3] & 255) << 8) | (plain[4] & 255);
             byte[] payload = Arrays.copyOfRange(plain, 5, plain.length);
             if (type == MUX_PING) { sendEncrypted(MUX_PONG, sid, payload); return; }
-            if (type == MUX_PONG) return;
+            if (type == MUX_PONG) { Long before = pings.remove(sid); if (before != null) through = Math.max(through, before); return; }
             StreamState st = streams.get(sid);
             if (st == null) return;
+            if (type == MUX_RES_HEAD) { answered = true; through = Math.max(through, st.sentBy); }
             if (type == MUX_RES_HEAD) st.onHead(new String(payload, StandardCharsets.UTF_8));
             else if (type == MUX_RES_BODY) st.onBody(payload);
             else if (type == MUX_RES_END) { streams.remove(sid); st.onEnd(); }
@@ -422,6 +533,7 @@ final class Relay {
                 byte[] masked = new byte[data.length];
                 for (int i = 0; i < data.length; i++) masked[i] = (byte) (data[i] ^ mask[i & 3]);
                 rawOut.write(masked);
+                sent += data.length; sentAt = System.nanoTime();
                 rawOut.flush();
             }
         }
@@ -457,7 +569,7 @@ final class Relay {
         Response request(String method, String path, Map<String, String> headers, InputStream body, long bodyLen) throws Exception {
             int sid = nextStream.getAndIncrement();
             StreamState st = new StreamState();
-            streams.put(sid, st);
+            synchronized (work) { if (streams.isEmpty()) { busySince = System.nanoTime(); } streams.put(sid, st); work.notifyAll(); }
             JSONObject h = new JSONObject();
             h.put("cookie", "bp=" + token);
             if (headers != null) for (Map.Entry<String, String> e : headers.entrySet()) {
@@ -477,11 +589,11 @@ final class Relay {
                     if (bodyLen > 0) left -= n;
                 }
             }
-            sendEncrypted(MUX_REQ_END, sid, null);
-            if (!st.headLatch.await(30, TimeUnit.SECONDS)) {
+            synchronized (sendLock) { sendEncrypted(MUX_REQ_END, sid, null); st.sentBy = sent; }
+            if (!st.headLatch.await(100, TimeUnit.SECONDS)) { // a dead line ends this much sooner, see beatLoop
                 streams.remove(sid);
                 try { sendEncrypted(MUX_RST, sid, null); } catch (Exception ignored) { }
-                throw new IOException("relay timeout");
+                throw new TooLong();
             }
             if (st.error != null) throw st.error;
             Runnable closer = () -> {
@@ -495,6 +607,7 @@ final class Relay {
             closed = true;
             alive = false;
             welcomeLatch.countDown();
+            synchronized (work) { work.notifyAll(); }
             try { if (socket != null) socket.close(); } catch (IOException ignored) { }
             for (StreamState st : streams.values()) st.onFail(new IOException("closed"));
             streams.clear();
@@ -506,6 +619,7 @@ final class Relay {
         final BlockingQueue<byte[]> queue = new LinkedBlockingQueue<>();
         private static final byte[] EOF = new byte[0];
         volatile int status = 502;
+        volatile long sentBy; // what had been sent once the whole request was out
         volatile Map<String, String> headers = new HashMap<>();
         volatile IOException error;
         final InputStream stream = new InputStream() {
@@ -586,7 +700,8 @@ final class Relay {
             String[] parts = line.split(" ");
             if (parts.length < 2) return;
             String method = parts[0], path = parts[1];
-            reqPath = path;
+            // C7: log the path without its query string, so a proxy key passed as ?_bp=... never lands in the log.
+            reqPath = path.indexOf('?') >= 0 ? path.substring(0, path.indexOf('?')) : path;
             Map<String, String> headers = new HashMap<>();
             long contentLen = 0;
             boolean reqChunked = false;
@@ -652,7 +767,7 @@ final class Relay {
                 Log.w("BionicPhone", "relay proxy " + reqPath + ": " + e);
                 if (!wroteHead) {
                     int code = e instanceof Pc.Unpaired ? 401 : 502;
-                    byte[] b = (e instanceof Pc.Unpaired ? "{\"error\":\"not paired\"}" : "{\"error\":\"relay\"}").getBytes(StandardCharsets.UTF_8);
+                    byte[] b = (e instanceof Pc.Unpaired ? "{\"error\":\"not paired\"}" : e instanceof TurnedAway ? "{\"error\":\"turnedaway\"}" : "{\"error\":\"relay\"}").getBytes(StandardCharsets.UTF_8);
                     try {
                         out.write(("HTTP/1.1 " + code + " Error\r\nContent-Type: application/json\r\nContent-Length: " + b.length + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
                         out.write(b); out.flush();

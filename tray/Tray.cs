@@ -74,8 +74,11 @@ static class Firewall {
     }
     static int Sh(string args) { string unused; return Sh(args, out unused); }
     // The netsh script that lets phones in. Home LAN always; with vpn, also phones arriving over a VPN.
-    // Public Wi-Fi is never opened to the local subnet. On a Public-marked adapter the only thing allowed is the
-    // carrier-grade NAT range (100.64/10) that VPNs such as Tailscale and UniFi Teleport use and public networks never do.
+    // Public Wi-Fi is never opened to the local subnet. With vpn on, a Public-marked adapter additionally allows the
+    // carrier-grade NAT range (100.64/10) that mesh VPNs such as Tailscale and UniFi Teleport use. That range is private,
+    // but some carrier and public networks run on it too, so on such a network a device that shares it could reach this PC
+    // on the bridge port. netsh can't reliably scope a rule to one VPN adapter across the VPN types people use, so this is
+    // the trade-off, and the menu says so: turn vpn access on only if your VPN uses this range and you accept that.
     static string Script(bool vpn) {
         string prog = "program=\"" + App.Node + "\"", port = "localport=" + App.Port;
         var sb = new StringBuilder();
@@ -89,16 +92,22 @@ static class Firewall {
         }
         return sb.ToString();
     }
-    /** Adds the rule with administrator rights. Elevates only Windows' own netsh (never this program, which lives in a user-writable
-        folder), passing the rule as a script file; netsh cannot run programs, so a tampered copy of this app can't turn this into admin code. */
+    /** Adds the rule with administrator rights. Elevates only Windows' own netsh (never this program, which lives in a
+        user-writable folder), passing the rule as a script file. netsh can load helper DLLs and change system state, so the
+        script's content matters: it is generated here (never from input) and, from the moment it is written, this process
+        holds the file open read-only with a share mode that denies writing and deleting, under a random name. A same-user
+        process therefore cannot swap the script for its own between the write and netsh's elevated read. */
     public static bool ApplyElevated(bool vpn) {
         string file = Path.Combine(Path.GetTempPath(), "bpfw-" + Guid.NewGuid().ToString("N") + ".txt");
+        byte[] bytes = Encoding.Unicode.GetBytes(Script(vpn)); // netsh -f reads a Unicode script
         try {
-            File.WriteAllText(file, Script(vpn), Encoding.Unicode); // netsh -f reads a Unicode script
-            using (var p = Process.Start(new ProcessStartInfo(Netsh, "-f \"" + file + "\"") { Verb = "runas", UseShellExecute = true })) {
-                if (p == null) return false;
-                p.WaitForExit(60000);
-                return Exists(); // the rule itself is the proof, so netsh's own exit code doesn't matter
+            using (var create = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.Read)) create.Write(bytes, 0, bytes.Length);
+            using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read)) { // hold it: others can read but not write or delete
+                using (var p = Process.Start(new ProcessStartInfo(Netsh, "-f \"" + file + "\"") { Verb = "runas", UseShellExecute = true })) {
+                    if (p == null) return false;
+                    p.WaitForExit(60000);
+                    return Exists(); // the rule itself is the proof, so netsh's own exit code doesn't matter
+                }
             }
         } catch (System.ComponentModel.Win32Exception) { return false; }
           catch (IOException) { return false; }

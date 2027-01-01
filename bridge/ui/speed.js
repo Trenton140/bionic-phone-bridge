@@ -10,8 +10,8 @@ const doingNow = s => s.state === 'writing' ? 'Writing now' : s.state === 'readi
 
 // The row on the PC card: the newest speed and its recent shape.
 function speedRow(s, go) {
-  const b = el('button', 'speedRow tap'), words = el('span', '', (s.state === 'writing' ? 'Speed now' : 'Last speed') + (s.model && s.model !== status?.model?.name ? `, ${s.model}` : '')), v = el('b', 'num', s.speed == null ? '–' : String(Math.round(s.speed)));
-  v.append(el('small', '', ' tokens/s')); words.append(v); b.append(words);
+  const b = el('button', 'speedRow tap'), words = el('span', '', (s.state === 'writing' ? 'Speed now' : 'Last speed') + (s.model && s.model !== status?.model?.name ? `, ${s.model}` : '')), v = el('b', 'num', s.speed == null ? 'Not measured yet' : String(Math.round(s.speed)));
+  if (s.speed != null) v.append(el('small', '', ' tokens/s')); words.append(v); b.append(words);
   const r = s.recent, box = SVG('svg', { class: 'spark', viewBox: '0 0 100 34', preserveAspectRatio: 'none', 'aria-hidden': 'true' });
   if (r.length > 1) { const top = (Math.max(...r) * 1.08) || 1; box.append(SVG('path', { class: 'plot', d: 'M' + r.map((y, i) => `${(i / (r.length - 1) * 100).toFixed(1)} ${(33 - y / top * 31).toFixed(1)}`).join('L') })); }
   b.append(box, icon('next')); b.setAttribute('aria-label', `Speed, ${s.speed == null ? 'not measured yet' : Math.round(s.speed) + ' tokens per second'}. Open the speed screen`);
@@ -55,7 +55,12 @@ function drawSpeed() {
   const body = box.lastChild;
   if (holding && d) return; // a finger is on the chart: don't swap it out from under it
   const focused = document.activeElement?.className === 'chart';
-  if (!d) { if (speedData) body.style.opacity = '.5'; return; } // keep the last drawing until the new one is here
+  if (!d && !speedData) { // the first time
+    if (speedLost) { const e = el('div', 'empty'); e.append(el('p', '', `Can't reach ${pcName()}.`), button('Try again', loadSpeed, 'btn')); body.replaceChildren(e); }
+    else if (!body.firstChild) { const b = el('div', 'bones speedBones'); b.append(el('i'), el('i'), el('i')); body.append(b); }
+    return;
+  }
+  if (!d) { body.style.opacity = '.5'; return; } // keep the last drawing until the new one is here
   body.style.opacity = speedLost ? '.5' : '';
   if (d.compare) { body.replaceChildren(compare(d)); box.scrollTop = keep; return; }
   const lead = el('div', 'lead'), hero = el('div', 'hero', d.speed == null ? '–' : String(Math.round(d.speed))), panel = el('div', 'panel');

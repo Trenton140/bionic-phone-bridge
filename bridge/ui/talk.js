@@ -67,7 +67,7 @@ function drawVoice() {
 }
 const voiceAbout = { Everly: 'Soft and relaxed', Harper: 'Modern and friendly', Marlowe: 'Bubbly and warm', Easton: 'Crisp and lively', Trevor: 'Resonant, with energy', Miles: 'Deep and decisive', Maeve: 'British, bright and quick', Hugh: 'British, soft and close' };
 async function getVoices() {
-  buzz('tap'); const r = await post('/api/model', { action: 'get-voice' }); if (r.error) { toast(why[r.error] ?? why.failed); return; }
+  buzz('tap'); const r = await post('/api/model', { action: 'get-voice' }, setting); if (r.error) { toast(problem(r)); return; }
   if (status?.voice) status.voice.local = r.local;
   const first = r.local?.voices?.[0];
   if (first) setVoice({ voice: 'pc:' + first, picked: true }); // you asked for it, so it reads from now on
@@ -76,7 +76,7 @@ async function getVoices() {
 let watching = 0;
 function watchVoices() { clearTimeout(watching); watching = setTimeout(async () => { if (!sheet.open || sheetDraw !== drawVoice) return; await tick(); if (sheet.open && sheetDraw === drawVoice) { drawVoice(); if (pcVoices()?.state === 'ready') buzz('done'); } }, 700); }
 async function dropVoices() {
-  hush(); const r = await post('/api/model', { action: 'drop-voice' }); if (r.error) { toast(why[r.error] ?? why.failed); return; }
+  hush(); const r = await post('/api/model', { action: 'drop-voice' }, setting); if (r.error) { toast(problem(r)); return; }
   if (status?.voice) status.voice.local = r.local; if (pcVoice(voiceSet().voice)) setVoice({ voice: '', picked: true }); toast('The voices were removed from your PC');
 }
 
@@ -91,8 +91,8 @@ function startTalk() {
   if (!phone?.listen) return toast('Conversations need the newest Bionic Phone app');
   if (sheet.open) return closeThen(startTalk);
   hush(); speaking = false; onPhone();
-  const from = open?.project === 'phone' ? phoneChat(open.id) : null;
-  const chat = from ?? { id: 'p-' + newKey(), title: '', items: open && open.id !== 'new' ? items.filter(m => m.who === 'you' || m.who === 'qwen').slice(-12).map(m => ({ who: m.who, text: m.text.slice(0, 4000), at: m.at, before: true })) : [], updated: Date.now(), waits: false };
+  const there = open?.project === 'phone' ? phoneChat(open.id) : null, from = heldFor(there) ? null : there; // a chat that waits for another computer stays as it is
+  const chat = from ?? { id: 'p-' + newKey(), title: '', items: open && open.project !== 'new' ? items.filter(m => m.who === 'you' || m.who === 'qwen').slice(-12).map(m => ({ who: m.who, text: m.text.slice(0, 4000), at: m.at, before: true })) : [], updated: Date.now(), waits: false };
   talking = { chat, saved: !!from, state: 'starting', words: '', told: '', fails: 0, parts: [], at: -1, queue: 0, sources: [], single: !phone.converse };
   history.pushState({ ...history.state, over: undefined, talk: true }, ''); $('talkbox').hidden = false; under(true); roots(); phone.awake?.(true); drawTalk(); glow.start(); hear();
   if (online && canAnswer()) post('/api/talk', { action: 'warm', voice: voiceSet().voice }, { quiet: true });
@@ -209,6 +209,14 @@ async function reply(words) {
 /** All of it was spoken: your turn. */
 function finished(t) { t.chat.items.push({ who: 'qwen', text: t.turn.text, at: Date.now(), ...(t.sources.length ? { sources: t.sources } : {}) }); t.parts = []; t.at = -1; hear(); }
 async function pcAnswers(list, spoken, add, signal) {
+  // Thinking can take long, so silence alone means nothing. When it is quiet, the PC is asked whether it is still there. Without that, a lost connection would leave you waiting forever.
+  const cut = new AbortController(), quit = () => cut.abort(); let watch = 0, fails = 0, gone = false;
+  const look = () => { clearTimeout(watch); watch = setTimeout(async () => { try { await get('/api/ping', { quiet: true, most: 8000 }); fails = 0; } catch { if (++fails > 1) { gone = true; return quit(); } } if (!cut.signal.aborted) look(); }, fails ? 1500 : 8000); };
+  signal.addEventListener('abort', quit); look();
+  try { await pcSays(list, spoken, x => { fails = 0; look(); add(x); }, cut.signal); if (gone) throw new Error('nolink'); }
+  finally { clearTimeout(watch); quit(); signal.removeEventListener('abort', quit); }
+}
+async function pcSays(list, spoken, add, signal) {
   let r;
   const h = typeof proxyHeaders === 'function' ? proxyHeaders({ 'content-type': 'application/json' }) : { 'content-type': 'application/json' };
   try { r = await fetch('/api/talk', { method: 'POST', headers: h, body: JSON.stringify({ items: list.map(({ who, text }) => ({ who, text })), spoken }), signal }); } catch (e) { if (signal.aborted) return; throw new Error('nolink'); }
@@ -252,6 +260,7 @@ const nod = /^\W*(uh[ -]?huh|m+h?m+|hm+|yeah|yep|ok(ay)?|right|cool|nice|wow|oh)
 /** What Android tells the page about listening and speaking. Gives true when it was for here. */
 function fromPhone2(kind, data) {
   const t = talking;
+  if (kind === 'chat') { chatDecided(data); return true; }
   if (kind === 'bgMute') { if (t) muteTalk(); return true; } // the notification's button: exactly as if the one on screen had been tapped
   if (kind === 'bgEnd') { if (t) hangUp(t); else phone.talkEnded?.(); return true; }
   if (kind === 'gemini') { const a = asking2.get(data.id); if (a) data.add ? a.add(data.add) : data.error ? a.fail(data.error) : a.end(); return true; }
@@ -286,7 +295,7 @@ function fromPhone2(kind, data) {
 /** This phone's own recognition can't work from the open microphone. The PC's voice typing can, or else the phone listens sentence by sentence. */
 async function heardSound(t, audio) {
   if (!t || t.muted || deaf(t)) return;
-  if (online && status?.voice?.key) { const r = await post('/api/voice', { audio, type: 'audio/wav' }, { quiet: true }); if (talking !== t) return; if (r?.text?.trim()) return fromPhone2('heardYou', r.text); if (r?.text === '') return; }
+  if (online && status?.voice?.key) { const r = await post('/api/voice', { audio, type: 'audio/wav' }, { quiet: true, most: 20000 }); if (talking !== t) return; if (r?.text?.trim()) return fromPhone2('heardYou', r.text); if (r?.text === '') return; }
   if (talking !== t) return;
   if (t.micOff) { if (t.state === 'listening' && t.words.trim() && !t.muted) reply(t.words.trim()); return; } // muted meanwhile: the words on screen will do
   t.single = true; phone.converse?.(false); if (!t.turn) hear();

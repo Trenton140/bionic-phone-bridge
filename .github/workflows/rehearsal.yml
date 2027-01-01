@@ -1,0 +1,65 @@
+name: Switch rehearsal
+# A CI-only end-to-end rehearsal of scripts/switch.mjs. Each scenario runs on its OWN fresh windows runner that GitHub
+# throws away, so nothing is cleaned up and no real machine is touched. Not part of `node --test bridge/*.test.mjs`,
+# so it never runs on the user's PC. Manual (workflow_dispatch) and on pull_request to the change-over branch.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [ux/clear-and-steady]
+
+jobs:
+  healthy:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0            # the rehearsal builds 4.8 from an older commit in a worktree
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - run: node scripts/rehearsal.mjs healthy
+  dies:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - run: node scripts/rehearsal.mjs dies
+
+  # Prove app/build.sh signs with an existing key (folder name with a space) and makes no new key when the folder is empty.
+  signing:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Add the Android build-tools and platform
+        shell: pwsh
+        run: |
+          $sm = "$env:ANDROID_HOME\cmdline-tools\latest\bin\sdkmanager.bat"
+          $y = ("y`n" * 50)
+          $y | & $sm --licenses | Out-Null
+          & $sm "build-tools;36.1.0" "platforms;android-36"
+          Write-Host "installed build-tools:"; Get-ChildItem "$env:ANDROID_HOME\build-tools" -Name
+          Write-Host "installed platforms:"; Get-ChildItem "$env:ANDROID_HOME\platforms" -Name
+      - name: build.sh signing check
+        shell: bash
+        # JAVA_HOME_17_X64 is a runner env var (not in the ${{ env }} expression context), so read it in the shell.
+        run: JAVA_HOME="$JAVA_HOME_17_X64" bash scripts/signing-check.sh
+
+  # Does build.ps1 run under Windows PowerShell 5.1 (the shell Antigravity is likely to use)? If this is green, the
+  # rehearsal's earlier pwsh need was only from nesting 5.1 inside a PowerShell 7 step, and the prompt's ./build.ps1 is fine.
+  buildps1_5_1:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: build.ps1 under Windows PowerShell 5.1
+        shell: powershell
+        run: ./build.ps1

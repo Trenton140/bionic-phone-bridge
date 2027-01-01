@@ -11,7 +11,7 @@
 Open **BionicPhoneSetup.exe** from the [latest release](https://github.com/Trenton140/bionic-phone-bridge/releases/latest). It needs no other programs. The choices:
 
 - **Start with Windows:** the bridge and Bionic open after you sign in.
-- **Let phones on my network connect:** adds one rule to Windows Firewall, for this program and your own network only. Windows asks for permission.
+- **Let phones on my network connect:** adds one rule to Windows Firewall, for this program and your own network only. Windows asks for permission. If Windows treats your network as public, as it does with most new ones, the installer asks whether it is yours. Say yes only at home or on a network you trust.
 - **Let my phone answer Bionic's questions:** see [Security](SECURITY.md) first.
 
 The bridge lives next to the clock. Click its icon for the menu. Windows may hide it behind the small arrow.
@@ -36,7 +36,7 @@ To add another PC, install the bridge there too. In the app, tap the computer's 
 
 ## Use it away from home
 
-Either use the built-in **[end-to-end encrypted blind relay](REMOTE.md)** (no VPN, no port forwarding — works over mobile data and behind CGNAT), or use a VPN into your home network such as WireGuard, Tailscale, or your router's own. **Don't forward the port on your router.**
+Either deploy your own **[end-to-end encrypted blind relay](REMOTE.md)** (no VPN, no port forwarding, works over mobile data and behind CGNAT), or use a VPN into your home network such as WireGuard, Tailscale, or your router's own. Nothing is bundled with the app. **Don't forward the port on your router.**
 
 1. On your PC, open the menu next to the clock and turn on **Settings > Allow phones that come in through a VPN**.
 2. Connect the VPN on your phone. The app finds your PC at any address it has.

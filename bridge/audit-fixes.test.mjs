@@ -48,14 +48,33 @@ test('A2: a reset during a refused upgrade does not end the relay', async () => 
 
 test('B6: a phone that half-closes without a WebSocket goodbye frees its slot', async () => {
   const relay = createRelay(); const a = await relay.listen(0, '127.0.0.1');
-  const sha = s => crypto.createHash('sha256').update(s).digest('hex'), id = sha('box'), key = sha('k');
+  const sha = s => crypto.createHash('sha256').update(s).digest('hex'), secret = sha('s'), id = sha('bionic-mailbox-v2|' + secret), key = sha('k');
   try {
     const pc = new WebSocket(`ws://127.0.0.1:${a.port}/v1/pc/${id}`);
-    await new Promise((ok, no) => { pc.onopen = () => pc.send(JSON.stringify({ t: 'register', secret: sha('s'), allow: [sha(key)] })); pc.onmessage = ok; pc.onerror = no; });
+    await new Promise((ok, no) => { pc.onopen = () => pc.send(JSON.stringify({ t: 'register', secret, allow: [sha(key)] })); pc.onmessage = ok; pc.onerror = no; });
     const authFrame = () => { const b = Buffer.from(JSON.stringify({ t: 'auth', key })); const hd = Buffer.from([0x81, 0x80 | b.length, 0, 0, 0, 0]); return Buffer.concat([hd, b]); }; // masked (zero mask)
     for (let i = 0; i < 8; i++) await new Promise(ok => { const s = net.connect(a.port, '127.0.0.1', () => { s.write(`GET /v1/phone/${id} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: a\r\n\r\n`); s.write(authFrame()); setTimeout(() => { s.end(); setTimeout(ok, 120); }, 60); }); s.on('error', ok); s.resume(); });
     await new Promise(r => setTimeout(r, 500));
     assert.equal(relay.stats().connectedPhones, 0, 'half-open phone connections are not left counted');
     pc.close();
+  } finally { relay.close?.(); }
+});
+
+test('finding 3: a half-open phone that stops answering pings is reaped and frees its slot', async () => {
+  const relay = createRelay({ heartbeatMs: 80 }); const a = await relay.listen(0, '127.0.0.1');
+  const sha = s => crypto.createHash('sha256').update(s).digest('hex'), secret = sha('s2'), id = sha('bionic-mailbox-v2|' + secret), key = sha('k2');
+  try {
+    const pc = new WebSocket(`ws://127.0.0.1:${a.port}/v1/pc/${id}`);
+    await new Promise((ok, no) => { pc.onopen = () => pc.send(JSON.stringify({ t: 'register', secret, allow: [sha(key)] })); pc.onmessage = ok; pc.onerror = no; });
+    const authFrame = () => { const b = Buffer.from(JSON.stringify({ t: 'auth', key })); const hd = Buffer.from([0x81, 0x80 | b.length, 0, 0, 0, 0]); return Buffer.concat([hd, b]); };
+    // A phone that authenticates, then goes silent without a goodbye: it keeps the socket open but never answers the relay's pings.
+    const s = await new Promise(ok => { const c = net.connect(a.port, '127.0.0.1', () => { c.write(`GET /v1/phone/${id} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: a\r\n\r\n`); c.write(authFrame()); ok(c); }); c.on('error', () => {}); c.resume(); });
+    await new Promise(r => setTimeout(r, 150));
+    assert.equal(relay.stats().connectedPhones, 1, 'the phone authenticated');
+    assert.equal(relay.stats().connectedPcs, 1, 'the PC is connected');
+    await new Promise(r => setTimeout(r, 400)); // two heartbeat rounds pass with no pong from the phone
+    assert.equal(relay.stats().connectedPhones, 0, 'the silent phone is reaped by the ping timeout');
+    assert.equal(relay.stats().connectedPcs, 1, 'the PC, which answers pings, stays connected');
+    s.destroy(); pc.close();
   } finally { relay.close?.(); }
 });

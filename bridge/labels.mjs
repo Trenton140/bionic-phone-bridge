@@ -11,12 +11,14 @@ try {
   if (loaded && typeof loaded === 'object') for (const [k, v] of Object.entries(loaded)) if (!BAD_KEYS.has(k)) all[k] = v;
 } catch { /* none yet */ }
 export const of = id => typeof id === 'string' && !BAD_KEYS.has(id) && Object.hasOwn(all, id) ? all[id] : {};
-export function set(id, { name, pin, hide }) {
+/** by: where the chat began, "phone" or "pc". It only says on which list the app shows it. */
+export function set(id, { name, pin, hide, by }) {
   if (typeof id !== 'string' || BAD_KEYS.has(id)) return;
   const l = { ...of(id) };
   if (typeof name === 'string') { if (name.trim()) l.name = name.trim().slice(0, 100); else delete l.name; }
   if (typeof pin === 'boolean') { if (pin) l.pin = true; else delete l.pin; }
   if (typeof hide === 'boolean') { if (hide) l.hide = Date.now(); else delete l.hide; }
+  if (by === 'phone' || by === 'pc') l.by = by;
   if (Object.keys(l).length) all[id] = l; else delete all[id];
   writeJson(file, all);
 }

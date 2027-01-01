@@ -1,5 +1,27 @@
 # What changed
 
+## 4.9.0
+
+This release brings together the work on security, steady connections and clearer screens. Please update both your PC and your phone. Versions 4.7 and earlier have security problems that are fixed since 4.8.
+
+**New**
+- **See how full a chat is.** The top of a chat shows how much of the model's context it uses, always in the same place. It turns orange from 80%. Tap it for the exact numbers.
+
+**Fixed**
+- The size of a model is right before it was loaded for the first time.
+- The app tells its real version in the setup report.
+
+**Easier to install**
+- Windows treats most new home networks as public, and then phones can't connect at home. The installer now notices, asks whether it is your own network, and can make it private. **Check my setup** finds it too. Before, it said that everything was fine.
+
+**Security**
+- The bundled Node.js is 24.24.0, with the security fixes of three releases. The installer can't be built for others with an older one anymore.
+- The relay moved to addresses that only your PC can claim. See below if you run your own.
+
+**If you run your own relay**
+- The default Cloudflare Worker name is now `bionic-phone-relay-v2`. `wrangler deploy` **replaces** a worker of the same name, so if your phone is already using a relay, deploy a new relay under a **new** name, point the PC at it, open the app once on home Wi-Fi so the phone learns the new address, and only then retire the old worker. Deploying over the name your phone relies on cuts it off until it is back on home Wi-Fi. See docs/REMOTE.md.
+- Relay hardening: the relay frees a connection slot the moment a phone is removed or drops off (so one phone can't hold them all), and the self-hosted relay no longer keeps anything for a made-up mailbox.
+
 ## 4.8.1
 
 A follow-up to the 4.8 security update. Please update both your PC bridge and your phone app so they are on the same build.
@@ -12,6 +34,41 @@ A follow-up to the 4.8 security update. Please update both your PC bridge and yo
 
 **Changed**
 - Version numbers are raised to 4.8.1 so this build is distinct from the earlier 4.8.
+
+**New**
+- **All, PC and Phone:** the chat list has three tabs, so you can see the chats you started on your PC and the ones you started on your phone apart. Chats that need you, or are working, are on top. Chats from before this version are under PC. To move one, hold it and choose **List under phone chats**.
+- **Messages no longer get lost.** Until your PC has confirmed a message, it stays in its chat and on your phone, with its photos and files. That holds when you leave the chat, lose the connection, change from Wi-Fi to mobile data, or close the app. It goes out by itself, and never twice. If your PC's bridge stopped just as a message was going out, the app asks you to check the chat instead of sending it again.
+- Photos and files that you added but didn't send yet are still there when you come back.
+- If your voice recording can't be written down because the connection is gone, it is kept, with **Try again**.
+- If your PC refuses a message, it is kept with the reason and what you can do about it, and isn't tried again by itself. One that was refused because you're away waits until you're home, and goes out with **Send now**.
+
+**Questions from Bionic**
+- Your answer goes to exactly the question that was on your phone. The bridge presses only the buttons of that question, and Submit only while your choice, and no other, is selected. When it can't be sure, it presses nothing and says so. It waits up to 12 seconds for Bionic to take an answer. "Answer sent" appears only when Bionic took it.
+- An answer fits only the question that was on your phone. When the model asks the very same thing again, you answer again.
+- If your phone may not answer right now, for example away from home, the question says so, and where to change it. If Bionic doesn't take an answer, it says whether anything was allowed.
+- **Allow** and **Don't allow** look different, and long choices fit.
+
+**More than one computer**
+- A new chat that waits for a computer goes only to that one, unless you tap **Send to** another. What waited for more than a day asks before it goes out. Before a chat is copied, or one that waits for another computer is moved or deleted, the app asks you.
+- Files keep their own place when a chat moves back and forth. A file that changed on both computers is kept twice, side by side. Settings files, files that may hold secrets, such as `.env`, and shortcuts and programs stay on their computer, and the chat says which.
+- Removing a computer also deletes what this phone kept of it: copies of its chats, drafts, and messages that weren't sent yet.
+
+**Better on a slow or broken connection**
+- A chat that hangs no longer holds up the next one you open.
+- When something can't be loaded, the app says why and offers **Try again**, instead of loading forever. After a few seconds it also says that the connection is slow.
+- An answer stays on screen while the app reconnects. Before, it disappeared for a moment.
+- Through a relay, the app notices a connection that went dead, for example in an elevator, and is back soon after you are. Large files also arrive over a slow line.
+- A phone can move to a new relay while you're away. It keeps using the old one until your PC has answered over the new one, and **Paired phones** shows which phones still have to move. The PC leaves the old relay only after each phone has also been at home once, so a new relay that fails can't cut you off. If your PC goes back to 4.8, the app finds it again by itself.
+- When the relay can't pass you on to your PC, the app says so and what to do, instead of asking you to pair again.
+- Switches and settings show when they wait for your PC, and only move when your PC has confirmed it.
+- Large web pages that the model made open quickly. One over 5 MB is shown as it is.
+- The app no longer fetches its screens again at every start.
+
+**Better to use**
+- Larger text no longer runs off the screen, buttons are easier to hit, and a screen reader stays where you are.
+- The settings are grouped by what is on your PC and what is on this phone. The menu of a chat starts with what you can do with that chat.
+- If your PC no longer knows your phone, or the phone couldn't keep the pairing safely, the app says so and **Pair again** takes you straight to pairing.
+- The app comes back to the chat you were in when Android closed it, or when the phone turned dark.
 
 ## 4.8
 

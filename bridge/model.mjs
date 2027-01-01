@@ -49,7 +49,12 @@ const first = () => MODELS[settings.model] ? settings.model : Object.keys(MODELS
 // A tool may load it smaller for a moment, for itself: that says nothing about the next time.
 let live = {};
 function savedSize(key) { try { const n = JSON.parse(fs.readFileSync(path.join(lmHome, '.internal', 'user-concrete-model-default-config', ...key.split('/')) + '.json', 'utf8')).load.fields.find(f => f.key === 'llm.load.contextLength')?.value; return Number.isInteger(n) && n > 0 ? n : null; } catch { return null; } }
-export const contextOf = key => live[key] ?? settings.contexts?.[key] ?? MODELS[key]?.context ?? 32768;
+const saved = new Map(); // key -> [when it was read, size]. The phone asks every few seconds
+const savedNow = key => { let s = saved.get(key); if (!s || Date.now() - s[0] > 10000) saved.set(key, s = [Date.now(), savedSize(key)]); return s[1]; };
+const known = key => live[key] ?? (key ? savedNow(key) : null) ?? settings.contexts?.[key] ?? MODELS[key]?.context;
+export const contextOf = key => known(key) ?? 32768; // a careful guess
+/** False while the size is only that guess, so nobody is told how full a chat is. */
+export const sized = key => known(key) != null;
 function learn(list) {
   live = {};
   for (const [key, now] of list) {

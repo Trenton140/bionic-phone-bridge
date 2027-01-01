@@ -13,7 +13,7 @@ import dgram from 'node:dgram';
 import { execFile } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { sendMessage, stopChat, canSend, newChat, draftOf } from './sender.mjs';
-import { look, modelState, modelList, change, idleCheck, isLoaded, byLabel, contextOf, settings, setSetting, findModels, MODELS } from './model.mjs';
+import { look, modelState, modelList, change, idleCheck, isLoaded, byLabel, contextOf, sized, settings, setSetting, findModels, MODELS } from './model.mjs';
 import * as summary from './summary.mjs';
 import { setChat } from './choose.mjs';
 import { transcribe, hasKey, speech, VOICES } from './voice.mjs';
@@ -22,13 +22,16 @@ import { talk, warm } from './talk.mjs';
 import { liveChat, questions, answer } from './live.mjs';
 import { remote } from './sender.mjs';
 import { catchUp, speed, live as liveSpeed, lastModel, learnFile, RANGES } from './speed.mjs';
-import { findFile, listFolder, onePage, zip, typeOf } from './files.mjs';
+import { findFile, listFolder, onePage, PAGE_MOST, zip, typeOf } from './files.mjs';
 import * as outbox from './outbox.mjs';
 import * as uploads from './uploads.mjs';
 import * as labels from './labels.mjs';
 import { rollBack, fork, carryOn, setShell, SHELL } from './controls.mjs';
 import { machine, setMachine, normalizeRelay, DEFAULT_RELAY } from './machine.mjs';
 import { createTunnel } from './tunnel.mjs';
+import { mailboxV2Of, mailboxOf } from './e2ee.mjs';
+import * as watchdog from './watchdog.mjs';
+import { relayMove, whole } from './relaymove.mjs';
 import * as carry from './carryon.mjs';
 import { VERSION, here, dataDir, lmHome, readJson, writeJson } from './paths.mjs';
 import { identity } from './cert.mjs';
@@ -64,11 +67,11 @@ if (fs.existsSync(phonesFile)) {
   phones = phones.filter(p => typeof p?.hash === 'string').map(p => ({ id: p.id ?? p.hash.slice(0, 8), name: p.name ?? 'Phone', ...p }));
 }
 const savePhones = () => writeJson(phonesFile, phones, 2);
-const phoneList = me => phones.map(p => ({ id: p.id, name: p.name, added: p.added ?? null, seen: p.seen ?? null, here: p === me }));
+const phoneList = me => phones.map(p => ({ ...(move.waiting().includes(p) ? { moves: true } : {}), id: p.id, name: p.name, added: p.added ?? null, seen: p.seen ?? null, here: p === me }));
 function unpair(id) {
   const n = phones.length; phones = phones.filter(p => p.id !== id);
   if (phones.length === n) return false;
-  savePhones(); tunnel?.syncPhones();
+  savePhones(); tunnel?.syncPhones(); tunnelOld?.syncPhones(); move.settle();
   const dropped = outbox.dropPhone(id), hadBackup = !!backup; if (hadBackup) dropBackup(); // a removed phone must not keep a queued message or a way back in
   const extra = hadBackup ? (dropped ? `, cleared ${dropped} queued and the backup code` : ', cleared the backup code') : (dropped ? `, cleared ${dropped} queued` : '');
   console.log(`${new Date().toLocaleTimeString()}  A phone was removed` + extra);
@@ -204,7 +207,7 @@ function chats(most = 30) {
       const l = labels.of(r.id);
       let title = l.name || r.name || moved.titleOf(r.id) || (/^<moved-chat/.test(r.suggested ?? '') ? '' : r.suggested) || titles.get(r.id);
       if (!title) { title = firstUserText(db, r.head); if (title !== 'New chat') titles.set(r.id, title); }
-      out.push({ project: p.id, projectName: p.name, id: r.id, title, updated: r.t, working: isWorking(db, r.head, r.t), ask: asked.some(q => q.id === r.id), preview: preview(db, r.head), ...(l.pin ? { pin: true } : {}), ...(l.hide >= r.t ? { hidden: true } : {}), ...(outbox.waitingIn(r.id).length ? { queued: outbox.waitingIn(r.id).length, held: outbox.waitingIn(r.id).some(m => m.problem) } : {}) });
+      out.push({ project: p.id, projectName: p.name, id: r.id, title, updated: r.t, working: isWorking(db, r.head, r.t), ask: asked.some(q => q.id === r.id), preview: preview(db, r.head), ...(l.by === 'phone' || !l.by && moved.cameFrom(r.id) === 'Phone' ? { by: 'phone' } : {}), ...(l.pin ? { pin: true } : {}), ...(l.hide >= r.t ? { hidden: true } : {}), ...(outbox.waitingIn(r.id).length ? { queued: outbox.waitingIn(r.id).length, held: outbox.waitingIn(r.id).some(m => m.problem) } : {}) });
     }
   });
   for (const h of moved.waiting()) { // came from another computer and not continued yet
@@ -569,8 +572,8 @@ const trackTimer = t => { t.unref?.(); timers.push(t); return t; };
 const stopTimers = () => { for (const t of timers) clearInterval(t); timers.length = 0; };
 process.on('uncaughtException', e => console.error(new Date().toISOString(), 'uncaught', e?.stack || e?.message || e));
 process.on('unhandledRejection', e => console.error(new Date().toISOString(), 'unhandled', e?.stack || e?.message || e));
-process.once('SIGINT', () => { tunnel?.close(); stopTimers(); server.close(); process.exit(0); });
-process.once('SIGTERM', () => { tunnel?.close(); stopTimers(); server.close(); process.exit(0); });
+process.once('SIGINT', () => { tunnel?.close(); tunnelOld?.close(); stopTimers(); server.close(); process.exit(0); });
+process.once('SIGTERM', () => { tunnel?.close(); tunnelOld?.close(); stopTimers(); server.close(); process.exit(0); });
 trackTimer(setInterval(() => { if (Date.now() - lastAsk < 15000) pollGpu(); }, 4000));
 trackTimer(setInterval(() => { if (Date.now() - lastAsk < 15000) { checkSend(); look(); } }, 5000));
 // Runs whether or not the phone is connected. Anything still going on in a chat counts as use.
@@ -606,7 +609,7 @@ function status(asking = true) {
       }
     } catch { /* log rotated */ }
   }
-  return { pc: { name: machine.name, backup: backup?.made ?? 0, answers: machine.answers === true, moves: true, awake: machine.keepAwake, context: contextOf(model.key), room: roomLeft(), threads: threadRooms() }, busy, context, ram: { usedGB: +((os.totalmem() - os.freemem()) / 2 ** 30).toFixed(1), totalGB: Math.round(os.totalmem() / 2 ** 30) }, gpu: gpu && { ...gpu, ...temps }, cpuFan, battery, model, voice: { key: hasKey(), on: settings.geminiVoice, voices: VOICES, local: localVoice() }, speed: { ...liveSpeed(loadedName() ?? undefined), model: loadedName() ?? lastModel() }, canSend: sendReady, bionic: bionic.state, version: VERSION, ui: uiVersion() };
+  return { pc: { name: machine.name, backup: backup?.made ?? 0, answers: machine.answers === true, moves: true, awake: machine.keepAwake, context: contextOf(model.key), room: roomLeft(), threads: threadRooms() }, busy, context, sized: sized(model.key), ram: { usedGB: +((os.totalmem() - os.freemem()) / 2 ** 30).toFixed(1), totalGB: Math.round(os.totalmem() / 2 ** 30) }, gpu: gpu && { ...gpu, ...temps }, cpuFan, battery, model, voice: { key: hasKey(), on: settings.geminiVoice, voices: VOICES, local: localVoice() }, speed: { ...liveSpeed(loadedName() ?? undefined), model: loadedName() ?? lastModel() }, canSend: sendReady, bionic: bionic.state, version: VERSION, ui: uiVersion() };
 }
 
 // ---- live view of one chat: the answer as it is written, sent only when something changes ----
@@ -704,6 +707,7 @@ async function sendNow({ project, id, text, photos = [], files = [], model, leve
     return no(e.code ?? 'failed');
   } finally { sendingCount--; }
   console.log(`${new Date().toLocaleTimeString()}  Message sent from your phone`);
+  if (isNew && !h) labels.set(sent, { by: 'phone' }); // so the app can list it under phone chats
   uploads.drop(files);
   if (isNew) for (let i = 0; i < 20 && !(home = homeOf(sent)); i++) await new Promise(r => setTimeout(r, 150));
   if (h) moved.continued(h, home?.id ?? (isNew ? newHome(sent)?.id : project), sent);
@@ -732,26 +736,26 @@ const readRaw = (req, most, timeoutMs = 60000) => new Promise((ok, no) => {
 });
 let tunnelPort = 0;
 const PC_RELAY_SECRET = crypto.createHmac('sha256', ownKey).update('bionic-relay-pc-v1|' + fingerprint).digest('hex');
-let tunnel = null, relayState = 'off';
-function dispatchTunneled(reqMeta, phone, sink) {
+// B1: the relay mailbox the phone must use. The phone learns this from /api/ping over its signed-in encrypted
+// connection; it never computes it and never gets it from the relay. Stable across restarts (keyed by key.pem).
+const RELAY_MAILBOX = mailboxV2Of(PC_RELAY_SECRET);
+let tunnel = null, tunnelOld = null, relayState = 'off', oldState = 'off';
+function dispatchTunneled(reqMeta, phone, sink, relay = '') {
   const fwdHeaders = {};
   for (const [k, v] of Object.entries(reqMeta.headers)) {
-    if (['host', 'connection', 'keep-alive', 'transfer-encoding', 'content-length', 'expect', 'te', 'trailer', 'upgrade', 'sec-websocket-key', 'x-bionic-tunnel', 'x-bionic-phone-id'].includes(k)) continue;
+    if (['x-bionic-relay', 'host', 'connection', 'keep-alive', 'transfer-encoding', 'content-length', 'expect', 'te', 'trailer', 'upgrade', 'sec-websocket-key', 'x-bionic-tunnel', 'x-bionic-phone-id'].includes(k)) continue;
     fwdHeaders[k] = v;
   }
   fwdHeaders.host = `127.0.0.1:${tunnelPort}`;
   fwdHeaders['x-bionic-phone-id'] = phone.id;
+  if (relay) fwdHeaders['x-bionic-relay'] = relay; // which relay it came through
   const r = https.request({
     hostname: '127.0.0.1',
     port: tunnelPort,
     path: reqMeta.path,
     method: reqMeta.method,
     headers: fwdHeaders,
-    rejectUnauthorized: false,
-    checkServerIdentity: (_host, certInfo) => {
-      const got = crypto.createHash('sha256').update(certInfo.raw).digest('hex');
-      return same(got, fingerprint) ? undefined : new Error('local cert mismatch');
-    },
+    rejectUnauthorized: false, // this is our own listener, in this same process: it holds the port for as long as we run
   }, res => {
     const outHeaders = {};
     for (const [k, v] of Object.entries(res.headers)) {
@@ -783,17 +787,45 @@ function dispatchTunneled(reqMeta, phone, sink) {
 }
 function startTunnel() {
   tunnel?.close(); tunnel = null;
+  tunnelOld?.close(); tunnelOld = null; oldState = 'off';
+  if (phones.length) move.begin(); // the last phone that it waited for may have been removed
   const url = normalizeRelay(process.env.BIONIC_PHONE_RELAY || machine.relay);
   if (!url) { relayState = 'off'; push(); return; }
+  // The new (v2) relay: the mailbox is proven from the secret, and the phone learns it from /api/ping.
   tunnel = createTunnel({
     relayUrl: url,
     pcId: fingerprint,
     pcSecret: PC_RELAY_SECRET,
+    mailbox: mailboxV2Of(PC_RELAY_SECRET),
     getPhones: () => phones,
-    dispatch: dispatchTunneled,
+    dispatch: (reqMeta, phone, sink) => dispatchTunneled(reqMeta, phone, healthy(sink), 'new'),
     onState: s => { relayState = s; push(); },
   });
+  const old = normalizeRelay(machine.relayOld);
+  if (old && old !== url) {
+    // Also answer the OLD relay at the OLD (fingerprint-derived v1) mailbox, so a phone still on the pre-B1 app stays
+    // connected while the user installs the new one. It bootstraps there, reads the new address + mailbox from
+    // /api/ping, and moves. It closes once every paired phone has moved (relaymove.mjs).
+    tunnelOld = createTunnel({
+      relayUrl: old,
+      pcId: fingerprint,
+      pcSecret: PC_RELAY_SECRET,
+      mailbox: mailboxOf(fingerprint),
+      getPhones: () => phones,
+      dispatch: (reqMeta, phone, sink) => dispatchTunneled(reqMeta, phone, healthy(sink)),
+      onState: s => { oldState = s; showHealth(); },
+    });
+  }
 }
+// The install arms the watchdog (bridge/watchdog.mjs) just before the upgrade, leaving a pointer in our data folder. The new version works when
+// a paired phone got a whole answer through a relay, whichever one: a phone may stay on the old relay for days, until its app is updated.
+let watchdogDone = false;
+function confirmWatchdog() { watchdogDone = watchdog.confirm(dataDir) || !watchdog.pending(dataDir); } // if it couldn't be written down, the next answer tries again
+/** While an upgrade still has to prove itself, the watchdog looks here to see that the bridge runs and that a phone with the older app can reach it. */
+function showHealth() { if (!watchdogDone && watchdog.pending(dataDir)) watchdog.pcHealthy(dataDir, { oldRelay: !!tunnelOld && oldState === 'connected' }); }
+setInterval(showHealth, 30000).unref();
+const healthy = sink => watchdogDone ? sink : whole(sink, confirmWatchdog);
+const move = relayMove({ config: machine, set: setMachine, phones: () => phones, done: () => { const old = tunnelOld; tunnelOld = null; if (old) setTimeout(() => old.close(), 120000).unref(); } }); // what is still going on there may finish
 /** Whether this request may answer Bionic's questions. Over the relay that needs its own switch as well. */
 const mayApprove = viaTunnel => machine.answers === true && (!viaTunnel || machine.remoteAnswers === true);
 // "Auto Review" and "Allow all" run commands without a per-command approval, so from away they need the same remote-approval switch.
@@ -832,7 +864,7 @@ const handleRequest = async (req, res, viaTunnel) => {
       const called = typeof name === 'string' && name.replace(/[<>\p{Cc}]/gu, '').trim().slice(0, 40) || 'Phone';
       phones.push({ id: crypto.randomBytes(4).toString('hex'), hash: sha(token), name: called, added: Date.now(), seen: Date.now() });
       savePhones();
-      tunnel?.syncPhones();
+      tunnel?.syncPhones(); tunnelOld?.syncPhones();
       if (p === backup) dropBackup(); else pairing = null;
       console.log(`${new Date().toLocaleTimeString()}  ${called} is paired` + (p.made ? ' with the backup code. That code no longer works.' : '.'));
       tell({ paired: called });
@@ -843,6 +875,7 @@ const handleRequest = async (req, res, viaTunnel) => {
     if (viaTunnel && !same(who.id, String(req.headers['x-bionic-phone-id'] ?? ''))) return send(res, 403, { error: 'forbidden' });
     if (Date.now() - (who.seen ?? 0) > 3600000) { who.seen = Date.now(); savePhones(); }
     lastPhone = Date.now();
+    if (!viaTunnel && move.home(who)) push();
     const from = viaTunnel ? 'relay' : String(req.socket.remoteAddress).replace(/^::ffff:/, '');
     if (!seenFrom.has(from) && seenFrom.size < 200) { seenFrom.add(from); console.log(`${new Date().toLocaleTimeString()}  Your phone connected from ${from}`); }
     if (req.method === 'POST' && POSTS.includes(url.pathname)) {
@@ -866,7 +899,7 @@ const handleRequest = async (req, res, viaTunnel) => {
         console.log(`${new Date().toLocaleTimeString()}  A chat arrived from ${b.from}`);
         return send(res, 200, r);
       }
-      const { room, scope, project, id, text, action, force, on, value, phone, photos = [], files = [], items, spoken, voice, queue, entry, shell, name, pin, hide, inProject, key, choice, model, level, audio, type, detail = '' } = await readBody(req, ['/api/send', '/api/voice', '/api/edit'].includes(url.pathname) ? 12e6 : url.pathname === '/api/talk' ? 2e6 : 40000);
+      const { room, scope, project, id, text, action, force, on, value, phone, photos = [], files = [], items, spoken, voice, queue, entry, shell, name, pin, hide, by, inProject, key, choice, model, level, audio, type, detail = '' } = await readBody(req, ['/api/send', '/api/voice', '/api/edit'].includes(url.pathname) ? 12e6 : url.pathname === '/api/talk' ? 2e6 : 40000);
       if (url.pathname === '/api/talk') { // a quick exchange with the loaded model, outside Bionic
         if (action === 'warm') { warm(); if (isLocal(voice)) warmVoice(); return send(res, 200, { ok: true }); }
         if (!Array.isArray(items) || !items.length || items.length > 400 || !items.every(i => i && ['you', 'qwen'].includes(i.who) && typeof i.text === 'string' && i.text.length <= 100000)) return send(res, 400, { error: 'bad' });
@@ -935,10 +968,10 @@ const handleRequest = async (req, res, viaTunnel) => {
       if (url.pathname === '/api/answer') {
         if (!mayApprove(viaTunnel)) return send(res, 403, { error: 'answersoff' });
         if (!isId(id) || !/^[a-f0-9]{32}$/.test(key) || !Number.isInteger(choice) || choice < 0 || choice > 9 || typeof detail !== 'string' || detail.length > 4000) return send(res, 400, { error: 'bad' });
-        try { await answer(id, key, choice, detail.trim()); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
+        let said; try { said = await answer(id, key, choice, detail.trim()); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
         console.log(`${new Date().toLocaleTimeString()}  Question answered from your phone`);
         asked = await questions();
-        return send(res, 200, { ok: true });
+        return send(res, 200, { ok: true, ...(said === 'nodetail' ? { nodetail: true } : {}) });
       }
       if (url.pathname === '/api/model') {
         if (action === 'idle' || action === 'voice') {
@@ -967,29 +1000,30 @@ const handleRequest = async (req, res, viaTunnel) => {
         try { return send(res, 200, { ok: true, ...await setChat(project, id, { model: MODELS[model]?.label, quant: MODELS[model]?.quant, level }) }); } catch (e) { return send(res, 409, { error: e.code ?? 'failed' }); }
       }
       if (url.pathname === '/api/label') {
-        if (!isId(id) || name != null && typeof name !== 'string' || pin != null && typeof pin !== 'boolean' || hide != null && typeof hide !== 'boolean') return send(res, 400, { error: 'bad' });
-        labels.set(id, { name, pin, hide });
+        if (!isId(id) || name != null && typeof name !== 'string' || pin != null && typeof pin !== 'boolean' || hide != null && typeof hide !== 'boolean' || by != null && !['pc', 'phone'].includes(by)) return send(res, 400, { error: 'bad' });
+        labels.set(id, { name, pin, hide, by });
         return send(res, 200, { ok: true });
       }
       if (url.pathname === '/api/queue') {
         if (!outbox.isKey(key)) return send(res, 400, { error: 'bad' });
         if (action === 'remove') { const m = outbox.remove(key); if (m) uploads.drop(m.files); return m ? send(res, 200, { ok: true, text: m.text }) : send(res, 409, { error: 'gone' }); }
         if (action !== 'send') return send(res, 400, { error: 'bad' });
-        const m = outbox.remove(key);
+        const m = outbox.take(key);
         if (!m) return send(res, 409, { error: 'gone' });
         if (isId(project) && isId(id) && workingNow(project, id)) { // "Send now" stops the model first
-          try { await stopChat(project, id); } catch (e) { if (e.code !== 'notrunning') { outbox.add(m, true); return send(res, 409, { error: e.code ?? 'failed' }); } }
+          try { await stopChat(project, id); } catch (e) { if (e.code !== 'notrunning') { outbox.settle(m, false); return send(res, 409, { error: e.code ?? 'failed' }); } }
         }
         m.viaTunnel = viaTunnel; // the origin that matters is where THIS request came from: a message refused from away is sent on once a home request delivers it, and a home-queued message sent on from away is gated
-        const r = await sendNow(m);
-        if (r.body.error) { outbox.add(m, true); outbox.hold(m.id, r.body.error); }
+        let r; try { r = await sendNow(m); } catch (e) { outbox.settle(m, false); outbox.hold(m.id, 'failed'); throw e; }
+        outbox.settle(m, !r.body.error);
+        if (r.body.error) outbox.hold(m.id, r.body.error);
         return send(res, r.code, r.body);
       }
       if (url.pathname === '/api/fork' || url.pathname === '/api/continue') {
         if (!isId(project) || !isId(id) || url.pathname === '/api/fork' && !isId(entry)) return send(res, 400, { error: 'bad' });
         const r = await outbox.once(key, async () => {
           try {
-            if (url.pathname === '/api/fork') { const made = await fork(project, id, entry, viaTunnel && !mayApprove(viaTunnel)); let home = null; for (let i = 0; i < 20 && !(home = homeOf(made)); i++) await new Promise(r => setTimeout(r, 150)); return { code: 200, body: { ok: true, id: made, project: home?.id ?? project } }; }
+            if (url.pathname === '/api/fork') { const made = await fork(project, id, entry, viaTunnel && !mayApprove(viaTunnel)); if (labels.of(id).by) labels.set(made, { by: labels.of(id).by }); let home = null; for (let i = 0; i < 20 && !(home = homeOf(made)); i++) await new Promise(r => setTimeout(r, 150)); return { code: 200, body: { ok: true, id: made, project: home?.id ?? project } }; }
             if (!await canGo(id)) return { code: 409, body: { error: 'unloaded' } };
             await carryOn(project, id, viaTunnel && !mayApprove(viaTunnel));
             return { code: 200, body: { ok: true } };
@@ -1034,7 +1068,14 @@ const handleRequest = async (req, res, viaTunnel) => {
       res.keep = 'private, no-cache';
       return send(res, 200, body, url.pathname === '/' ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8');
     }
-    if (url.pathname === '/api/ping') return send(res, 200, { name: machine.name, host: os.hostname(), addresses: addresses(), wake: wake(), relay: machine.relay || '', version: VERSION });
+    // During a change-over machine.relayOld is the old address we also serve. A 4.8 phone reads `relay`, so that stays
+    // the OLD address until the change-over ends; the new app reads `relayNext` (the new address) and `mailbox` (v2).
+    // Normally relayOld is "" and `relay` is the single address, relayNext "". No `mailbox` field => a 4.8 PC.
+    if (url.pathname === '/api/ping') {
+      const servingOld = machine.relayOld || '', overNew = viaTunnel && req.headers['x-bionic-relay'] === 'new';
+      if (overNew && url.searchParams.has('arrived')) { if (move.arrived(who, url.searchParams.get('arrived'))) push(); }
+      return send(res, 200, { name: machine.name, host: os.hostname(), addresses: addresses(), wake: wake(), relay: servingOld || machine.relay || '', relayNext: servingOld ? (machine.relay || '') : '', mailbox: RELAY_MAILBOX, ...(overNew ? { arrived: move.word(who) } : {}), version: VERSION });
+    }
     if (url.pathname === '/api/check') return send(res, 200, await checkSetup(checkWith()));
     if (url.pathname === '/api/addons') return send(res, 200, addons.list());
     if (url.pathname === '/api/phones') return send(res, 200, phoneList(who));
@@ -1057,7 +1098,7 @@ const handleRequest = async (req, res, viaTunnel) => {
       if (out.working || c?.ask || now?.working || now?.ask) return send(res, 409, { error: 'working' });
       return send(res, 200, moved.pack({ name: machine.name, project: p, id: s, title: c?.title ?? 'Chat', items: out.items, files: madeFiles(p, s) ?? [], to: goingTo.get(s), summary: summary.jobOf(s, out.version)?.summary }));
     }
-    if (url.pathname === '/api/status') { await catchUp(logDirs); if (loadedName()) learnFile(modelState().key); const s = status(); s.pc.answers = mayApprove(viaTunnel); return send(res, 200, s); }
+    if (url.pathname === '/api/status') { await catchUp(logDirs); if (loadedName()) learnFile(modelState().key); const s = status(); s.pc.answers = mayApprove(viaTunnel); if (viaTunnel) s.pc.away = true; if (machine.answers === true && !s.pc.answers) s.pc.awayOff = true; /* on at home, off from away */ return send(res, 200, s); }
     if (url.pathname === '/api/speed') {
       const range = url.searchParams.get('range');
       if (!RANGES.includes(range)) return send(res, 400, { error: 'bad' });
@@ -1086,7 +1127,7 @@ const handleRequest = async (req, res, viaTunnel) => {
       const q = await questions(), all = chats();
       const name = id => all.find(c => c.id === id)?.title ?? 'a chat', brief = c => ({ project: c.project, id: c.id, title: c.title });
       return send(res, 200, { working: all.filter(c => c.working && !q.some(x => x.id === c.id)).map(brief), recent: all.slice(0, 12).map(c => ({ ...brief(c), working: c.working, preview: c.preview })),
-        asks: q.map(x => ({ ...brief(all.find(c => c.id === x.id) ?? { id: x.id, title: name(x.id) }), key: x.ask.key, text: x.ask.text.slice(0, 1500), folder: x.ask.folder, cut: x.ask.text.length > 1500, choices: mayApprove(viaTunnel) ? x.ask.choices : [], yes: x.ask.yes, no: x.ask.no })) });
+        asks: q.map(x => ({ ...brief(all.find(c => c.id === x.id) ?? { id: x.id, title: name(x.id) }), key: x.ask.key, text: x.ask.text.slice(0, 1500), folder: x.ask.folder, cut: x.ask.text.length > 1500, choices: mayApprove(viaTunnel) ? x.ask.choices : [], off: mayApprove(viaTunnel) ? '' : machine.answers === true ? 'away' : 'all', yes: x.ask.yes, no: x.ask.no })) });
     }
     if (url.pathname === '/api/search') {
       const q = (url.searchParams.get('q') ?? '').trim();
@@ -1110,7 +1151,7 @@ const handleRequest = async (req, res, viaTunnel) => {
       const f = chatFile(p, s, asked);
       if (!f) return send(res, 404, { error: 'not found' });
       if (url.pathname === '/api/file-info') return send(res, 200, { path: f.rel, name: f.name, size: f.size, type: typeOf(f.full) });
-      if (url.searchParams.get('page') === '1' && typeOf(f.full) === 'text/html') { const b = Buffer.from(onePage(f.root, f)); return sendFile(res, f.name, 'text/html; charset=utf-8', b, b.length); }
+      if (url.searchParams.get('page') === '1' && typeOf(f.full) === 'text/html' && f.size <= PAGE_MOST) { const b = Buffer.from(onePage(f.root, f)); return sendFile(res, f.name, 'text/html; charset=utf-8', b, b.length); }
       // A download that was cut off goes on where it stopped, as long as the file is still the same.
       const tag = '"' + crypto.createHash('sha1').update(`${f.full}|${f.size}|${fs.statSync(f.full).mtimeMs}`).digest('hex').slice(0, 20) + '"', range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
       const about = { etag: tag, 'accept-ranges': 'bytes' }, from = range ? +range[1] : 0, to = range?.[2] ? Math.min(+range[2], f.size - 1) : f.size - 1;
@@ -1172,7 +1213,7 @@ function push() {
   let busy = false;
   try { busy = chats().some(c => c.working) || outbox.anyReady(); } catch { /* shown by the setup check */ }
   const near = Date.now() - lastPhone < 120000;
-  const now = JSON.stringify({ state: { version: VERSION, name: machine.name, phones: phoneList(), near, busy, awake: machine.keepAwake === 'always' || machine.keepAwake !== 'never' && (busy || near), keepAwake: machine.keepAwake, answers: machine.answers === true, remoteAnswers: machine.remoteAnswers === true, relay: machine.relay || '', relayState, key: hasKey(), addresses: addresses(), bionic: bionic.state } });
+  const now = JSON.stringify({ state: { version: VERSION, name: machine.name, phones: phoneList(), near, busy, awake: machine.keepAwake === 'always' || machine.keepAwake !== 'never' && (busy || near), keepAwake: machine.keepAwake, answers: machine.answers === true, remoteAnswers: machine.remoteAnswers === true, relay: machine.relay || '', relayState, relayOld: machine.relayOld || '', relayWaiting: move.waiting().map(p => p.name || p.id), key: hasKey(), addresses: addresses(), bionic: bionic.state } });
   if (now !== pushed) { pushed = now; tell(JSON.parse(now)); }
 }
 async function command(c) {

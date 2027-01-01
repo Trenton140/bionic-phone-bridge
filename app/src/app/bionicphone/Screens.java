@@ -24,6 +24,8 @@ final class Screens {
     static synchronized boolean update(Context c, SharedPreferences prefs, Pcs.One pc) {
         File d = dir(c, pc.id), fresh = new File(d.getPath() + ".new");
         try {
+            String now = Pc.get(prefs, pc, "/api/status").optString("ui"); // a short word that changes with the screens, so nothing is fetched again for nothing
+            if (!now.isEmpty() && now.equals(kept(d))) return false;
             wipe(fresh); fresh.mkdirs();
             boolean differs = !new File(d, "complete").exists();
             for (String f : FILES) {
@@ -31,13 +33,16 @@ final class Screens {
                 try (OutputStream o = new FileOutputStream(to)) { Pc.copy(prefs, pc, f.equals("page.html") ? "/" : "/" + f, o); }
                 if (!differs) differs = !Arrays.equals(java.nio.file.Files.readAllBytes(to.toPath()), java.nio.file.Files.readAllBytes(new File(d, f).toPath()));
             }
-            if (!differs) return false;
+            if (!differs) { keep(d, now); return false; }
             boolean same = true; // as what the app itself brought
             for (String f : FILES) try (InputStream i = c.getAssets().open(f)) { ByteArrayOutputStream b = new ByteArrayOutputStream(); byte[] buf = new byte[16384]; for (int k; (k = i.read(buf)) > 0; ) b.write(buf, 0, k); same &= Arrays.equals(b.toByteArray(), java.nio.file.Files.readAllBytes(new File(fresh, f).toPath())); }
             boolean had = new File(d, "complete").exists();
-            new File(fresh, "complete").createNewFile(); wipe(d); if (!fresh.renameTo(d)) return false;
+            new File(fresh, "complete").createNewFile(); keep(fresh, now); wipe(d); if (!fresh.renameTo(d)) return false;
             return had || !same;
         } catch (Exception e) { return false; } finally { wipe(fresh); }
     }
+    private static String kept(File d) { File f = new File(d, "version"); try { return new File(d, "complete").exists() && f.exists() ? new String(java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8") : ""; } catch (IOException e) { return ""; } }
+    private static void keep(File d, String version) throws IOException { try (OutputStream o = new FileOutputStream(new File(d, "version"))) { o.write(version.getBytes("UTF-8")); } }
+    static synchronized void forget(Context c, String id) { wipe(dir(c, id)); }
     private static void wipe(File d) { File[] l = d.listFiles(); if (l != null) for (File f : l) f.delete(); d.delete(); }
 }
