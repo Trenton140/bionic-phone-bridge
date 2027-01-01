@@ -82,7 +82,7 @@ export const winOps = {
     const ps = `@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith(${psStr(base)}, [System.StringComparison]::OrdinalIgnoreCase) }).Count`;
     try { const n = Number(execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8' }).trim()); return Number.isFinite(n) ? n : null; } catch { return null; }
   },
-  setAutostart(command) { execFileSync('reg', ['add', RUN_KEY, '/v', RUN_NAME, '/t', 'REG_SZ', '/d', command, '/f'], { stdio: 'ignore' }); },
+  setAutostart(command, name = RUN_NAME) { execFileSync('reg', ['add', RUN_KEY, '/v', name, '/t', 'REG_SZ', '/d', command, '/f'], { stdio: 'ignore' }); },
   launch(exe, args, dataDir) { const c = spawn(exe, args, { detached: true, stdio: 'ignore', env: { ...process.env, BIONIC_PHONE_DATA: dataDir } }); c.unref(); },
   // Delete the scheduled task so it stops running once the upgrade is confirmed or rolled back. Harmless if it is gone.
   removeTask(taskName = TASK_NAME) { try { execFileSync('schtasks', ['/delete', '/tn', taskName, '/f'], { stdio: 'ignore' }); } catch { /* may not exist */ } },

@@ -40,14 +40,15 @@ test('winOps.stopUnder stops only the processes running out of the given folder'
   } finally { for (const p of [inProg.pid, outside.pid]) try { process.kill(p); } catch { /* already gone */ } }
 });
 
-test('winOps.setAutostart writes the Run key, and a real launch starts a detached process', { skip: !WIN }, async () => {
+test('winOps.setAutostart writes a Run value, and a real launch starts a detached process', { skip: !WIN }, async () => {
   const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
-  const cmd = '"C:\\Fake\\BionicPhoneBridge.exe" --startup';
-  winOps.setAutostart(cmd);
+  const name = 'BionicPhoneWatchdogSelfTest'; // an INVENTED value name; this test never touches the real "BionicPhoneBridge" entry
+  const cmd = '"C:\\Fake\\SelfTest.exe" --startup';
+  winOps.setAutostart(cmd, name);
   try {
-    const out = execFileSync('reg', ['query', key, '/v', 'BionicPhoneBridge'], { encoding: 'utf8' });
-    assert.match(out, /BionicPhoneBridge\.exe" --startup/);
-  } finally { try { execFileSync('reg', ['delete', key, '/v', 'BionicPhoneBridge', '/f'], { stdio: 'ignore' }); } catch { /* ignore */ } }
+    const out = execFileSync('reg', ['query', key, '/v', name], { encoding: 'utf8' });
+    assert.match(out, /SelfTest\.exe" --startup/);
+  } finally { try { execFileSync('reg', ['delete', key, '/v', name, '/f'], { stdio: 'ignore' }); } catch { /* ignore */ } }
 
   // A real detached launch: the node copy writes a marker into the data folder it is given, proving spawn + env work.
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wd-launch-'));
@@ -72,15 +73,16 @@ test('a full rollback against a real running program: it is stopped, the relay r
   fs.writeFileSync(path.join(dataDir, 'machine.json'), JSON.stringify({ relay: 'wss://new.example' }));
   fs.writeFileSync(path.join(dataDir, '.upgrade-health.json'), JSON.stringify({ at: Date.now(), oldRelay: true }));
   const running = spawnUnder(programDir);
-  const runKey = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
-  const launched = [];
+  const launched = [], autostarts = [], removedTasks = [];
   try {
     await waitUnder(programDir, 1);
     // The rollback is a several-run job (stop the process, which may take a run or two; then revert the relay, re-point
     // start-up and record the launch; then confirm the copy). The copy exe here is a stub, so launch is recorded, not
     // really run, and the job settles at "confirm-start" with every OS step done. Advance `now` past both deadlines,
-    // and sleep between runs so the real process can die.
-    let r; const ops = { ...winOps, launch: (e, a, d) => launched.push([e, a, d]) };
+    // and sleep between runs so the real process can die. setAutostart and removeTask are recorded, NOT run, so the
+    // test never touches the real "BionicPhoneBridge" Run value or the real "BionicPhoneWatchdog" task; only the real
+    // stop-by-path and countUnder act, against the process this test started.
+    let r; const ops = { ...winOps, launch: (e, a, d) => launched.push([e, a, d]), setAutostart: (c, n) => autostarts.push([c, n]), removeTask: t => removedTasks.push(t) };
     for (let i = 0; i < 25; i++) {
       r = check({ markerDir: supervisorDir, now: Date.now() + 60000, ops });
       if (r.restored || r.step === 'confirm-start') break;
@@ -91,12 +93,10 @@ test('a full rollback against a real running program: it is stopped, the relay r
     assert.equal(winOps.countUnder(programDir), 0, 'the new version was stopped by path');
     assert.equal(JSON.parse(fs.readFileSync(path.join(dataDir, 'machine.json'), 'utf8')).relay, 'wss://old.example', 'the relay line reverted');
     assert.equal(fs.readFileSync(path.join(programDir, 'BionicPhoneBridge.exe'), 'utf8'), 'new', 'the program folder was never touched');
-    const runVal = execFileSync('reg', ['query', runKey, '/v', 'BionicPhoneBridge'], { encoding: 'utf8' });
-    assert.ok(runVal.includes(copyDir), 'start-with-Windows now points at the rollback copy');
+    assert.ok(autostarts.some(([c]) => c.includes(copyDir)), 'start-with-Windows was re-pointed at the rollback copy');
     assert.deepEqual(launched[0], [path.join(copyDir, 'BionicPhoneBridge.exe'), ['--startup'], dataDir], 'the old version would be launched from the copy');
   } finally {
     try { process.kill(running.pid); } catch { /* already stopped */ }
-    try { execFileSync('reg', ['delete', runKey, '/v', 'BionicPhoneBridge', '/f'], { stdio: 'ignore' }); } catch { /* ignore */ }
     for (const d of [copyDir, supervisorDir]) try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 });

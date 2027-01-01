@@ -20,11 +20,16 @@ if [ "${COMPILE_ONLY:-}" = "1" ]; then
 fi
 (cd build/dex && "$J/jar.exe" uf ../base.apk classes.dex)
 "$BT/zipalign.exe" -f 4 build/base.apk build/aligned.apk
-if [ ! -f signing/key.jks ]; then
-  mkdir -p signing; head -c 24 /dev/urandom | base64 | tr -d '/+=\n' > signing/password.txt
-  "$J/keytool.exe" -genkeypair -keystore signing/key.jks -storepass:file signing/password.txt -keypass:file signing/password.txt -alias app -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Bionic Phone" 2>/dev/null
+# Signing key: SIGNING_DIR may point at an existing key folder (e.g. where 4.8 was built). When it is set, a missing
+# key is a hard error -- never make a new one, because an app signed with a different key cannot install over the old
+# one and the pairing would be lost. When it is unset, fall back to a local ./signing key (generated for dev if absent).
+SIGN="${SIGNING_DIR:-signing}"
+if [ ! -f "$SIGN/key.jks" ]; then
+  if [ -n "$SIGNING_DIR" ]; then echo "SIGNING_DIR=$SIGNING_DIR but $SIGN/key.jks is missing; refusing to create a new key (it could not install over the existing app)." >&2; exit 3; fi
+  mkdir -p "$SIGN"; head -c 24 /dev/urandom | base64 | tr -d '/+=\n' > "$SIGN/password.txt"
+  "$J/keytool.exe" -genkeypair -keystore "$SIGN/key.jks" -storepass:file "$SIGN/password.txt" -keypass:file "$SIGN/password.txt" -alias app -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Bionic Phone" 2>/dev/null
 fi
 V=$(sed -n 's/.*versionName="\([^"]*\)".*/\1/p' AndroidManifest.xml)
-"$BT/apksigner.bat" sign --ks signing/key.jks --ks-pass file:signing/password.txt --out "../BionicPhone-$V${DEBUG:+-debug}.apk" build/aligned.apk
+"$BT/apksigner.bat" sign --ks "$SIGN/key.jks" --ks-pass file:"$SIGN/password.txt" --out "../BionicPhone-$V${DEBUG:+-debug}.apk" build/aligned.apk
 "$BT/apksigner.bat" verify --print-certs "../BionicPhone-$V${DEBUG:+-debug}.apk" | head -2
 ls -la "../BionicPhone-$V${DEBUG:+-debug}.apk"

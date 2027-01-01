@@ -8,7 +8,7 @@
 // address passes through the prompt. Order: every check that can fail runs BEFORE the watchdog is armed; arming is the
 // last thing before the running bridge is stopped (the 10-minute PC window starts there). If a step fails after arming
 // but before the new version is up, the arming is undone so a healthy 4.8 is never rolled back.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -42,6 +42,8 @@ const readText = f => fs.readFileSync(f, 'utf8').replace(/^\ufeff/, '');
 function printReport() { console.log('\n----- paste this back (no secrets) -----'); for (const l of report) console.log(l); }
 
 if (process.platform !== 'win32') stop('this runs on the Windows PC only');
+// Don't run with the bridge's OWN node: stopping the bridge would stop this script mid-switch.
+if ((path.resolve(process.execPath).toLowerCase() + path.sep).startsWith(path.resolve(PROGRAM).toLowerCase() + path.sep)) stop("run this with a separate node, not the bridge's own");
 
 // ---- work out the addresses (point 7): the prompt gives only the new worker's name; the address is built from the
 // subdomain in machine.json. --relay-base is a test-only override (the prompt never uses it) that accepts a stand-in.
@@ -92,6 +94,9 @@ else {
   const proto = oldRelay.startsWith('wss') ? 'wss' : 'https';
   newRelay = `${proto}://${newName}.${subdomain}`;
 }
+// The new address must be a DIFFERENT host, or a deploy would replace the live relay.
+const hostOf = u => { try { return new URL(u.replace(/^wss:/, 'https:')).host.toLowerCase(); } catch { return ''; } };
+if (hostOf(newRelay) && hostOf(newRelay) === hostOf(oldRelay)) stop('the new relay is the same host as the current one; that would replace your live relay');
 say('Worked out the new relay address from machine.json (not shown).');
 
 // 5. The new installer must be present (point 5: before arming).
@@ -126,52 +131,66 @@ const reg = spawnSync('schtasks', ['/create', '/tn', info.taskName, '/tr', `"${l
 if (reg.status !== 0) stop('could not register the watchdog task: ' + ((reg.stderr || reg.stdout || '').trim() || reg.status));
 say('Registered the watchdog (it runs every minute and removes itself once the switch is settled).');
 
-// ---- From here the running bridge is replaced; a failure is the watchdog's job, so no more stop() -------------------
-
-// Stop the old tray and node by path, and wait until they are gone.
-stopUnder(PROGRAM);
-say('Stopped the running bridge.');
-
-// Write the relay lines while nothing runs: keep the old relay as relayOld for the 4.8 phone, aim at the new address,
-// clear relayConfirmed (S22). The new relay need not answer yet.
-machine = JSON.parse(readText(path.join(DATA, 'machine.json')));
-machine.relayOld = oldRelay; machine.relay = newRelay; machine.relayConfirmed = [];
-writeJsonAtomic(path.join(DATA, 'machine.json'), machine);
-say('Set the relay lines (old relay kept for the phone; new address is the target).');
-
-// Install the new version into the same program folder (/nofirewall: the 4.8 rule already exists). --install-cmd is a
-// test-only seam the prompt never uses; the real run goes straight to the installer.
-const installCmd = arg('--install-cmd');
-let installStatus;
-if (installCmd) installStatus = runCmd(installCmd, REPO, 5 * 60 * 1000).ok ? 0 : 1;
-else installStatus = spawnSync(SETUP, ['/quiet', '/nofirewall'], { encoding: 'utf8', timeout: 5 * 60 * 1000 }).status;
-if (installStatus !== 0) say('The installer reported a problem (' + installStatus + '); the watchdog will restore 4.8 if the new version does not come up.');
-else say('Installed the new version.');
-
-// Wait for the new bridge to come up and report healthy on the old relay.
-let healthy = false;
-for (let i = 0; i < HEALTH_TRIES; i++) { if (countUnder(PROGRAM) > 0 && fresh(path.join(DATA, '.upgrade-health.json'))) { healthy = true; break; } sleep(HEALTH_GAP_MS); }
-if (!healthy) { say('The new version did not come up healthy in time. The watchdog restores 4.8 on its own within about ten minutes; nothing for you to do.'); printReport(); process.exit(0); }
-say('The new version is running and healthy on the PC.');
-
-// Deploy the new worker, only if wrangler is already signed in (point 2). Never sign in or wait for input here.
-if (process.argv.includes('--deploy')) {
-  if (!wranglerSignedIn()) say('Wrangler is not signed in, so the new relay was NOT deployed. The phone stays on the old relay; deploy it later.');
-  else {
-    const dep = runCmd(`npx wrangler deploy --name ${newName || 'relay'}`, RELAY_DIR, 3 * 60 * 1000);
-    if (dep.ok) {
-      say('Deployed the new relay worker under its new name (the old worker is untouched).');
-      say(health(newRelay) ? 'The new relay answered /health.' : 'The new relay did not answer /health yet; the phone stays on the old relay.');
-      say(health(oldRelay) ? 'The old relay still answers /health.' : 'Warning: the old relay stopped answering /health.');
-    } else say('The new-relay deploy did not succeed; the phone stays on the old relay.');
+// ---- From here the running bridge is replaced. Everything is wrapped so that an error after the stop (a busy
+// machine.json, a failed install) still brings 4.8 back and prints a report, instead of ending silently. ------------
+try {
+  // Stop the old tray and node by path, then make SURE they are gone before writing anything. countUnder returns null
+  // if it could not tell; treat anything but a clean 0 as "still there": undo the arming, start 4.8 again, and stop,
+  // so a half-applied switch with nothing running can never happen.
+  stopUnder(PROGRAM);
+  const left = countUnder(PROGRAM);
+  if (left !== 0) {
+    say('Could not confirm the old bridge stopped (' + (left === null ? 'could not check' : left + ' still running') + '), so I did not change the relay lines.');
+    relaunchOld();
+    stop('the old bridge did not stop cleanly; I started it again and changed nothing');
   }
-} else {
-  say(health(oldRelay) ? 'The old relay still answers /health (the phone keeps working).' : 'Warning: the old relay stopped answering /health.');
-}
+  say('Stopped the running bridge.');
 
-say('At home: open the app to move the phone to the new relay and install the new app, then clear the upgrade folder in your profile.');
-printReport();
-process.exit(0);
+  // Write the relay lines while nothing runs: keep the old relay as relayOld for the 4.8 phone, aim at the new address,
+  // clear relayConfirmed (S22). The new relay need not answer yet.
+  machine = JSON.parse(readText(path.join(DATA, 'machine.json')));
+  machine.relayOld = oldRelay; machine.relay = newRelay; machine.relayConfirmed = [];
+  writeJsonAtomic(path.join(DATA, 'machine.json'), machine);
+  say('Set the relay lines (old relay kept for the phone; new address is the target).');
+
+  // Install the new version into the same program folder (/nofirewall: the 4.8 rule already exists). --install-cmd is a
+  // test-only seam the prompt never uses; the real run goes straight to the installer.
+  const installCmd = arg('--install-cmd');
+  let installStatus;
+  if (installCmd) installStatus = runCmd(installCmd, REPO, 5 * 60 * 1000).ok ? 0 : 1;
+  else installStatus = spawnSync(SETUP, ['/quiet', '/nofirewall'], { encoding: 'utf8', timeout: 5 * 60 * 1000 }).status;
+  if (installStatus !== 0) say('The installer reported a problem (' + installStatus + '); the watchdog will restore 4.8 if the new version does not come up.');
+  else say('Installed the new version.');
+
+  // Wait for the new bridge to come up AND report healthy ON THE OLD RELAY (a fresh health file with oldRelay true).
+  let healthy = false;
+  for (let i = 0; i < HEALTH_TRIES; i++) { if (countUnder(PROGRAM) > 0 && healthyOnOldRelay()) { healthy = true; break; } sleep(HEALTH_GAP_MS); }
+  if (!healthy) { say('The new version did not come up healthy in time. The watchdog restores 4.8 on its own within about ten minutes; nothing for you to do.'); printReport(); process.exit(0); }
+  say('The new version is running and healthy on the PC, with the old relay up.');
+
+  // Deploy the new worker, only if wrangler is already signed in (point 2). Never sign in or wait for input here.
+  if (process.argv.includes('--deploy')) {
+    if (!wranglerSignedIn()) say('Wrangler is not signed in, so the new relay was NOT deployed. The phone stays on the old relay; deploy it later.');
+    else {
+      const dep = runCmd(`npx wrangler deploy --name ${newName || 'relay'}`, RELAY_DIR, 3 * 60 * 1000);
+      if (dep.ok) {
+        say('Deployed the new relay worker under its new name (the old worker is untouched).');
+        say(health(newRelay) ? 'The new relay answered /health.' : 'The new relay did not answer /health yet; the phone stays on the old relay.');
+        say(health(oldRelay) ? 'The old relay still answers /health.' : 'Warning: the old relay stopped answering /health.');
+      } else say('The new-relay deploy did not succeed; the phone stays on the old relay.');
+    }
+  } else {
+    say(health(oldRelay) ? 'The old relay still answers /health (the phone keeps working).' : 'Warning: the old relay stopped answering /health.');
+  }
+
+  say('On the phone: open the app once within the next 90 minutes, on any network. Your current app is enough; that one answer tells the PC the switch is healthy. If it never hears from the phone, the PC returns to the old version on its own.');
+  printReport();
+  process.exit(0);
+} catch (e) {
+  say('Something went wrong after the old version was stopped (' + (e && e.message) + '). You do not need to do anything: the watchdog brings the old version back on its own within about ten minutes.');
+  printReport();
+  process.exit(0);
+}
 
 // ---- helpers --------------------------------------------------------------------------------------------------------
 function gitList(commit) { try { return execFileSync('git', ['ls-tree', '-r', '--name-only', commit], { cwd: REPO, encoding: 'utf8' }).split(/\r?\n/); } catch { return []; } }
@@ -192,10 +211,15 @@ function stopUnder(dir) {
 }
 function countUnder(dir) {
   const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', psUnder(dir, true)], { encoding: 'utf8', timeout: 60000 });
-  const n = Number((r.stdout || '').trim());
-  return Number.isFinite(n) ? n : 0;
+  const out = (r.stdout || '').trim();
+  if (r.status !== 0 || out === '') return null; // could not tell — never mistaken for "gone"
+  const n = Number(out);
+  return Number.isFinite(n) ? n : null;
 }
-function fresh(f) { try { return Date.now() - JSON.parse(readText(f)).at <= 3 * 60 * 1000; } catch { return false; } }
+// Healthy means the new bridge wrote a fresh health file AND reported its link to the OLD relay is up.
+function healthyOnOldRelay() { try { const h = JSON.parse(readText(path.join(DATA, '.upgrade-health.json'))); return Date.now() - h.at <= 3 * 60 * 1000 && h.oldRelay === true; } catch { return false; } }
+// Start the old version again from the program folder, for the abort path before any change was written.
+function relaunchOld() { try { const c = spawn(path.join(PROGRAM, 'BionicPhoneBridge.exe'), ['--startup'], { detached: true, stdio: 'ignore', env: { ...process.env, BIONIC_PHONE_DATA: DATA } }); c.unref(); } catch { /* the watchdog is the backstop */ } }
 // /health with a short timeout; wss:// is read over https://. No address is printed. Returns true on HTTP 200.
 function health(relay) {
   const url = relay.replace(/^wss:/, 'https:').replace(/\/$/, '') + '/health';
@@ -206,7 +230,7 @@ function health(relay) {
   return res.status === 0;
 }
 function wranglerSignedIn() {
-  const r = runCmd('npx wrangler whoami', RELAY_DIR, 30000);
+  const r = runCmd('npx wrangler whoami', RELAY_DIR, 3 * 60 * 1000); // npx may have to download wrangler first
   return r.ok && /logged in|associated with the email|account id/i.test(r.out);
 }
 // Run a command string through cmd.exe (so npx.cmd works), with no input and a time limit (point 2).
