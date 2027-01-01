@@ -35,6 +35,8 @@ const SLEEP_GAP_MS = 5 * 60 * 1000;    // a longer gap between checks means the 
 const RELAUNCH_AFTER_MS = 45 * 1000;   // give a launched copy this long to appear before trying to start it again
 const RUN_NAME = 'BionicPhoneBridge'; // the HKCU ...\Run value the tray uses for "start with Windows"
 const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+const TASK_NAME = 'BionicPhoneWatchdog'; // the scheduled task that runs check() every minute; it removes itself when done
+export { TASK_NAME };
 
 // ---- small helpers -------------------------------------------------------------------------------------------------
 const readText = f => fs.readFileSync(f, 'utf8').replace(/^\ufeff/, '');     // strip a BOM, as paths.mjs does
@@ -82,6 +84,8 @@ export const winOps = {
   },
   setAutostart(command) { execFileSync('reg', ['add', RUN_KEY, '/v', RUN_NAME, '/t', 'REG_SZ', '/d', command, '/f'], { stdio: 'ignore' }); },
   launch(exe, args, dataDir) { const c = spawn(exe, args, { detached: true, stdio: 'ignore', env: { ...process.env, BIONIC_PHONE_DATA: dataDir } }); c.unref(); },
+  // Delete the scheduled task so it stops running once the upgrade is confirmed or rolled back. Harmless if it is gone.
+  removeTask(taskName = TASK_NAME) { try { execFileSync('schtasks', ['/delete', '/tn', taskName, '/f'], { stdio: 'ignore' }); } catch { /* may not exist */ } },
 };
 const psStr = s => "'" + String(s).replace(/'/g, "''") + "'"; // a single-quoted PowerShell string literal
 
@@ -92,7 +96,7 @@ const psStr = s => "'" + String(s).replace(/'/g, "''") + "'"; // a single-quoted
  * user's profile. The program folder's own data subfolder, if any, is left out (S19); the copy reads the real data
  * folder at launch. Returns the marker and the exact scheduled-task command the installer should register.
  */
-export function armUpgrade({ dataDir, programDir, copyDir, supervisorDir, nodeExe, exeName = 'BionicPhoneBridge.exe', pcDeadlineMs = 10 * 60 * 1000, phoneDeadlineMs = 90 * 60 * 1000, prevVersion = '', now = Date.now() }) {
+export function armUpgrade({ dataDir, programDir, copyDir, supervisorDir, nodeExe, exeName = 'BionicPhoneBridge.exe', taskName = TASK_NAME, pcDeadlineMs = 10 * 60 * 1000, phoneDeadlineMs = 90 * 60 * 1000, prevVersion = '', now = Date.now() }) {
   for (const [k, v] of Object.entries({ dataDir, programDir, copyDir, supervisorDir, nodeExe })) if (!v) throw new Error(`armUpgrade needs ${k}`);
   let relay;
   try { relay = readJson(path.join(dataDir, 'machine.json')).relay; } catch { throw new Error('refusing to arm: machine.json is unreadable'); }
@@ -110,12 +114,12 @@ export function armUpgrade({ dataDir, programDir, copyDir, supervisorDir, nodeEx
   fs.mkdirSync(supervisorDir, { recursive: true });
   fs.copyFileSync(url.fileURLToPath(import.meta.url), path.join(supervisorDir, 'watchdog.mjs'));
   fs.copyFileSync(nodeExe, path.join(supervisorDir, path.basename(nodeExe)));
-  const marker = { at: now, pcDeadline: now + pcDeadlineMs, phoneDeadline: now + phoneDeadlineMs, confirmed: false, rolledBack: false, prevVersion, dataDir, programDir, copyDir, exeName, relay };
+  const marker = { at: now, pcDeadline: now + pcDeadlineMs, phoneDeadline: now + phoneDeadlineMs, confirmed: false, rolledBack: false, prevVersion, dataDir, programDir, copyDir, exeName, relay, taskName };
   writeJsonAtomic(path.join(supervisorDir, PENDING), marker);
   fs.writeFileSync(path.join(dataDir, POINTER), JSON.stringify({ markerDir: supervisorDir }, null, 2));
   const command = `"${path.join(supervisorDir, path.basename(nodeExe))}" "${path.join(supervisorDir, 'watchdog.mjs')}" check "${supervisorDir}"`;
   log(supervisorDir, 'armed: PC check in ' + Math.round(pcDeadlineMs / 60000) + 'm, phone check in ' + Math.round(phoneDeadlineMs / 60000) + 'm, prevVersion ' + (prevVersion || '?'));
-  return { marker, command };
+  return { marker, command, taskName };
 }
 
 /**
@@ -143,6 +147,25 @@ export function pending(dataDir) {
   try { const { markerDir } = readJson(path.join(dataDir, POINTER)); const m = readJson(path.join(markerDir, PENDING)); return !m.confirmed && !m.rolledBack; } catch { return false; }
 }
 
+function removeTask(ops, m) { if (ops && ops.removeTask) { try { ops.removeTask(m && m.taskName); } catch { /* best effort */ } } }
+
+/**
+ * Undo an arming that has not taken effect: remove the scheduled task and delete the marker, pointer and rollback copy,
+ * so the supervisor stands down. The installer calls this when a step fails AFTER arming but BEFORE the new version is
+ * running, so a healthy old version is never rolled back by a watchdog that has nothing to confirm it.
+ */
+export function cancelUpgrade(dataDir, { ops = winOps } = {}) {
+  const ptr = path.join(dataDir, POINTER);
+  let markerDir, m = null;
+  try { markerDir = readJson(ptr).markerDir; } catch { return false; } // nothing armed
+  try { m = readJson(path.join(markerDir, PENDING)); } catch { /* marker already gone */ }
+  removeTask(ops, m);
+  try { fs.rmSync(ptr, { force: true }); } catch { /* best effort */ }
+  try { fs.rmSync(markerDir, { recursive: true, force: true }); } catch { /* best effort */ }
+  if (m && m.copyDir) { try { fs.rmSync(m.copyDir, { recursive: true, force: true }); } catch { /* best effort */ } }
+  return true;
+}
+
 // ---- check (the supervisor) ----------------------------------------------------------------------------------------
 /**
  * Run every minute and at logon by the scheduled task. Returns a result and never throws. `ops` defaults to the real
@@ -153,8 +176,8 @@ export function check({ markerDir, now = Date.now(), ops = winOps } = {}) {
   const f = path.join(markerDir, PENDING);
   let m;
   try { m = readJson(f); } catch { return { restored: false, reason: 'nothing pending' }; }
-  if (m.confirmed) return { restored: false, reason: 'confirmed' };           // a phone got a whole answer; delete nothing
-  if (m.rolledBack) return { restored: false, reason: 'already rolled back' };
+  if (m.confirmed) { removeTask(ops, m); return { restored: false, reason: 'confirmed' }; }   // a phone got a whole answer; delete nothing, but stop the task
+  if (m.rolledBack) { removeTask(ops, m); return { restored: false, reason: 'already rolled back' }; }
   // Once a rollback has begun (the new bridge is stopped and the copy launched), only finish it: confirm the copy runs
   // before the job counts as done (fix 5). There is no returning to "wait" once the new bridge has been stopped.
   if (m.stopped) return finishRollback(markerDir, f, m, now, ops);
@@ -224,6 +247,7 @@ function finishRollback(markerDir, f, m, now, ops) {
   // running > 0 (up), or null (PowerShell couldn't tell): it was launched, so count it done rather than loop forever.
   m.rolledBack = true; m.rolledBackAt = now;
   try { writeJsonAtomic(f, m); } catch { /* best effort */ }
+  removeTask(ops, m); // the job is done; the scheduled task removes itself
   log(markerDir, running === null ? 'rolled back (could not verify the copy is running)' : 'rolled back: the previous version is running from the copy');
   return { restored: true, reason: m.why, prevVersion: m.prevVersion, copyDir: m.copyDir, programDir: m.programDir };
 }

@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { armUpgrade, check, confirm, pcHealthy, pending } from './watchdog.mjs';
+import { armUpgrade, cancelUpgrade, check, confirm, pcHealthy, pending, TASK_NAME } from './watchdog.mjs';
 
 const WATCHDOG = path.join(import.meta.dirname, 'watchdog.mjs');
 const profileDir = () => fs.mkdtempSync(path.join(os.homedir(), 'wd-profile-'));
@@ -205,4 +205,30 @@ test('pcHealthy writes a fresh health file the supervisor can read', () => {
   const h = JSON.parse(fs.readFileSync(path.join(s.dataDir, '.upgrade-health.json'), 'utf8'));
   assert.equal(h.oldRelay, true);
   assert.ok(Date.now() - h.at < 5000);
+});
+
+test('the scheduled task removes itself once a phone confirms (point 8)', () => {
+  const s = scene(); arm(s); confirm(s.dataDir);
+  const removed = []; const ops = { ...mockOps(s), removeTask: t => removed.push(t) };
+  const r = check({ markerDir: s.supervisorDir, now: Date.now(), ops });
+  assert.equal(r.reason, 'confirmed');
+  assert.deepEqual(removed, [TASK_NAME], 'the task was deleted when confirmed');
+});
+
+test('the scheduled task removes itself after a rollback (point 8)', () => {
+  const s = scene(); arm(s); setHealthy(s); newRelayInstalled(s);
+  const removed = []; const ops = { ...mockOps(s), removeTask: t => removed.push(t) };
+  const r = runToEnd(s.supervisorDir, Date.now() + 10 * 60 * 1000, ops);
+  assert.equal(r.restored, true, 'it rolled back');
+  assert.ok(removed.includes(TASK_NAME), 'the task was deleted after the rollback');
+});
+
+test('cancelUpgrade disarms: the task is removed and the marker, pointer and copy are gone (point 4)', () => {
+  const s = scene(); arm(s);
+  assert.equal(pending(s.dataDir), true, 'armed');
+  const removed = []; const ok = cancelUpgrade(s.dataDir, { ops: { removeTask: t => removed.push(t) } });
+  assert.equal(ok, true);
+  assert.deepEqual(removed, [TASK_NAME], 'the task was removed');
+  assert.equal(pending(s.dataDir), false, 'nothing is pending after cancel');
+  assert.equal(fs.existsSync(s.copyDir), false, 'the rollback copy is gone');
 });
