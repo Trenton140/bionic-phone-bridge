@@ -73,3 +73,11 @@ test('zip creates a valid PK archive containing entries', () => {
   assert.equal(buf.readUInt32LE(endOffset), 0x06054b50);
   assert.equal(buf.readUInt16LE(endOffset + 8), 2);
 });
+
+test('a folder on another computer is refused without looking it up', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bp-list-')), real = fs.realpathSync.native, seen = [];
+  fs.realpathSync.native = p => { seen.push(String(p)); return real(p); };
+  try { for (const p of ['\\\\192.0.2.1\\share', '//192.0.2.1/share', '..', 'C:\\Windows']) assert.equal(listFolder(root, p), null); } finally { fs.realpathSync.native = real; }
+  assert.ok(seen.every(p => p === root), seen.join());
+  assert.equal(listFolder(root, '').total, 0);
+});

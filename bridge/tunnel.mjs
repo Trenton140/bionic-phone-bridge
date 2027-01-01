@@ -10,6 +10,9 @@ import {
   relayAuthHash,
 } from './e2ee.mjs';
 
+const WINDOW = 2 * 1024 * 1024; // how much may be under way to one phone before a large answer waits
+const ASK_EVERY = 256 * 1024; // and how often the phone is asked whether it all arrived
+
 export function createTunnel({
   relayUrl,
   pcId,
@@ -52,6 +55,18 @@ export function createTunnel({
     try { ws.send(out); } catch { /* closing */ }
   };
 
+  // A file is read from the disk much faster than a phone far away can take it. Without this, all of it would pile up in memory, here and at
+  // the relay. Every version of the app answers a PING once it has read everything before it, so that tells how much really arrived.
+  // For one that never answers, only what still waits on this PC counts.
+  const full = c => (ws?.bufferedAmount ?? 0) > WINDOW || c.answers && c.out - c.arrived > WINDOW;
+  const sentTo = (connId, c, n) => {
+    c.out += n;
+    if (c.out - c.askedAt < ASK_EVERY) return;
+    c.askedAt = c.out; c.asks.set(c.ask = c.ask % 0x7fffffff + 1, c.out);
+    if (c.asks.size > 1000) c.asks.delete(c.asks.keys().next().value);
+    sendEncrypted(connId, c, encodeMux(MUX.PING, c.ask));
+  };
+
   const dropConn = connId => {
     const c = conns.get(connId);
     if (!c) return;
@@ -66,6 +81,11 @@ export function createTunnel({
     const { type, streamId, payload } = f;
     if (type === MUX.PING) {
       sendEncrypted(connId, c, encodeMux(MUX.PONG, streamId, payload));
+      return;
+    }
+    if (type === MUX.PONG) {
+      const n = c.asks.get(streamId);
+      if (n != null) { c.asks.delete(streamId); c.answers = true; c.arrived = Math.max(c.arrived, n); }
       return;
     }
     if (type === MUX.RST) {
@@ -92,7 +112,7 @@ export function createTunnel({
           if (typeof v === 'string') reqHeaders[k.toLowerCase()] = v;
         }
       }
-      let aborted = false;
+      let aborted = false, mine = 0;
       const bodyChunks = [];
       let bodyWaiters = [];
       let bodyEnded = false;
@@ -124,14 +144,20 @@ export function createTunnel({
           if (aborted) return;
           sendEncrypted(connId, c, encodeMux(MUX.RES_HEAD, streamId, JSON.stringify({ status, headers })));
         },
+        /** Gives false when the phone can't keep up: then wait for drained() before the next piece. Small answers never wait. */
         write(chunk) {
-          if (aborted || !chunk?.length) return;
+          if (aborted || !chunk?.length) return true;
           const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           for (let off = 0; off < b.length; off += 32768) {
-            if (aborted) return;
-            sendEncrypted(connId, c, encodeMux(MUX.RES_BODY, streamId, b.subarray(off, Math.min(b.length, off + 32768))));
+            if (aborted) return true;
+            const part = b.subarray(off, Math.min(b.length, off + 32768));
+            sendEncrypted(connId, c, encodeMux(MUX.RES_BODY, streamId, part));
+            sentTo(connId, c, part.length);
           }
+          mine += b.length;
+          return mine < ASK_EVERY || !full(c);
         },
+        async drained() { while (!aborted && conns.get(connId) === c && full(c)) await new Promise(ok => setTimeout(ok, 20)); },
         end() {
           if (aborted) return;
           c.streams.delete(streamId);
@@ -186,7 +212,7 @@ export function createTunnel({
         sendControl({ t: 'kick', conn: msg.conn });
         return;
       }
-      conns.set(msg.conn, { phone: accepted.phone, session: accepted.session, streams: new Map() });
+      conns.set(msg.conn, { phone: accepted.phone, session: accepted.session, streams: new Map(), out: 0, arrived: 0, askedAt: 0, ask: 0, asks: new Map(), answers: false });
       sendControl({ t: 'msg', conn: msg.conn, data: JSON.stringify(accepted.welcome) });
     }
   };

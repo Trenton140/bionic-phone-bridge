@@ -5,6 +5,8 @@ import { execFile, spawn } from 'node:child_process';
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 export const TESTED = '1.2.9'; // the newest version of Bionic this was tested with
+/** Text for a PowerShell command. It takes curly quotes for quotes too, and those can be in a folder's name. */
+export const quoted = s => `'${s.replace(/['\u2018-\u201b]/g, '$&$&')}'`;
 export const shell = (script, timeout = 20000) => new Promise(ok => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', '[Console]::OutputEncoding=[Text.Encoding]::UTF8;' + script], { windowsHide: true, timeout, maxBuffer: 1e7 }, (err, out) => ok(err && !out ? null : String(out).trim())));
 
 let exe;
@@ -22,7 +24,7 @@ export async function findBionic(again) {
 export const localesDir = async () => { const e = await findBionic(); return e ? path.join(path.dirname(e), 'resources', 'app', '.webpack-bionic', 'main', 'bionic-locales') : ''; };
 export async function bionicVersion() {
   const e = await findBionic();
-  return e ? (await shell(`(Get-Item -LiteralPath '${e.replaceAll("'", "''")}').VersionInfo.ProductVersion`))?.split(/\s/)[0] || null : null;
+  return e ? (await shell(`(Get-Item -LiteralPath ${quoted(e)}).VersionInfo.ProductVersion`))?.split(/\s/)[0] || null : null;
 }
 /** The running Bionic: { pid, phone: opened in phone mode }, or null when it is closed. */
 export async function bionicNow() {
@@ -33,7 +35,7 @@ export async function bionicNow() {
 export async function openBionic(minimized = false) {
   const e = await findBionic();
   if (!e) return false;
-  if (minimized) { await shell(`Start-Process -FilePath '${e.replaceAll("'", "''")}' -ArgumentList '--remote-debugging-port=0','--remote-debugging-address=127.0.0.1' -WindowStyle Minimized`); return true; }
+  if (minimized) { await shell(`Start-Process -FilePath ${quoted(e)} -ArgumentList '--remote-debugging-port=0','--remote-debugging-address=127.0.0.1' -WindowStyle Minimized`); return true; }
   const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
   spawn(e, ['--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1'], { detached: true, stdio: 'ignore', cwd: path.dirname(e), env }).unref();
   return true;

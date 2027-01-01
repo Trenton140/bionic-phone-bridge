@@ -30,7 +30,9 @@ export function findFile(root, asked) {
 export function listFolder(root, asked) {
   if (typeof asked !== 'string' || asked.length > 1000 || asked.includes('\0')) return null;
   try {
-    const base = fs.realpathSync.native(root), full = fs.realpathSync.native(path.resolve(base, asked || '.')), parts = path.relative(base, full).toLowerCase().split(path.sep);
+    const base = fs.realpathSync.native(root), want = path.resolve(base, asked || '.');
+    if (want.toLowerCase() !== base.toLowerCase() && !inside(base, want)) return null; // before anything is looked up: just looking at \\\\server\\share would already sign in there
+    const full = fs.realpathSync.native(want), parts = path.relative(base, full).toLowerCase().split(path.sep);
     if (full.toLowerCase() !== base.toLowerCase() && !inside(base, full) || parts.includes('.git') || parts.includes('.internal')) return null;
     const out = [];
     for (const d of fs.readdirSync(full, { withFileTypes: true })) {

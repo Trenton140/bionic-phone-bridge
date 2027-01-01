@@ -620,7 +620,7 @@ function follow(req, res, project, id) {
   res.on('close', () => { open = false; });
   (async () => {
     while (open) {
-      if (!whoIs(req)) { open = false; break; } // a removed phone's stream stops at once
+      if (!whoIs(req)) { open = false; res.end(); break; } // a removed phone's stream stops at once
       const s = await liveChat(id), out = {};
       if (n++ % 3 === 0) { const v = openSession(project, id, (db, x) => { compacting = isCompacting(db, id, x.t); return `${x.head}.${x.t}.${moved.waitingFor(id)?.id ?? ''}${queueMark(id)}`; }) ?? ''; if (v !== version) out.version = version = v; }
       if (s?.working && compacting && !s.ask) { if (n % 8 === 0) catchUp(logDirs); s.doing = compactingWords(); }
@@ -763,7 +763,7 @@ function dispatchTunneled(reqMeta, phone, sink, relay = '') {
       if (v != null) outHeaders[k] = Array.isArray(v) ? v.join(', ') : String(v);
     }
     sink.head(res.statusCode ?? 502, outHeaders);
-    res.on('data', chunk => sink.write(chunk));
+    res.on('data', chunk => { if (sink.write(chunk) === false) { res.pause(); sink.drained().then(() => res.resume()); } });
     res.on('end', () => sink.end());
     res.on('error', () => sink.end());
   });

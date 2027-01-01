@@ -33,5 +33,5 @@ export function relayMove({ config, set, phones, done, now = Date.now }) {
 /** An answer on its way to a phone that says so once all of it was sent. One that failed or was cut off doesn't count. */
 export function whole(sink, then) {
   let code = 0;
-  return { head: (c, h) => { code = c; sink.head(c, h); }, write: d => sink.write(d), end: () => { const cut = sink.aborted; sink.end(); if (code === 200 && !cut) then(); }, onAbort: f => sink.onAbort(f), get aborted() { return sink.aborted; } };
+  return { head: (c, h) => { code = c; sink.head(c, h); }, write: d => sink.write(d), drained: () => sink.drained(), end: () => { const cut = sink.aborted; sink.end(); if (code === 200 && !cut) then(); }, onAbort: f => sink.onAbort(f), get aborted() { return sink.aborted; } };
 }
