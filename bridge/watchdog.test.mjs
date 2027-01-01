@@ -1,130 +1,168 @@
-// Tests for the change-over watchdog (bridge/watchdog.mjs): the rollback restores only the program and the relay line,
-// leaves the new version's data in place (S9), finds its marker without an environment variable (S8), refuses unsafe
-// backup locations (S5/S7), can be resumed after a locked-file failure (S4), and actually runs from its command line
-// on a path with a space (S2). The Windows-only steps (stopping the services, swapping a locked node.exe) are supplied
-// as callbacks and are not exercised here; this proves the OS-independent logic.
+// Tests for the change-over watchdog (bridge/watchdog.mjs). The rollback never touches the program folder: it stops
+// what runs there, restores the relay line, re-points "start with Windows" and launches the old copy. Two checks decide
+// a rollback: the PC must be healthy (a fresh health file, connected to the old relay) from 10 min on, and a phone must
+// confirm by 90 min. These tests drive that with mock OS steps (the real stop/Run-key/launch are proven on the Windows
+// CI against real processes). Covered: S17 (machine.json), S19 (no data in the copy), S7 (unsafe folders), the two
+// checks, resumability (S4), delete-nothing, idempotence, and S2 (runs from a path with a space).
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { armUpgrade, check, confirm, pending } from './watchdog.mjs';
+import { armUpgrade, check, confirm, pcHealthy, pending } from './watchdog.mjs';
 
 const WATCHDOG = path.join(import.meta.dirname, 'watchdog.mjs');
+const profileDir = () => fs.mkdtempSync(path.join(os.homedir(), 'wd-profile-')); // inside the user profile, as arm requires
+const PAST = 10000; // ms past arm: beyond both the 1s PC and 5s phone deadlines used below
 
-function scene() {
+function scene({ relay = 'wss://old.example' } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wd-'));
-  const dataDir = path.join(root, 'data'), programDir = path.join(root, 'program'), backupDir = path.join(root, 'backup');
+  const dataDir = path.join(root, 'data'), programDir = path.join(root, 'program');
   fs.mkdirSync(dataDir, { recursive: true }); fs.mkdirSync(programDir, { recursive: true });
-  fs.writeFileSync(path.join(dataDir, 'key.pem'), 'KEY'); fs.chmodSync(path.join(dataDir, 'key.pem'), 0o600);
-  fs.writeFileSync(path.join(dataDir, 'cert.pem'), 'CERT');
-  fs.writeFileSync(path.join(dataDir, 'machine.json'), JSON.stringify({ relay: 'wss://old.example', name: 'PC' }));
+  if (relay !== null) fs.writeFileSync(path.join(dataDir, 'machine.json'), JSON.stringify({ relay, name: 'PC' }));
   fs.writeFileSync(path.join(dataDir, 'phones.json'), '["old-phone"]');
-  fs.writeFileSync(path.join(programDir, 'app.js'), 'v4.8');
-  return { root, dataDir, programDir, backupDir };
+  fs.writeFileSync(path.join(programDir, 'BionicPhoneBridge.exe'), 'v4.8-exe');
+  fs.mkdirSync(path.join(programDir, 'node')); fs.writeFileSync(path.join(programDir, 'node', 'node.exe'), 'NODE');
+  const nodeExe = path.join(root, 'node.exe'); fs.writeFileSync(nodeExe, 'NODE');
+  return { root, dataDir, programDir, copyDir: profileDir(), supervisorDir: profileDir(), nodeExe };
 }
-// Pretend the new version installed: change the relay, add fields, and rewrite the data the old version must not lose.
-function installNewVersion(s) {
-  fs.writeFileSync(path.join(s.dataDir, 'machine.json'), JSON.stringify({ relay: 'wss://new.example', relayOld: 'wss://old.example', name: 'PC' }));
-  fs.writeFileSync(path.join(s.dataDir, 'phones.json'), '["old-phone","new-phone"]');
-  fs.writeFileSync(path.join(s.dataDir, 'sent.json'), '["msg-after-backup"]');
-  fs.writeFileSync(path.join(s.programDir, 'app.js'), 'v4.9');
-  fs.writeFileSync(path.join(s.programDir, 'added.js'), 'new');
+function mockOps(left = 0) {
+  const calls = [];
+  return { calls, _left: left, stopUnder(d) { calls.push(['stop', d]); }, countUnder() { return this._left; }, setAutostart(c) { calls.push(['autostart', c]); }, launch(e, a, dd) { calls.push(['launch', e, a, dd]); } };
 }
+const arm = s => armUpgrade({ dataDir: s.dataDir, programDir: s.programDir, copyDir: s.copyDir, supervisorDir: s.supervisorDir, nodeExe: s.nodeExe, pcDeadlineMs: 1000, phoneDeadlineMs: 5000, prevVersion: '4.8' });
+const setHealthy = s => fs.writeFileSync(path.join(s.dataDir, '.upgrade-health.json'), JSON.stringify({ at: Date.now() + PAST, oldRelay: true })); // fresh relative to the PAST check time
+const newRelayInstalled = s => fs.writeFileSync(path.join(s.dataDir, 'machine.json'), JSON.stringify({ relay: 'wss://new.example', relayOld: 'wss://old.example', name: 'PC' }));
 
-test('S7: a backup folder inside the data or program folder is refused', () => {
-  const s = scene();
-  assert.throws(() => armUpgrade({ dataDir: s.dataDir, programDir: s.programDir, backupDir: path.join(s.dataDir, 'backup') }), /inside the data or program/);
+test('S17: arming is refused when machine.json has no relay or cannot be read', () => {
+  const a = scene({ relay: null }); fs.writeFileSync(path.join(a.dataDir, 'machine.json'), JSON.stringify({ name: 'PC' }));
+  assert.throws(() => arm(a), /no relay/);
+  const b = scene({ relay: null }); fs.writeFileSync(path.join(b.dataDir, 'machine.json'), '{ not json');
+  assert.throws(() => arm(b), /unreadable/);
 });
 
-test('S5: arming is refused when the data folder has no key.pem', () => {
-  const s = scene();
-  fs.rmSync(path.join(s.dataDir, 'key.pem'));
-  assert.throws(() => armUpgrade({ dataDir: s.dataDir, programDir: s.programDir, backupDir: s.backupDir }), /key\.pem/);
+test('S7: arming refuses a non-empty folder, one outside the profile, or one inside data/program', () => {
+  const s = scene(); fs.writeFileSync(path.join(s.copyDir, 'stuff'), 'x');
+  assert.throws(() => arm(s), /already has something/);
+  const s2 = scene(); s2.copyDir = path.join(os.tmpdir(), 'outside-profile-' + Date.now());
+  assert.throws(() => arm(s2), /outside the user profile/);
+  const s3 = scene(); s3.supervisorDir = path.join(s3.programDir, 'sup');
+  assert.throws(() => arm(s3), /inside the data or program folder/);
 });
 
-test('S7: arming twice does not overwrite a good backup', () => {
+test('S19: the copy holds the program but no data folder; the supervisor gets its own watchdog and node', () => {
   const s = scene();
-  armUpgrade({ dataDir: s.dataDir, programDir: s.programDir, backupDir: s.backupDir });
-  assert.throws(() => armUpgrade({ dataDir: s.dataDir, programDir: s.programDir, backupDir: s.backupDir }), /existing backup/);
+  fs.mkdirSync(path.join(s.programDir, 'data')); fs.writeFileSync(path.join(s.programDir, 'data', 'secret.pem'), 'SECRET');
+  arm(s);
+  assert.equal(fs.readFileSync(path.join(s.copyDir, 'BionicPhoneBridge.exe'), 'utf8'), 'v4.8-exe');
+  assert.equal(fs.existsSync(path.join(s.copyDir, 'data')), false, 'no data folder copied (S19)');
+  assert.equal(fs.existsSync(path.join(s.supervisorDir, 'watchdog.mjs')), true);
+  assert.equal(fs.existsSync(path.join(s.supervisorDir, 'node.exe')), true);
 });
 
-test('S8: the bridge confirms through its own data folder, with no environment variable, and the backup is then cleared', () => {
-  const s = scene();
-  armUpgrade({ dataDir: s.dataDir, programDir: s.programDir, backupDir: s.backupDir, deadlineMs: 1000 });
+test('S8 + delete-nothing: a phone confirming makes check stand down and remove nothing', () => {
+  const s = scene(); arm(s);
   assert.equal(pending(s.dataDir), true);
-  assert.equal(confirm(s.dataDir), true); // finds the backup via the pointer in dataDir
+  assert.equal(confirm(s.dataDir), true);
   assert.equal(pending(s.dataDir), false);
-  const r = check({ backupDir: s.backupDir, now: Date.now() + 10000 }); // the supervisor still fires at the deadline
-  assert.equal(r.restored, false);
+  const ops = mockOps();
+  const r = check({ markerDir: s.supervisorDir, now: Date.now() + PAST, ops });
   assert.equal(r.reason, 'confirmed');
-  assert.equal(fs.existsSync(s.backupDir), false, 'the backup (no key, phones or chats left behind) is deleted once confirmed');
+  assert.deepEqual(ops.calls, []);
+  assert.equal(fs.existsSync(s.copyDir), true, 'the copy is left for the user to clear at home');
+  assert.equal(fs.existsSync(s.supervisorDir), true);
 });
 
-test('S9: a rollback restores the program and the old relay but keeps the new version\'s data', () => {
-  const s = scene();
-  armUpgrade({ dataDir: s.dataDir, programDir: s.programDir, backupDir: s.backupDir, deadlineMs: 1000, prevVersion: '4.8' });
-  installNewVersion(s);
-  const r = check({ backupDir: s.backupDir, now: Date.now() + 10000 });
+test('before the PC deadline, nothing happens', () => {
+  const s = scene(); arm(s);
+  const ops = mockOps();
+  assert.equal(check({ markerDir: s.supervisorDir, now: Date.now(), ops }).reason, 'within the PC deadline');
+  assert.deepEqual(ops.calls, []);
+});
+
+test('PC check: an unhealthy new bridge rolls back at once, before the phone deadline', () => {
+  const s = scene(); arm(s); newRelayInstalled(s); // no health file written: the new bridge never came up
+  const ops = mockOps();
+  const r = check({ markerDir: s.supervisorDir, now: Date.now() + 2000, ops }); // past the 1s PC deadline, before the 5s phone one
   assert.equal(r.restored, true);
-  assert.equal(r.prevVersion, '4.8');
-  const machine = JSON.parse(fs.readFileSync(path.join(s.dataDir, 'machine.json'), 'utf8'));
-  assert.equal(machine.relay, 'wss://old.example', 'the old relay address is restored');
-  assert.equal(machine.relayOld, 'wss://old.example', 'other machine.json fields are left as the new version wrote them');
-  assert.equal(fs.readFileSync(path.join(s.dataDir, 'phones.json'), 'utf8'), '["old-phone","new-phone"]', 'paired phones are not rolled back (no removed phone re-paired)');
-  assert.equal(fs.readFileSync(path.join(s.dataDir, 'sent.json'), 'utf8'), '["msg-after-backup"]', 'the sent list is not rolled back (no message sent twice)');
-  assert.equal(fs.readFileSync(path.join(s.programDir, 'app.js'), 'utf8'), 'v4.8', 'the old program is restored');
-  assert.equal(fs.existsSync(path.join(s.programDir, 'added.js')), false, 'files the new version added are gone');
-  assert.equal(fs.readFileSync(path.join(s.dataDir, 'key.pem'), 'utf8'), 'KEY', 'key.pem is untouched');
+  assert.match(r.reason, /not healthy on the PC/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(s.dataDir, 'machine.json'), 'utf8')).relay, 'wss://old.example');
+  assert.deepEqual(ops.calls[0], ['stop', s.programDir]);
 });
 
-test('before the deadline nothing is restored', () => {
-  const s = scene();
-  armUpgrade({ dataDir: s.dataDir, programDir: s.programDir, backupDir: s.backupDir, deadlineMs: 60000 });
-  installNewVersion(s);
-  const r = check({ backupDir: s.backupDir, now: Date.now() });
+test('PC check requires a FRESH health file that says the old relay is connected', () => {
+  for (const health of [{ at: Date.now() - 5 * 60 * 1000, oldRelay: true }, { at: Date.now() + PAST, oldRelay: false }]) {
+    const s = scene(); arm(s); newRelayInstalled(s);
+    fs.writeFileSync(path.join(s.dataDir, '.upgrade-health.json'), JSON.stringify(health));
+    const r = check({ markerDir: s.supervisorDir, now: Date.now() + 2000, ops: mockOps() });
+    assert.equal(r.restored, true, 'a stale health file, or one without the old relay, is not healthy');
+  }
+});
+
+test('PC healthy but no phone yet: wait until the phone deadline, then roll back', () => {
+  const s = scene(); arm(s); newRelayInstalled(s); setHealthy(s);
+  let r = check({ markerDir: s.supervisorDir, now: Date.now() + 2000, ops: mockOps() }); // past PC, before phone
   assert.equal(r.restored, false);
-  assert.equal(r.reason, 'within the deadline');
-  assert.equal(fs.existsSync(path.join(s.backupDir, 'pending.json')), true, 'the marker is kept');
+  assert.equal(r.reason, 'PC healthy, waiting for the phone');
+  const ops = mockOps();
+  r = check({ markerDir: s.supervisorDir, now: Date.now() + PAST, ops }); // past the phone deadline, still no confirm
+  assert.equal(r.restored, true);
+  assert.match(r.reason, /no phone reached/);
+  const machine = JSON.parse(fs.readFileSync(path.join(s.dataDir, 'machine.json'), 'utf8'));
+  assert.equal(machine.relay, 'wss://old.example', 'the old relay is restored');
+  assert.equal(machine.relayOld, 'wss://old.example', 'other fields untouched');
+  assert.equal(fs.readFileSync(path.join(s.programDir, 'BionicPhoneBridge.exe'), 'utf8'), 'v4.8-exe', 'the program folder is never restored over');
+  assert.equal(ops.calls[1][0], 'autostart');
+  assert.ok(ops.calls[1][1].includes(s.copyDir) && /--startup"?$/.test(ops.calls[1][1]));
+  assert.deepEqual(ops.calls[2], ['launch', path.join(s.copyDir, 'BionicPhoneBridge.exe'), ['--startup'], s.dataDir]);
 });
 
-test('S4: a rollback interrupted by a locked file keeps the marker and is finished by the next run', () => {
-  const s = scene();
-  armUpgrade({ dataDir: s.dataDir, programDir: s.programDir, backupDir: s.backupDir, deadlineMs: 1000 });
-  installNewVersion(s);
-  const past = Date.now() + 10000;
-  let first = check({ backupDir: s.backupDir, now: past, swapProgram: () => { throw new Error('program is locked'); } });
-  assert.equal(first.restored, false);
-  assert.equal(first.reason, 'incomplete');
-  assert.equal(first.step, 'program');
-  assert.equal(fs.existsSync(path.join(s.backupDir, 'pending.json')), true, 'the marker is kept so a second run can finish');
-  // The relay line was already restored; the next run (services now stopped) completes the program swap.
-  const second = check({ backupDir: s.backupDir, now: past });
-  assert.equal(second.restored, true);
-  assert.equal(fs.readFileSync(path.join(s.programDir, 'app.js'), 'utf8'), 'v4.8');
+test('S17 on rollback: an unreadable machine.json defers instead of starting from an empty one', () => {
+  const s = scene(); arm(s);
+  fs.writeFileSync(path.join(s.dataDir, 'machine.json'), '{ broken'); // unhealthy (no health) AND unreadable machine.json
+  const ops = mockOps();
+  const r = check({ markerDir: s.supervisorDir, now: Date.now() + 2000, ops });
+  assert.equal(r.reason, 'incomplete');
+  assert.equal(r.step, 'machine.json');
+  assert.deepEqual(ops.calls, [], 'nothing is stopped or launched until the relay can be restored');
 });
 
-test('S2: the command line runs the check even from a path with a space', () => {
-  // A folder with a space, where the old `file://${argv[1]}` compare was never equal, so the check ran silently as a no-op.
-  const spaced = fs.mkdtempSync(path.join(os.tmpdir(), 'Bionic Phone ')); // note the space
-  const wd = path.join(spaced, 'watchdog.mjs');
-  fs.copyFileSync(WATCHDOG, wd);
+test('S4: a rollback that cannot stop the program yet is retried and finished next run', () => {
+  const s = scene(); arm(s); newRelayInstalled(s);
+  const stuck = mockOps(1);
+  let r = check({ markerDir: s.supervisorDir, now: Date.now() + 2000, ops: stuck });
+  assert.equal(r.reason, 'incomplete');
+  assert.equal(r.step, 'stop');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(s.dataDir, 'machine.json'), 'utf8')).relay, 'wss://old.example', 'relay already restored');
+  assert.equal(pending(s.dataDir), true);
+  const freed = mockOps(0);
+  r = check({ markerDir: s.supervisorDir, now: Date.now() + 2000, ops: freed });
+  assert.equal(r.restored, true);
+  assert.ok(freed.calls.some(c => c[0] === 'launch'));
+});
 
-  // No marker: it must say so and exit non-zero, not exit 0 in silence.
+test('idempotent: once rolled back, a later run stands down', () => {
+  const s = scene(); arm(s); newRelayInstalled(s);
+  assert.equal(check({ markerDir: s.supervisorDir, now: Date.now() + 2000, ops: mockOps() }).restored, true);
+  const again = mockOps();
+  assert.equal(check({ markerDir: s.supervisorDir, now: Date.now() + PAST, ops: again }).reason, 'already rolled back');
+  assert.deepEqual(again.calls, []);
+});
+
+test('S2: the command line runs from a path with a space (no marker exits 3)', () => {
+  const spaced = fs.mkdtempSync(path.join(os.tmpdir(), 'Bionic Phone '));
+  const wd = path.join(spaced, 'watchdog.mjs'); fs.copyFileSync(WATCHDOG, wd);
   const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'empty-'));
   let code = 0;
   try { execFileSync(process.execPath, [wd, 'check', empty], { stdio: 'pipe' }); } catch (e) { code = e.status; }
-  assert.equal(code, 3, 'no marker exits 3');
+  assert.equal(code, 3);
+});
 
-  // An armed, expired, unconfirmed upgrade: the command actually rolls back and exits 10.
-  const s = scene();
-  armUpgrade({ dataDir: s.dataDir, programDir: s.programDir, backupDir: s.backupDir, deadlineMs: -1 }); // already past
-  installNewVersion(s);
-  let out = '', code2 = 0;
-  try { out = execFileSync(process.execPath, [wd, 'check', s.backupDir], { stdio: 'pipe' }).toString(); } catch (e) { code2 = e.status; out = (e.stdout || '').toString(); } // a non-zero exit throws; its stdout is on the error
-  assert.equal(code2, 10, 'an expired, unconfirmed upgrade rolls back and exits 10');
-  assert.match(out, /"restored":true/);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(s.dataDir, 'machine.json'), 'utf8')).relay, 'wss://old.example');
+test('pcHealthy writes a fresh health file the supervisor can read', () => {
+  const s = scene(); arm(s);
+  assert.equal(pcHealthy(s.dataDir, { oldRelay: true }), true);
+  const h = JSON.parse(fs.readFileSync(path.join(s.dataDir, '.upgrade-health.json'), 'utf8'));
+  assert.equal(h.oldRelay, true);
+  assert.ok(Date.now() - h.at < 5000);
 });
