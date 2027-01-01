@@ -31,7 +31,7 @@ import { machine, setMachine, normalizeRelay, DEFAULT_RELAY } from './machine.mj
 import { createTunnel } from './tunnel.mjs';
 import { mailboxV2Of, mailboxOf } from './e2ee.mjs';
 import * as watchdog from './watchdog.mjs';
-import { relayMove } from './relaymove.mjs';
+import { relayMove, whole } from './relaymove.mjs';
 import * as carry from './carryon.mjs';
 import { VERSION, here, dataDir, lmHome, readJson, writeJson } from './paths.mjs';
 import { identity } from './cert.mjs';
@@ -821,16 +821,11 @@ function startTunnel() {
     });
   }
 }
-// The install arms the watchdog (bridge/watchdog.mjs) and sets BIONIC_PHONE_UPGRADE_BACKUP to the backup folder. The new version works
-// when a paired phone got a whole answer through a relay, whichever one: a phone may stay on the old relay for days, until its app is updated.
+// The install arms the watchdog (bridge/watchdog.mjs) just before the upgrade, leaving a pointer in our data folder. The new version works when
+// a paired phone got a whole answer through a relay, whichever one: a phone may stay on the old relay for days, until its app is updated.
 let watchdogDone = false;
-function healthy(sink) {
-  if (watchdogDone) return sink;
-  const dir = process.env.BIONIC_PHONE_UPGRADE_BACKUP;
-  if (!dir) { watchdogDone = true; return sink; }
-  let code = 0;
-  return { head: (c, h) => { code = c; sink.head(c, h); }, write: d => sink.write(d), end: () => { sink.end(); if (code === 200 && !sink.aborted) watchdogDone = watchdog.confirm(dir) || watchdogDone; }, onAbort: f => sink.onAbort(f), get aborted() { return sink.aborted; } };
-}
+function confirmWatchdog() { watchdogDone = watchdog.confirm(dataDir) || !watchdog.pending(dataDir); } // if it couldn't be written down, the next answer tries again
+const healthy = sink => watchdogDone ? sink : whole(sink, confirmWatchdog);
 const move = relayMove({ config: machine, set: setMachine, phones: () => phones, done: () => { const old = tunnelOld; tunnelOld = null; if (old) setTimeout(() => old.close(), 120000).unref(); } }); // what is still going on there may finish
 /** Whether this request may answer Bionic's questions. Over the relay that needs its own switch as well. */
 const mayApprove = viaTunnel => machine.answers === true && (!viaTunnel || machine.remoteAnswers === true);

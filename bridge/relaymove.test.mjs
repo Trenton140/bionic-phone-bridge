@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { relayMove } from './relaymove.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { relayMove, whole } from './relaymove.mjs';
+import { armUpgrade, confirm, pending } from './watchdog.mjs';
 
 function start(ids = ['a', 'b'], config = { relayOld: 'https://old.example', relayConfirmed: [] }) {
   const s = { phones: ids.map(id => ({ id })), config, closed: 0, now: 1e6 };
@@ -25,4 +29,15 @@ test('removing the phone it waits for ends the move, also when that happened bef
   const s = start(); s.move.arrived(s.phones[0], s.move.word(s.phones[0])); assert.equal(s.move.settle(), false); s.phones.pop(); assert.equal(s.move.settle(), true); assert.equal(s.closed, 1);
   const again = start(['a'], { relayOld: 'https://old.example', relayConfirmed: ['a', 'gone'] }); assert.equal(again.move.settle(), true); assert.equal(again.config.relayOld, '');
   const bad = start(['a'], { relayOld: 'https://old.example', relayConfirmed: 'a' }); assert.equal(waits(bad), 'a'); // damaged settings: it waits
+});
+
+test('an upgrade counts as working after one whole answer to a phone, over the old relay as well as the new one', () => {
+  const box = fs.mkdtempSync(path.join(os.tmpdir(), 'bp-whole-')), dataDir = path.join(box, 'data'), programDir = path.join(box, 'app'); let n = 0;
+  for (const d of [dataDir, programDir]) fs.mkdirSync(d); fs.writeFileSync(path.join(dataDir, 'key.pem'), 'k'); fs.writeFileSync(path.join(programDir, 'a'), 'a');
+  armUpgrade({ dataDir, programDir, backupDir: path.join(box, 'backup') });
+  const answer = (code, { cut = false, stop = false } = {}) => { const got = [], sink = whole({ head: c => got.push(c), write: d => got.push(d), end: () => got.push('end'), onAbort() {}, get aborted() { return cut; } }, () => { n++; confirm(dataDir); }); sink.head(code, {}); sink.write('x'); if (!stop) sink.end(); return got; };
+  assert.deepEqual(answer(401), [401, 'x', 'end']); answer(502); answer(200, { cut: true }); answer(200, { stop: true }); assert.equal(n, 0); assert.equal(pending(dataDir), true);
+  assert.deepEqual(answer(200), [200, 'x', 'end']); assert.equal(n, 1); assert.equal(pending(dataDir), false); fs.rmSync(box, { recursive: true, force: true });
+  const code = fs.readFileSync(new URL('./bridge.mjs', import.meta.url), 'utf8'), relays = code.split('createTunnel({').slice(1).map(x => x.slice(0, 700)); // both connections count
+  assert.equal(relays.length, 2); for (const r of relays) assert.match(r, /dispatch: .*healthy\(sink\)/); assert.match(code, /whole\(sink, confirmWatchdog\)/);
 });
