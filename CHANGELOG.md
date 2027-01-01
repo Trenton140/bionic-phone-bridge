@@ -42,7 +42,7 @@ A follow-up to the 4.8 security update. Please update both your PC bridge and yo
 - When something can't be loaded, the app says why and offers **Try again**, instead of loading forever. After a few seconds it also says that the connection is slow.
 - An answer stays on screen while the app reconnects. Before, it disappeared for a moment.
 - Through a relay, the app notices a connection that went dead, for example in an elevator, and is back soon after you are. Large files also arrive over a slow line.
-- A phone can move to a new relay while you're away. It keeps using the old one until your PC has answered over the new one, and **Paired phones** shows which phones still have to move. If your PC goes back to 4.8, the app finds it again by itself.
+- A phone can move to a new relay while you're away. It keeps using the old one until your PC has answered over the new one, and **Paired phones** shows which phones still have to move. The PC leaves the old relay only after each phone has also been at home once, so a new relay that fails can't cut you off. If your PC goes back to 4.8, the app finds it again by itself.
 - When the relay can't pass you on to your PC, the app says so and what to do, instead of asking you to pair again.
 - Switches and settings show when they wait for your PC, and only move when your PC has confirmed it.
 - Large web pages that the model made open quickly. One over 5 MB is shown as it is.

@@ -197,6 +197,14 @@ test('a relay that cannot pass you on is explained, and the phones that still ha
   mode = 'relay'; await app.run('tick(true)'); assert.doesNotMatch(app.$('pc').textContent, /can't pass you on/); mode = 'ok'; await app.run('tick(true)'); assert.equal(app.run('online'), true); app.close();
 });
 
+test('the screens never call something that the 4.8 app does not have without asking first', () => {
+  for (const f of ['app.js', 'more.js', 'net.js', 'extras.js', 'talk.js', 'speed.js', 'text.js']) for (const line of fs.readFileSync(new URL('./ui/' + f, import.meta.url), 'utf8').split('\n')) {
+    for (const [, name] of line.matchAll(/phone\.(keepFile|keptFile|pairAgain)\(/g)) assert.match(line, new RegExp(`phone\\??\\.${name}\\b(?!\\()`), f + ': ' + line.trim().slice(0, 80));
+    if (/phone\.askChat\(/.test(line)) assert.match(line, /heldFor\(|if \(held\)/);
+  }
+  const app = start(computer().pc); assert.equal(app.run('heldFor({ id: "n-1", waits: true, pc: { id: "other" } })'), false); app.close();
+});
+
 test('a new chat waits for the computer it was written for, and goes to another only when you say so', async () => {
   const own = {}, pcs = now => [{ id: 'work', name: 'Work PC', current: now === 'work' }, { id: 'home', name: 'Home PC', current: now === 'home' }], away = start(async () => undefined, {}, { own, pcs: pcs('work') });
   away.run("{ const c = newPhoneChat('Tidy the build folder'); c.items.push({ who: 'you', text: 'Tidy the build folder', at: Date.now() }); waitHere(c); c.home = { project: 'p1', id: 'c1', pc: 'work' }; keepPhone(); }"); away.close();
