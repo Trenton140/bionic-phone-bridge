@@ -30,6 +30,9 @@ const POINTER = '.upgrade.json';      // inside dataDir, so the bridge finds the
 const HEALTH = '.upgrade-health.json';// inside dataDir; the new bridge refreshes it so the supervisor can see it is alive
 const LOG = 'watchdog.log';           // inside the supervisor folder; never holds the relay address or any secret
 const HEALTH_STALE_MS = 3 * 60 * 1000; // the bridge refreshes health well inside this, so a stale file means it has died
+const BAD_CHECKS_TO_ROLL_BACK = 3;     // consecutive failed PC checks before rolling back, so a sleep or brief drop doesn't
+const SLEEP_GAP_MS = 5 * 60 * 1000;    // a longer gap between checks means the task didn't run (sleep/restart): count anew
+const RELAUNCH_AFTER_MS = 45 * 1000;   // give a launched copy this long to appear before trying to start it again
 const RUN_NAME = 'BionicPhoneBridge'; // the HKCU ...\Run value the tray uses for "start with Windows"
 const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
 
@@ -70,11 +73,12 @@ export const winOps = {
     const ps = `Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith(${psStr(base)}, [System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
     execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { stdio: 'ignore' });
   },
-  // How many processes are still running out of `dir`, so the supervisor can confirm they are gone before it goes on.
+  // How many processes are still running out of `dir`. Returns null when it could not tell (PowerShell failed), so the
+  // supervisor never mistakes "don't know" for "gone" (fix: a 0 on failure used to let a rollback proceed too early).
   countUnder(dir) {
     const base = path.resolve(dir).replace(/\\?$/, '\\');
     const ps = `@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith(${psStr(base)}, [System.StringComparison]::OrdinalIgnoreCase) }).Count`;
-    try { return Number(execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8' }).trim()) || 0; } catch { return 0; }
+    try { const n = Number(execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8' }).trim()); return Number.isFinite(n) ? n : null; } catch { return null; }
   },
   setAutostart(command) { execFileSync('reg', ['add', RUN_KEY, '/v', RUN_NAME, '/t', 'REG_SZ', '/d', command, '/f'], { stdio: 'ignore' }); },
   launch(exe, args, dataDir) { const c = spawn(exe, args, { detached: true, stdio: 'ignore', env: { ...process.env, BIONIC_PHONE_DATA: dataDir } }); c.unref(); },
@@ -98,8 +102,10 @@ export function armUpgrade({ dataDir, programDir, copyDir, supervisorDir, nodeEx
     if (!inProfile(d)) throw new Error('refusing a folder outside the user profile: ' + d);
     if (!isEmptyDir(d)) throw new Error('refusing a folder that already has something in it: ' + d);
   }
-  // The rollback copy: the whole program folder minus any data subfolder (S19).
-  copyTree(programDir, copyDir, (_s, name) => name.toLowerCase() === 'data');
+  // The rollback copy: the whole program folder, minus only the program's OWN data folder (a portable build keeps it
+  // at bridge/data) so the copy carries no key, phones or chats (S19); any other folder called "data" is kept.
+  const skipData = path.resolve(path.join(programDir, 'bridge', 'data'));
+  copyTree(programDir, copyDir, s => path.resolve(s) === skipData);
   // The supervisor: this watchdog and its own node, so it runs even if the new node is broken.
   fs.mkdirSync(supervisorDir, { recursive: true });
   fs.copyFileSync(url.fileURLToPath(import.meta.url), path.join(supervisorDir, 'watchdog.mjs'));
@@ -147,49 +153,79 @@ export function check({ markerDir, now = Date.now(), ops = winOps } = {}) {
   const f = path.join(markerDir, PENDING);
   let m;
   try { m = readJson(f); } catch { return { restored: false, reason: 'nothing pending' }; }
-  if (m.confirmed) return { restored: false, reason: 'confirmed' };           // a phone reached the new relay; delete nothing (S-delete)
-  if (m.rolledBack) return { restored: false, reason: 'already rolled back' }; // the retry stops here
-  if (now < m.pcDeadline) return { restored: false, reason: 'within the PC deadline' };
+  if (m.confirmed) return { restored: false, reason: 'confirmed' };           // a phone got a whole answer; delete nothing
+  if (m.rolledBack) return { restored: false, reason: 'already rolled back' };
+  // Once a rollback has begun (the new bridge is stopped and the copy launched), only finish it: confirm the copy runs
+  // before the job counts as done (fix 5). There is no returning to "wait" once the new bridge has been stopped.
+  if (m.stopped) return finishRollback(markerDir, f, m, now, ops);
+  if (now < m.pcDeadline) { m.lastCheckAt = now; try { writeJsonAtomic(f, m); } catch { /* best effort */ } return { restored: false, reason: 'within the PC deadline' }; }
 
-  // Two checks decide a rollback (the phone's background check runs every 15 min, so one 10-min deadline isn't enough):
-  //  - PC, from 10 min on: the new bridge must be alive (a fresh health file) and connected to the OLD relay.
-  //  - Phone, by 90 min: a phone must have completed a request (confirm()). Until then, a healthy PC is left to wait.
+  // From the PC deadline on, two checks decide a rollback:
+  //  - PC: the new bridge must be alive (a fresh health file) and connected to the OLD relay. One bad check can be a
+  //    sleep or a brief drop, so require several in a row (fix 3), and count anew after a gap that means the minutely
+  //    task didn't run at all (a sleep or restart).
+  //  - Phone: by the phone deadline a phone must have got a whole answer over either relay (confirm()). A healthy PC
+  //    waits until then.
+  const gap = m.lastCheckAt ? now - m.lastCheckAt : 0;
+  let streak = gap > SLEEP_GAP_MS ? 0 : (m.badStreak || 0);
   let health = null;
   try { health = readJson(path.join(m.dataDir, HEALTH)); } catch { /* none written: the new bridge never came up */ }
   const pcHealthyNow = !!health && (now - (health.at || 0) <= HEALTH_STALE_MS) && health.oldRelay === true;
-  let why;
-  if (!pcHealthyNow) why = 'the new bridge is not healthy on the PC';       // go back at once (S: PC check)
-  else if (now >= m.phoneDeadline) why = 'no phone reached the new relay in time'; // go back and say so (S: phone check)
-  else return { restored: false, reason: 'PC healthy, waiting for the phone' };
 
-  // Roll back, entirely outside the program folder.
+  let why;
+  if (pcHealthyNow) {
+    if (now < m.phoneDeadline) { m.badStreak = 0; m.lastCheckAt = now; try { writeJsonAtomic(f, m); } catch { /* best effort */ } return { restored: false, reason: 'PC healthy, waiting for the phone' }; }
+    why = 'no phone got a whole answer in time'; // a hard deadline with a healthy PC, not a streak
+  } else {
+    streak += 1;
+    if (streak < BAD_CHECKS_TO_ROLL_BACK) { m.badStreak = streak; m.lastCheckAt = now; try { writeJsonAtomic(f, m); } catch { /* best effort */ } return { restored: false, reason: `PC check failed ${streak}/${BAD_CHECKS_TO_ROLL_BACK}, waiting` }; }
+    why = 'the new bridge is not healthy on the PC';
+  }
+
+  // Begin the rollback, entirely outside the program folder.
   log(markerDir, 'rolling back: ' + why);
   try {
-    // 1) Put the old relay address back, changing only that field (S9/S17). Never write an empty machine.json.
+    // Fix 1: stop the new bridge FIRST, so it can't write machine.json from memory after we restore the relay line.
+    ops.stopUnder(m.programDir);
+    const left = ops.countUnder ? ops.countUnder(m.programDir) : 0;
+    if (left !== 0) { log(markerDir, 'rollback deferred: the program is still running, or could not be checked (' + left + ')'); return { restored: false, reason: 'incomplete', step: 'stop' }; } // fix 2: null (unknown) or >0 → retry
+
+    // Restore the relay lines as a set (S9/S17/S22), never from an empty machine.json.
     const mj = path.join(m.dataDir, 'machine.json');
     let machine;
     try { machine = readJson(mj); } catch { log(markerDir, 'rollback deferred: machine.json unreadable'); return { restored: false, reason: 'incomplete', step: 'machine.json' }; }
-    // S22: put the relay lines back as a set — the old address, and no half-finished change-over left in the file.
     if (machine.relay !== m.relay || machine.relayOld || (Array.isArray(machine.relayConfirmed) && machine.relayConfirmed.length)) {
       machine.relay = m.relay; machine.relayOld = ''; machine.relayConfirmed = [];
       writeJsonAtomic(mj, machine); log(markerDir, 'relay lines restored');
     }
 
-    // 2) Stop whatever is running out of the program folder, by path, and make sure it is gone.
-    ops.stopUnder(m.programDir);
-    const left = ops.countUnder ? ops.countUnder(m.programDir) : 0;
-    if (left > 0) { log(markerDir, `rollback deferred: ${left} process(es) still in the program folder`); return { restored: false, reason: 'incomplete', step: 'stop' }; }
-
-    // 3) Point "start with Windows" at the rollback copy, and 4) launch the old version from it (reading the real data).
+    // Point "start with Windows" at the rollback copy and launch the old version from it (reading the real data).
     const copyExe = path.join(m.copyDir, m.exeName);
     ops.setAutostart(`"${copyExe}" --startup`);
     ops.launch(copyExe, ['--startup'], m.dataDir);
-    log(markerDir, 'rolled back: started the previous version from the copy');
+    m.stopped = true; m.why = why; m.stoppedAt = now;
+    try { writeJsonAtomic(f, m); } catch { /* the next run re-enters here; stop is idempotent */ }
+    log(markerDir, 'stopped the new version and started the copy; confirming it runs');
   } catch (e) { log(markerDir, 'rollback error (will retry): ' + (e && e.message)); return { restored: false, reason: 'incomplete', step: 'os', error: String(e && e.message || e) }; }
+  return { restored: false, reason: 'incomplete', step: 'confirm-start' }; // next run confirms the copy is up (fix 5)
+}
 
-  m.rolledBack = true; m.rolledBackAt = now; m.rollbackWhy = why;
-  try { writeJsonAtomic(f, m); } catch { /* the next run would roll back again, which is harmless: same relay, same copy */ }
-  return { restored: true, reason: why, prevVersion: m.prevVersion, copyDir: m.copyDir, programDir: m.programDir };
+// Confirm the old version is really running from the copy before the rollback counts as done (fix 5). If it is not up
+// yet, wait; only after RELAUNCH_AFTER_MS try starting it once more, so we never launch two copies at once.
+function finishRollback(markerDir, f, m, now, ops) {
+  const running = ops.countUnder ? ops.countUnder(m.copyDir) : null;
+  if (running === 0) {
+    if (now - (m.stoppedAt || 0) >= RELAUNCH_AFTER_MS) {
+      try { ops.launch(path.join(m.copyDir, m.exeName), ['--startup'], m.dataDir); m.stoppedAt = now; try { writeJsonAtomic(f, m); } catch { /* best effort */ } log(markerDir, 'the copy was not running; launched it again'); }
+      catch (e) { log(markerDir, 'relaunch error: ' + (e && e.message)); }
+    }
+    return { restored: false, reason: 'incomplete', step: 'confirm-start' };
+  }
+  // running > 0 (up), or null (PowerShell couldn't tell): it was launched, so count it done rather than loop forever.
+  m.rolledBack = true; m.rolledBackAt = now;
+  try { writeJsonAtomic(f, m); } catch { /* best effort */ }
+  log(markerDir, running === null ? 'rolled back (could not verify the copy is running)' : 'rolled back: the previous version is running from the copy');
+  return { restored: true, reason: m.why, prevVersion: m.prevVersion, copyDir: m.copyDir, programDir: m.programDir };
 }
 
 // ---- command line --------------------------------------------------------------------------------------------------
