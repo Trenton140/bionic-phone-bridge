@@ -7,7 +7,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."                         # repo root
 : "${JAVA_HOME:?set JAVA_HOME to a JDK 17 folder}"; J="$JAVA_HOME/bin"
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"; BT="$SDK/build-tools/36.1.0"
-[ -x "$BT/apksigner.bat" ] || { echo "build-tools 36.1.0 not found at $BT"; exit 2; }
+# .bat files are not execute-flagged in Git Bash, so test with -f. If 36.1.0 isn't there, use the newest installed
+# build-tools and tell build.sh to match (the signing logic is what's under test, not the exact tool version).
+if [ ! -f "$BT/apksigner.bat" ]; then
+  latest=$(ls -1 "$SDK/build-tools" 2>/dev/null | sort -V | tail -1)
+  [ -n "$latest" ] || { echo "no build-tools installed under $SDK/build-tools"; exit 2; }
+  BT="$SDK/build-tools/$latest"; export BUILD_TOOLS="$latest"
+  echo "build-tools 36.1.0 not present; using $latest"
+fi
+[ -f "$BT/apksigner.bat" ] || { echo "apksigner not found at $BT"; exit 2; }
 
 work="$(pwd)/sign-check"; rm -rf "$work"; mkdir -p "$work"
 key="$work/key dir with a space"; mkdir -p "$key"       # a space in the folder name, on purpose

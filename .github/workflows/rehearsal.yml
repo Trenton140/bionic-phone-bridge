@@ -44,6 +44,8 @@ jobs:
           $y = ("y`n" * 50)
           $y | & $sm --licenses | Out-Null
           & $sm "build-tools;36.1.0" "platforms;android-36"
+          Write-Host "installed build-tools:"; Get-ChildItem "$env:ANDROID_HOME\build-tools" -Name
+          Write-Host "installed platforms:"; Get-ChildItem "$env:ANDROID_HOME\platforms" -Name
       - name: build.sh signing check
         shell: bash
         # JAVA_HOME_17_X64 is a runner env var (not in the ${{ env }} expression context), so read it in the shell.
