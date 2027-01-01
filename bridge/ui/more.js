@@ -19,7 +19,7 @@ function onPhone() {
 }
 const phoneChat = id => (onPhone(), phoneChats.find(c => c.id === id));
 function keepPhone() {
-  phoneChats.sort((a, b) => b.updated - a.updated); phoneChats = phoneChats.slice(0, 200);
+  phoneChats.sort((a, b) => b.updated - a.updated); phoneChats = phoneChats.filter((c, i) => i < 200 || c.waits || c.refused); // one that wasn't sent yet is never dropped
   own.set('chats', phoneChats); listKey = ''; if (!open) drawList();
 }
 function newPhoneChat(first) {

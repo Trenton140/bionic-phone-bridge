@@ -74,7 +74,7 @@ async function checkSheet() {
   if (!sheet.open || checkSheet.t !== tok) return;
   const fix = { 'open-bionic': ['Fix it', () => closeThen(() => fixBionic())], awake: ['Change', () => closeThen(awakeSheet)] };
   const rows = r.list.map(x => { const d = el('div', 'found'), w = el('div'); d.append(el('i', 'state ' + x.state)); w.append(el('b', '', x.title), el('small', '', x.text)); if (fix[x.act]) { const b = button(fix[x.act][0], fix[x.act][1], 'link'); b.style.display = 'block'; w.append(b); } d.append(w); return d; });
-  const report = [`Bionic Phone app ${phone?.version?.() ?? 'in a browser'}, bridge ${r.version}, Bionic ${r.bionic ?? 'not found'}`, ...r.list.map(x => `[${x.state}] ${x.title}: ${x.text.replace(/\d{1,3}(\.\d{1,3}){3}/g, '(address)')}`)].join('\n');
+  const report = [`Bionic Phone app ${phone?.version?.() ?? 'in a browser'}, bridge ${r.version}, Bionic ${r.bionic ?? 'not found'}`, ...r.list.map(x => `[${x.state}] ${x.title}: ${(x.safe ?? x.text).replace(/\d{1,3}(\.\d{1,3}){3}/g, '(address)')}`)].join('\n');
   fillSheet({ ok: 'Everything is ready', warn: 'Ready, with a few notes', bad: 'Something needs fixing' }[r.worst], ...rows, action('copy', 'Copy this for a bug report', () => copy(report)), el('p', 'foot', ''));
 }
 

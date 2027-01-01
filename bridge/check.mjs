@@ -30,7 +30,7 @@ $fast=(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Mana
 /** True when every network card here is on a network that Windows calls public, and no rule lets phones in there. New home networks start out as public. */
 export const keptOut = win => !!win?.on && win.guard !== false && win.public?.length > 0 && win.public.length >= (win.nets ?? 1) && !((win.cover ?? 0) & 4);
 export async function checkSetup({ port = 8788, addresses = [], phones = 0, bionicData = false, lan = true } = {}) {
-  const out = [], add = (id, state, title, text, act) => out.push({ id, state, title, text, ...(act ? { act } : {}) });
+  const out = [], add = (id, state, title, text, act, safe) => out.push({ id, state, title, text, ...(act ? { act } : {}), ...(safe ? { safe } : {}) }); // safe: the words for a bug report, when the others name something of yours
   const [exe, now, version, win] = await Promise.all([findBionic(true), bionicNow(), bionicVersion(), shell(WINDOWS(port), 45000).then(t => { try { return JSON.parse(t); } catch { return null; } }), look()]);
   // ---- Bionic
   if (!exe) add('bionic', 'bad', 'Bionic', "Bionic isn't installed on this PC. Get it from lmstudio.ai, open it once, then check again.");
@@ -68,7 +68,7 @@ export async function checkSetup({ port = 8788, addresses = [], phones = 0, bion
   else if (win.shut) add('firewall', 'bad', 'Windows Firewall', 'Windows blocks all incoming connections. Turn off "Block all incoming connections" in Windows Security, under Firewall.');
   else if (win.block?.length) add('firewall', 'bad', 'Windows Firewall', 'A Windows rule blocks the bridge. This happens when someone chose Cancel in a Windows firewall message.', 'firewall');
   else if (win.on && !win.allow) add('firewall', 'bad', 'Windows Firewall', "Windows doesn't let phones reach the bridge yet.", 'firewall');
-  else if (keptOut(win)) add('firewall', 'bad', 'Your network', `Windows treats your network${win.public[0] ? ` "${win.public[0]}"` : ''} as a public place, so phones on it can't connect. Is it your home, or another network you trust? Then make it private. Never do that in a cafe or hotel.`, 'network');
+  else if (keptOut(win)) add('firewall', 'bad', 'Your network', `Windows treats your network${win.public[0] ? ` "${win.public[0]}"` : ''} as a public place, so phones on it can't connect. Is it your home, or another network you trust? Then make it private. Never do that in a cafe or hotel.`, 'network', "Windows treats the network as a public place, so phones on it can't connect.");
   else add('firewall', 'ok', 'Windows Firewall', 'Phones on your network can reach the bridge.');
   add('phones', phones ? 'ok' : 'warn', 'Phones', phones ? `${phones === 1 ? 'One phone is' : phones + ' phones are'} paired.` : 'No phone is paired yet.', phones ? undefined : 'pair');
   // ---- staying reachable
@@ -81,12 +81,12 @@ export async function checkSetup({ port = 8788, addresses = [], phones = 0, bion
     if (win.wakes > 0) add('wake', 'ok', 'Waking up', `Windows lets your network cable wake this PC.${win.fast ? ' That works from sleep. After a shutdown, Windows Fast Startup can prevent it.' : ''}`);
     else add('wake', 'info', 'Waking up', win.wired?.length ? "The app can't wake this PC, because its network card isn't allowed to. The guide explains how to turn on Wake on LAN." : 'The app can only wake a PC that is connected with a network cable.');
   }
-  try { const f = path.join(dataDir, '.check'); fs.writeFileSync(f, ''); fs.rmSync(f); } catch { add('files', 'bad', 'Settings folder', `The bridge can't save its settings in ${dataDir}.`); }
+  try { const f = path.join(dataDir, '.check'); fs.writeFileSync(f, ''); fs.rmSync(f); } catch { add('files', 'bad', 'Settings folder', `The bridge can't save its settings in ${dataDir}.`, undefined, "The bridge can't save its settings."); }
   const worst = out.some(x => x.state === 'bad') ? 'bad' : out.some(x => x.state === 'warn') ? 'warn' : 'ok';
   return { worst, version: VERSION, bionic: version, node: process.version, list: out };
 }
 /** The same as plain text, for a bug report. It has no names, addresses or chats in it. */
-export const asReport = r => [`Bionic Phone Bridge ${r.version}, Bionic ${r.bionic ?? 'not found'}, Node ${r.node}`, ...r.list.map(x => `[${x.state}] ${x.title}: ${x.text.replace(/\d{1,3}(\.\d{1,3}){3}/g, '(address)')}`)].join('\n');
+export const asReport = r => [`Bionic Phone Bridge ${r.version}, Bionic ${r.bionic ?? 'not found'}, Node ${r.node}`, ...r.list.map(x => `[${x.state}] ${x.title}: ${(x.safe ?? x.text).replace(/\d{1,3}(\.\d{1,3}){3}/g, '(address)')}`)].join('\n');
 
 if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
   const os = await import('node:os');

@@ -7,7 +7,7 @@ const MAX_PHONES = 32;       // authenticated phone connections (S15: the per-ph
 const PER_PHONE = 3;         // connections one phone may hold, so it can't use up the others' slots
 const MAX_PENDING = 16;      // sockets still waiting to authenticate
 const AUTH_TIMEOUT_MS = 10000; // close a socket that never authenticates
-const CLEANUP_MS = 600000;   // sweep an idle mailbox so its secret doesn't linger
+const CLEANUP_MS = 600000;   // sweep an idle mailbox so nothing of it lingers
 const MAX_FRAME = 2 * 1024 * 1024;
 const isHex64 = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
 

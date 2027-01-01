@@ -60,6 +60,7 @@ sealed class Tray : ApplicationContext {
         });
     }
     void Told(Json d) {
+        if (App.Get(d, "codeUsed") is bool && pair != null && !pair.IsDisposed) pair.Renew(); // five wrong tries: the code on screen is dead
         string who = App.Str(App.Get(d, "paired"));
         if (who != "") { if (pair != null) pair.Close(); Balloon("Phone paired", who + " can use Bionic on this PC now.", null); }
     }

@@ -25,7 +25,7 @@ Phone (cellular / any Wi-Fi) ──outbound TLS──▶ Blind Relay ◀──ou
 No relay is bundled with the app: you deploy your own end-to-end encrypted blind relay on your own Cloudflare account (free) or a VPS, then point the bridge at it. The relay only forwards encrypted bytes; it never sees your tokens, chats, files or keys.
 
 1. **Deploy a relay** (see below) on your own account.
-2. **On your PC:** click the tray icon next to the clock and set **Settings > Custom relay address...** to your relay's URL.
+2. **On your PC:** click the tray icon next to the clock and set **Settings > Work away from home without a VPN...** to your relay's URL.
 3. **On your phone:** open the app once on **home Wi-Fi** so it learns your PC. From then on, when you leave home, the app uses the relay automatically.
 
 ## Deploy Your Own Relay

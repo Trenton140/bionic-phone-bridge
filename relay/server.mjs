@@ -146,12 +146,12 @@ function makeWsConn(socket, headBuf, maxFrame, onMessage, onClose) {
 }
 
 export function createRelay({ maxPhones = 32, perPhone = 3, maxFrame = 2 * 1024 * 1024, heartbeatMs = 30000, preAuthFrame = 4096, maxPending = 256, maxPendingPerAddr = 16, onFrame = null } = {}) {
-  const boxes = new Map(); // mailbox -> { secret, pc, allow: Set<string>, nextConn, phones: Map<connId, { ws, authHash }> }
+  const boxes = new Map(); // mailbox -> { pc, allow: Set<string>, nextConn, phones: Map<connId, { ws, authHash }> }
 
   const getBox = id => {
     let b = boxes.get(id);
     if (!b) {
-      b = { secret: '', pc: null, allow: new Set(), nextConn: 1, phones: new Map() };
+      b = { pc: null, allow: new Set(), nextConn: 1, phones: new Map() };
       boxes.set(id, b);
     }
     return b;
@@ -222,7 +222,6 @@ export function createRelay({ maxPhones = 32, perPhone = 3, maxFrame = 2 * 1024 
           // B1: ownership is proven, never stored. The mailbox in the URL must equal sha256("bionic-mailbox-v2|"+secret),
           // so only the PC that holds the secret can register here. An idle sweep no longer leaves a secret to take over.
           if (sha256Hex('bionic-mailbox-v2|' + msg.secret) !== id) return ws.close(4403, 'mailbox mismatch');
-          box.secret = msg.secret;
           if (box.pc && box.pc !== ws) box.pc.close(4000, 'replaced');
           box.pc = ws;
           box.allow = new Set(msg.allow.filter(h => typeof h === 'string' && /^[a-f0-9]{64}$/.test(h)));

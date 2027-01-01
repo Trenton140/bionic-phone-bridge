@@ -1,5 +1,25 @@
 # What changed
 
+## 4.9.2
+
+Small fixes after a third check, this time mostly of the app's screens and the PC program. The phone app has one change of its own, so update both.
+
+**Safer**
+- With approvals from away turned off, a phone away from home can no longer turn on a skill or remove an MCP connection. Turning things off still works.
+- The text that **Copy this for a bug report** makes no longer has the name of your network or your Windows user name in it.
+- The self-hosted relay no longer keeps a PC's secret in memory after checking it.
+
+**Fixed**
+- After five wrong tries, the pairing window shows a new code by itself. It used to keep showing the one that no longer worked.
+- Loading a model that is already loaded does nothing. Before, it could be loaded a second time.
+- If your phone's secure storage fails for a moment, the phone stays paired. It could lose the pairing before.
+- A search could stay on "Searching" when an older one came in late.
+- A graphics card that doesn't report its temperature or memory no longer shows "null".
+- Very long conversations by voice no longer stop working.
+- Chats that still wait for your PC are kept, also when there are more than 200 chats on the phone.
+- "Send now" always stops the chat that the message belongs to.
+- Times such as "1 min 60 s" are now written as "2 min 0 s".
+
 ## 4.9.1
 
 Fixes from a second security check. All of it is on your PC. The app is the same as 4.9.0 apart from its number, so updating your phone can wait.

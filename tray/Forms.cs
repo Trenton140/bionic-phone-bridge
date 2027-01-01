@@ -51,6 +51,7 @@ sealed class PairForm : Window {
         clock.Start(); FormClosed += (s, e) => { clock.Dispose(); bridge.Ask(new Json { { "do", "pair-done" } }, null); };
         Load += (s, e) => Ask(false);
     }
+    public void Renew() { if (!asking) Ask(true); }
     void Ask(bool fresh) {
         asking = true;
         bridge.Ask(new Json { { "do", "pair" }, { "fresh", fresh } }, d => {
@@ -104,7 +105,7 @@ sealed class CheckForm : Window {
             var t = new StringBuilder("Bionic Phone Bridge " + S(c, "version") + ", Bionic " + (S(c, "bionic") == "" ? "not found" : S(c, "bionic")) + ", " + Environment.OSVersion.VersionString + "\r\n");
             list.SuspendLayout(); while (list.Controls.Count > 0) list.Controls[0].Dispose();
             var rows = App.Get(c, "list") as IEnumerable;
-            if (rows != null) foreach (Json x in rows.Cast<Json>()) { list.Controls.Add(Row(x)); t.AppendLine("[" + S(x, "state") + "] " + S(x, "title") + ": " + Scrub(S(x, "text"))); }
+            if (rows != null) foreach (Json x in rows.Cast<Json>()) { list.Controls.Add(Row(x)); t.AppendLine("[" + S(x, "state") + "] " + S(x, "title") + ": " + Scrub(S(x, S(x, "safe") == "" ? "text" : "safe"))); }
             list.ResumeLayout(); report = t.ToString(); copy.Enabled = true;
         });
     }

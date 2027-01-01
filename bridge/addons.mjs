@@ -38,6 +38,8 @@ export function skills() {
 }
 const where = c => c?.type === 'stdio' || c?.command ? 'On the PC' : (() => { try { return new URL(c.url).host; } catch { return ''; } })();
 export const connections = () => (readJson(path.join(inner, 'ng-mcp.json'), {}).servers ?? []).filter(s => s?.id && s.name).map(s => ({ id: s.id, name: String(s.name).slice(0, 80), about: String(s.description ?? '').slice(0, 200), on: s.enabled !== false, where: where(s.connection) }));
+/** Away from home with approvals off, a phone may only turn things off. Adding, turning on and removing wait for home, and adding or turning on a connection needs the approvals switch at home too. */
+export const mayChange = (action, on, away, approves) => approves || !['add-mcp', 'remove-mcp'].includes(action) && on === false || !away && (action === 'skill' || action === 'remove-mcp');
 export const list = () => ({ skills: skills().map(({ file, tag, user, ...s }) => s), mcp: connections() });
 
 // ---- these run in Bionic's window ----

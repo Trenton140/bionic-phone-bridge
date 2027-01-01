@@ -148,6 +148,8 @@ export async function fits(key, freed = 0) { // freed: what unloading the curren
 }
 export const startServer = async () => !(await run(lms, ['server', 'start', '--port', String(lmPort()), '--bind', '127.0.0.1'], 30000)).err;
 async function load(key) {
+  await look();
+  if (seen?.loaded.length === 1 && seen.loaded[0] === key) { setSetting('model', key); return null; } // loaded meanwhile, for example from another phone or in LM Studio. A second copy could fill the memory
   const m = MODELS[key], others = seen?.loaded.filter(k => k !== key) ?? [];
   // Checked before anything is unloaded, so you never end up without a model for nothing.
   if (others.length) { if (!m.launcher && !machine.launcher) { const low = await fits(key, others.reduce((n, k) => n + (MODELS[k]?.sizeGB ?? 0), 0)); if (low.length) return { code: 'memory', low }; } const p = await unload(); if (p) return p; }
