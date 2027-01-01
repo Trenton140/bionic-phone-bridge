@@ -3,7 +3,7 @@
 // Deploy with: cd relay && npx wrangler deploy
 // It never sees pairing tokens, chats, files, or keys: only SHA-256 auth hashes and opaque ciphertext.
 
-const MAX_PHONES = 8;        // authenticated phones
+const MAX_PHONES = 32;       // authenticated phone connections (S15: the per-phone cap does the real work; 8 was too few for 3 phones x 3)
 const PER_PHONE = 3;         // connections one phone may hold, so it can't use up the others' slots
 const MAX_PENDING = 16;      // sockets still waiting to authenticate
 const AUTH_TIMEOUT_MS = 10000; // close a socket that never authenticates

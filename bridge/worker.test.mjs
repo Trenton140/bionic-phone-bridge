@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { mailboxV2Of, relayAuthHash, relayKeyOf } from './e2ee.mjs';
 
 const newSecret = () => crypto.randomBytes(32).toString('hex');
-const PER_PHONE = 3, MAX_PHONES = 8; // mirror relay/worker.js for the assertions below
+const PER_PHONE = 3, MAX_PHONES = 32; // mirror relay/worker.js for the assertions below
 
 class Sock {
   constructor() { this.closed = 0; this.att = null; this.sent = []; }
