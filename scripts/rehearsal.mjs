@@ -43,11 +43,11 @@ const taskGone = () => spawnSync('schtasks', ['/query', '/tn', TASK], { stdio: '
 function buildAndInstall48() {
   const v48 = path.join(os.tmpdir(), 'v48-' + process.pid);
   sh('git', ['worktree', 'add', '--detach', v48, BASELINE], { cwd: REPO });
-  sh('powershell', ps(['-File', path.join(v48, 'build.ps1')]), { cwd: v48 });
+  sh('pwsh', ps(['-File', path.join(v48, 'build.ps1')]), { cwd: v48 });
   sh(path.join(v48, 'build', 'BionicPhoneSetup.exe'), ['/quiet', '/nofirewall'], { timeout: 5 * 60 * 1000 });
   log('installed 4.8 from', BASELINE, '-> countUnder(program)=', countUnder(PROGRAM));
 }
-function buildNew() { sh('powershell', ps(['-File', path.join(REPO, 'build.ps1')]), { cwd: REPO }); log('built the new installer'); }
+function buildNew() { sh('pwsh', ps(['-File', path.join(REPO, 'build.ps1')]), { cwd: REPO }); log('built the new installer'); }
 function seedData(oldPort) {
   fs.mkdirSync(DATA, { recursive: true });
   fs.writeFileSync(path.join(DATA, 'machine.json'), JSON.stringify({ relay: `http://127.0.0.1:${oldPort}`, name: 'PC' }));
