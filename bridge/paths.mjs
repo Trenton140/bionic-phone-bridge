@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const VERSION = '4.8.1';
+export const VERSION = '4.9.0';
 export const here = import.meta.dirname;
 const beside = path.join(here, 'data');
 /** Pairings, keys and settings. They live outside the program's folder, so an update can never delete them. */

@@ -1,6 +1,22 @@
 # What changed
 
-## Unreleased
+## 4.9.0
+
+This release brings together the work on security, steady connections and clearer screens. Please update both your PC and your phone. Versions 4.7 and earlier have security problems that are fixed since 4.8.
+
+**New**
+- **See how full a chat is.** The top of a chat shows how much of the model's context it uses, always in the same place. It turns orange from 80%. Tap it for the exact numbers.
+
+**Fixed**
+- The size of a model is right before it was loaded for the first time.
+- The app tells its real version in the setup report.
+
+**Easier to install**
+- Windows treats most new home networks as public, and then phones can't connect at home. The installer now notices, asks whether it is your own network, and can make it private. **Check my setup** finds it too. Before, it said that everything was fine.
+
+**Security**
+- The bundled Node.js is 24.24.0, with the security fixes of three releases. The installer can't be built for others with an older one anymore.
+- The relay moved to addresses that only your PC can claim. See below if you run your own.
 
 **If you run your own relay**
 - The default Cloudflare Worker name is now `bionic-phone-relay-v2`. `wrangler deploy` **replaces** a worker of the same name, so if your phone is already using a relay, deploy a new relay under a **new** name, point the PC at it, open the app once on home Wi-Fi so the phone learns the new address, and only then retire the old worker. Deploying over the name your phone relies on cuts it off until it is back on home Wi-Fi. See docs/REMOTE.md.

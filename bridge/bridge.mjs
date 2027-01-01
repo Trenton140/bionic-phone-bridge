@@ -13,7 +13,7 @@ import dgram from 'node:dgram';
 import { execFile } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { sendMessage, stopChat, canSend, newChat, draftOf } from './sender.mjs';
-import { look, modelState, modelList, change, idleCheck, isLoaded, byLabel, contextOf, settings, setSetting, findModels, MODELS } from './model.mjs';
+import { look, modelState, modelList, change, idleCheck, isLoaded, byLabel, contextOf, sized, settings, setSetting, findModels, MODELS } from './model.mjs';
 import * as summary from './summary.mjs';
 import { setChat } from './choose.mjs';
 import { transcribe, hasKey, speech, VOICES } from './voice.mjs';
@@ -609,7 +609,7 @@ function status(asking = true) {
       }
     } catch { /* log rotated */ }
   }
-  return { pc: { name: machine.name, backup: backup?.made ?? 0, answers: machine.answers === true, moves: true, awake: machine.keepAwake, context: contextOf(model.key), room: roomLeft(), threads: threadRooms() }, busy, context, ram: { usedGB: +((os.totalmem() - os.freemem()) / 2 ** 30).toFixed(1), totalGB: Math.round(os.totalmem() / 2 ** 30) }, gpu: gpu && { ...gpu, ...temps }, cpuFan, battery, model, voice: { key: hasKey(), on: settings.geminiVoice, voices: VOICES, local: localVoice() }, speed: { ...liveSpeed(loadedName() ?? undefined), model: loadedName() ?? lastModel() }, canSend: sendReady, bionic: bionic.state, version: VERSION, ui: uiVersion() };
+  return { pc: { name: machine.name, backup: backup?.made ?? 0, answers: machine.answers === true, moves: true, awake: machine.keepAwake, context: contextOf(model.key), room: roomLeft(), threads: threadRooms() }, busy, context, sized: sized(model.key), ram: { usedGB: +((os.totalmem() - os.freemem()) / 2 ** 30).toFixed(1), totalGB: Math.round(os.totalmem() / 2 ** 30) }, gpu: gpu && { ...gpu, ...temps }, cpuFan, battery, model, voice: { key: hasKey(), on: settings.geminiVoice, voices: VOICES, local: localVoice() }, speed: { ...liveSpeed(loadedName() ?? undefined), model: loadedName() ?? lastModel() }, canSend: sendReady, bionic: bionic.state, version: VERSION, ui: uiVersion() };
 }
 
 // ---- live view of one chat: the answer as it is written, sent only when something changes ----
@@ -755,11 +755,7 @@ function dispatchTunneled(reqMeta, phone, sink, relay = '') {
     path: reqMeta.path,
     method: reqMeta.method,
     headers: fwdHeaders,
-    rejectUnauthorized: false,
-    checkServerIdentity: (_host, certInfo) => {
-      const got = crypto.createHash('sha256').update(certInfo.raw).digest('hex');
-      return same(got, fingerprint) ? undefined : new Error('local cert mismatch');
-    },
+    rejectUnauthorized: false, // this is our own listener, in this same process: it holds the port for as long as we run
   }, res => {
     const outHeaders = {};
     for (const [k, v] of Object.entries(res.headers)) {

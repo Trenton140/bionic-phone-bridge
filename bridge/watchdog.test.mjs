@@ -56,7 +56,7 @@ test('S17: arming is refused when machine.json has no relay or cannot be read', 
 test('S7: arming refuses a non-empty folder, one outside the profile, or one inside data/program', () => {
   const s = scene(); fs.writeFileSync(path.join(s.copyDir, 'stuff'), 'x');
   assert.throws(() => arm(s), /already has something/);
-  const s2 = scene(); s2.copyDir = path.join(os.tmpdir(), 'outside-profile-' + Date.now());
+  const s2 = scene(); s2.copyDir = path.join(path.parse(os.homedir()).root, 'outside-profile-' + Date.now()) /* on Windows the temp folder is inside the profile. Nothing is made there: it is refused first */;
   assert.throws(() => arm(s2), /outside the user profile/);
   const s3 = scene(); s3.supervisorDir = path.join(s3.programDir, 'sup');
   assert.throws(() => arm(s3), /inside the data or program folder/);

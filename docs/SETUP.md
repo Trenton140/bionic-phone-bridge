@@ -11,7 +11,7 @@
 Open **BionicPhoneSetup.exe** from the [latest release](https://github.com/Trenton140/bionic-phone-bridge/releases/latest). It needs no other programs. The choices:
 
 - **Start with Windows:** the bridge and Bionic open after you sign in.
-- **Let phones on my network connect:** adds one rule to Windows Firewall, for this program and your own network only. Windows asks for permission.
+- **Let phones on my network connect:** adds one rule to Windows Firewall, for this program and your own network only. Windows asks for permission. If Windows treats your network as public, as it does with most new ones, the installer asks whether it is yours. Say yes only at home or on a network you trust.
 - **Let my phone answer Bionic's questions:** see [Security](SECURITY.md) first.
 
 The bridge lives next to the clock. Click its icon for the menu. Windows may hide it behind the small arrow.

@@ -27,9 +27,10 @@ SIGNING_DIR="$key" ./app/build.sh
 apk=$(ls BionicPhone-*.apk | head -1); [ -f "$apk" ] || { echo "FAIL: no signed apk"; exit 1; }
 "$BT/apksigner.bat" verify "$apk"
 badge=$("$BT/aapt2.exe" dump badging "$apk")
-echo "$badge" | grep -q "versionName='4.8.1'" || { echo "FAIL: versionName not 4.8.1"; exit 1; }
-echo "$badge" | grep -q "versionCode='10'" || { echo "FAIL: versionCode not 10"; exit 1; }
-echo "OK: built and signed 4.8.1 (code 10) with the existing key, folder name with a space"
+want=$(sed -n 's/.*versionName="\([^"]*\)".*/\1/p' app/AndroidManifest.xml); code=$(sed -n 's/.*versionCode="\([0-9]*\)".*/\1/p' app/AndroidManifest.xml)
+echo "$badge" | grep -q "versionName='$want'" || { echo "FAIL: versionName not $want"; exit 1; }
+echo "$badge" | grep -q "versionCode='$code'" || { echo "FAIL: versionCode not $code"; exit 1; }
+echo "OK: built and signed $want with the existing key, folder name with a space"
 
 # 2) Empty folder: build.sh must STOP and create no key.
 empty="$work/empty dir"; mkdir -p "$empty"

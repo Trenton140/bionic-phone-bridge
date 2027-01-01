@@ -37,6 +37,10 @@ h1,h2,h3,p{margin:0}
 .sub{font-size:13px;line-height:1.35;color:var(--soft);display:flex;align-items:center;gap:7px;white-space:nowrap;overflow:hidden}
 .sub.bad{color:var(--warn)}
 
+/* how full this chat is */
+.ctx{display:flex;align-items:center;gap:6px;height:44px;padding:0 10px;border-radius:22px;flex:none;font-size:14px;font-weight:600;color:var(--soft)}.ctx[hidden]{display:none}
+.ctx i{width:18px;height:18px;border-radius:50%;background:conic-gradient(var(--accent) var(--full,0%),var(--line) 0);-webkit-mask:radial-gradient(circle,#0000 5.5px,#000 6px);mask:radial-gradient(circle,#0000 5.5px,#000 6px)}
+.ctx.high{color:var(--warn)}.ctx.high i{background:conic-gradient(var(--warn) var(--full,0%),var(--line) 0)}
 #list .bar{padding-left:16px;min-height:68px}
 #list h1{font-size:28px;font-weight:600;letter-spacing:-.01em}
 #list .scroll{padding:0 12px 104px}
@@ -221,7 +225,7 @@ dl{display:grid;grid-template-columns:1fr auto;gap:9px 16px;margin:0;padding:12p
   <button class="fab" id="new"></button>
 </div>
 <div class="screen" id="chat" hidden>
-  <div class="bar"><button class="icon" id="back" aria-label="Back to chats"></button><div class="name"><h1 id="title" tabindex="-1"></h1><div class="sub" id="chatState" role="status"></div></div><button class="icon" id="menu" aria-label="Chat options"></button></div>
+  <div class="bar"><button class="icon" id="back" aria-label="Back to chats"></button><div class="name"><h1 id="title" tabindex="-1"></h1><div class="sub" id="chatState" role="status"></div></div><button class="ctx num tap" id="ctx" hidden><i></i><span></span></button><button class="icon" id="menu" aria-label="Chat options"></button></div>
   <button class="strip num tap" id="strip" aria-label="PC details"></button>
   <div class="scroll" id="scroll"><div id="log"></div></div>
   <div id="compose">

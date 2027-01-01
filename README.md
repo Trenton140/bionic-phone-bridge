@@ -2,7 +2,7 @@
 
 A chat app for your Android phone that uses the AI on your own Windows PC, through [LM Studio Bionic](https://lmstudio.ai/docs/bionic). Read and continue your Bionic chats, talk with your model out loud, and keep going when your PC is out of reach.
 
-Your models, chats and files stay on your PC. The phone talks straight to a small program there, called the bridge. There is no account and no server in between.
+Your models, chats and files stay on your PC. The phone talks straight to a small program there, called the bridge. There is no account and no server in between. For use away from home without a VPN you can add [your own encrypted relay](docs/REMOTE.md).
 
 > This is an unofficial hobby project. It isn't made or supported by LM Studio. It works by reading Bionic's own files and clicking in Bionic's window, so **a Bionic update can break it**. Tested with Bionic 1.2.9 on Windows 11.
 
@@ -13,7 +13,7 @@ Your models, chats and files stay on your PC. The phone talks straight to a smal
 **On your PC** (Windows 10 or 11, 64-bit, with [Bionic](https://lmstudio.ai) installed)
 
 1. Download **BionicPhoneSetup.exe** from the [latest release](https://github.com/Trenton140/bionic-phone-bridge/releases/latest) and open it. Windows may say that it doesn't know the program: choose **More info**, then **Run anyway**. [Why?](docs/SETUP.md#windows-says-it-protected-your-pc)
-2. Choose **Install**, and allow the one question from Windows. It lets phones on your own network connect.
+2. Choose **Install**, and allow the one question from Windows. It lets phones on your own network connect. If it asks whether this is your own network, say yes at home.
 3. A window with a QR code opens.
 
 **On your phone** (Android 10 or newer)

@@ -8,7 +8,7 @@
 2. Did someone sign in to Windows since it started? The bridge starts after that.
 3. Is the icon next to the clock there? If not, open **Bionic Phone Bridge** from the Start menu.
 4. Is the phone on the same network? Guest Wi-Fi often keeps devices apart. A VPN on the phone or PC can get in the way.
-5. Run **Check my setup** on the PC and look at Windows Firewall.
+5. Run **Check my setup** on the PC and look at Windows Firewall and **Your network**. Windows often treats a home network as public, and then no phone can connect. **Make it private** changes that. By hand: Windows **Settings > Network & internet**, your network's properties, **Private network**.
 
 ## I can read chats but not send
 

@@ -252,7 +252,7 @@ function pcFacts() {
   if (g) { add('GPU load', g.use + '%'); add('GPU temperature', g.temp + ' °C'); if (g.memTemp != null) add('GPU memory temperature', g.memTemp + ' °C'); if (g.hotSpot != null) add('GPU hot spot', g.hotSpot + ' °C'); if (g.fan) { g.fan.all.forEach((rpm, i, a) => add(a.length > 1 ? `GPU fan ${i + 1}` : 'GPU fan', rpm.toLocaleString() + ' RPM')); if (g.fan.max) add('GPU fan maximum', g.fan.max.toLocaleString() + ' RPM'); } else if (g.fan === null) add('GPU fan', 'Not reported'); if (g.limit) add('GPU power limit', g.limit + ' W'); }
   if (status?.cpuFan != null) add('CPU fan', status.cpuFan.toLocaleString() + ' RPM');
   if (r) add('RAM free', (r.totalGB - r.usedGB).toFixed(1) + ' GB');
-  if (open && used != null && status?.context) add('Context used', `${used.toLocaleString()} of ${status.context.toLocaleString()}`);
+  if (open && used != null && status?.context && status.sized !== false) add('Context used', `${used.toLocaleString()} of ${status.context.toLocaleString()}`);
   dl.hidden = !dl.childNodes.length; return dl;
 }
 let pcSheetKey = '';
@@ -1329,7 +1329,7 @@ addEventListener('popstate', e => {
 $('back').onclick = () => history.back();
 $('new').onclick = () => { buzz('tap'); go(NEW); };
 loadModels();
-$('info').onclick = pcSheet; $('strip').onclick = pcSheet;
+$('ctx').onclick = () => openSheet(contextSheet); $('info').onclick = pcSheet; $('strip').onclick = pcSheet;
 $('menu').onclick = () => openSheet(() => {
   const c = open, list = [], head = t => list.push(el('h3', 'group', t));
   if (!isNew(c)) {
@@ -1390,14 +1390,26 @@ function drawSaving() {
 }
 
 // ---- keep everything current ----
+/** How much of the model's context this chat uses. In its own place, so a slow connection or a long name can't push it away. */
+const fullness = () => open && !['new', 'phone', 'moved'].includes(open.project) && open.id !== 'new' && used != null && status?.context > 0 && status.sized !== false ? Math.min(100, Math.max(1, Math.round(used / status.context * 100))) : null;
+function drawContext() {
+  const b = $('ctx'), full = fullness(), key = String(full); if (b.dataset.k === key) return;
+  b.dataset.k = key; b.hidden = full == null; if (full == null) return;
+  b.style.setProperty('--full', full + '%'); b.classList.toggle('high', full >= 80); b.lastElementChild.textContent = full + '%'; b.setAttribute('aria-label', `${full}% of context used. Details`);
+}
+function contextSheet() {
+  const full = fullness(); if (full == null) return;
+  const dl = el('dl', 'num'), add = (a, b) => dl.append(el('dt', '', a), el('dd', '', b)); add('Used', `${used.toLocaleString()} tokens (${full}%)`); add('Room in all', `${status.context.toLocaleString()} tokens`); add('Left', `${Math.max(0, status.context - used).toLocaleString()} tokens`);
+  fillSheet('Context', dl, el('p', 'about', "This is how much of the chat the model can hold at once. It counts your messages, its answers, files it read and its instructions. When it gets full, Bionic sums up the older part and goes on. For something new, a new chat is faster."));
+}
 function drawState() {
+  drawContext();
   const set = (id, kind, words) => { const s = $(id), key = kind + words; if (s.dataset.k === key) return; s.dataset.k = key; s.className = 'sub' + (kind === 'bad' ? ' bad' : ''); s.replaceChildren(...(kind && kind !== 'bad' ? [el('i', 'dot ' + kind)] : []), el('span', 'num', words)); };
   if (!online) { const m = phone?.offline?.() ? 'On this phone' : odd ? "This bridge can't read your version of Bionic" : unpaired ? 'This phone is no longer paired' : navigator.onLine === false ? 'Your phone is offline' : status || net.misses > 2 ? `Can't reach ${pcName()}` : 'Connecting'; set('listState', unpaired || odd ? 'bad' : '', m); return set('chatState', unpaired || odd ? 'bad' : '', open?.project === 'phone' ? 'On this phone' : m); }
   if (weak()) { set('listState', '', 'Weak connection'); return set('chatState', '', open?.project === 'phone' ? 'On this phone' : 'Weak connection'); }
   const m = modelState(), idle = m === 'loading' ? 'Loading the model' : canAnswer() ? 'Ready' : 'The model is unloaded', n = chats.filter(c => c.working).length, asks = chats.filter(c => c.ask).length;
   set('listState', asks ? 'ask' : n ? 'on' : '', asks ? `${plural(asks, 'chat')} waiting for your answer` : n ? 'The model is working' : idle);
-  const full = used != null && status.context ? Math.round(used / status.context * 100) : null;
-  if (open) set('chatState', askNode ? 'ask' : working ? 'on' : '', (askNode ? 'Waiting for your answer' : working ? 'Working' : status.busy && chats.some(c => c.working && c.id !== open.id) ? 'The model is busy in another chat' : idle + (pcs.length > 1 ? ` on ${thisPc()}` : '')) + (net.slow ? ', slow connection' : full != null && open.id !== 'new' ? `, ${full}% of context used` : ''));
+  if (open) set('chatState', askNode ? 'ask' : working ? 'on' : '', (askNode ? 'Waiting for your answer' : working ? 'Working' : status.busy && chats.some(c => c.working && c.id !== open.id) ? 'The model is busy in another chat' : idle + (pcs.length > 1 ? ` on ${thisPc()}` : '')) + (net.slow ? ', slow connection' : ''));
 }
 let ticking = null, turns = 0, odd = '', statusAt = 0; // statusAt: when the PC last answered
 /** The PC hasn't answered for a while, but it isn't given up yet. */

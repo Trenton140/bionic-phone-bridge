@@ -81,7 +81,7 @@ sealed class CheckForm : Window {
         bridge = b;
         rowTitleFont = MakeFont(true, 10.5f);
         rowBodyFont = MakeFont(false, 10.5f);
-        fixes = new Dictionary<string, KeyValuePair<string, Action>> { { "open-bionic", new KeyValuePair<string, Action>("Open Bionic", bionic) }, { "pair", new KeyValuePair<string, Action>("Pair a phone", pair) }, { "awake", new KeyValuePair<string, Action>("Keep it awake", awake) }, { "firewall", new KeyValuePair<string, Action>("Allow phones", () => firewall()) } };
+        fixes = new Dictionary<string, KeyValuePair<string, Action>> { { "open-bionic", new KeyValuePair<string, Action>("Open Bionic", bionic) }, { "pair", new KeyValuePair<string, Action>("Pair a phone", pair) }, { "awake", new KeyValuePair<string, Action>("Keep it awake", awake) }, { "firewall", new KeyValuePair<string, Action>("Allow phones", () => firewall()) }, { "network", new KeyValuePair<string, Action>("Make it private", () => { HomeNetwork.Ask(this); }) } };
         title = Words("Checking", 28, 20, 480, 17, Ink, true);
         list = new FlowLayoutPanel { Left = 28, Top = 64, Width = 496, Height = 468, AutoScroll = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right }; Controls.Add(list);
         again = Push("Check again", true); again.Left = 28; again.Top = 548; again.Click += (s, e) => Run(); Controls.Add(again);

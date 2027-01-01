@@ -42,13 +42,14 @@ sealed class Setup : Form {
         go.Enabled = cancel.Enabled = start.Enabled = allow.Enabled = remote.Enabled = answers.Enabled = false; bar.Visible = true; note.Visible = true; note.Text = "Installing";
         bool a = answers.Checked && answers.Visible, rem = remote.Checked && remote.Visible, w = start.Checked, f = allow.Checked;
         var t = new Thread(() => {
-            string bad = null; bool open = true;
+            string bad = null; bool open = true, home = true;
             try { Copy(p => SafeUi(() => bar.Value = Math.Max(0, Math.Min(100, p)))); Register(w); if (a || rem) SaveSettings(a, rem); if (f) open = Allow(); } catch (Exception e) { bad = e is IOException || e is UnauthorizedAccessException ? "Some files are in use. Close Bionic Phone Bridge and try again.\n" + e.Message : e.Message; }
             SafeUi(() => {
                 bar.Visible = false; go.Enabled = true;
+                if (bad == null && f && open) home = HomeNetwork.Ask(this);
                 if (bad != null) { note.Text = "It didn't work: " + bad; go.Text = "Try again"; cancel.Enabled = true; return; }
                 done = true; cancel.Visible = start.Visible = allow.Visible = remote.Visible = answers.Visible = false; go.Text = "Start"; note.Top = words.Bottom + 20;
-                words.Text = "Installed. It lives next to the clock, in the corner of your screen."; note.Text = open ? "" : "Phones can't connect yet, because the firewall rule wasn't allowed. Use Check my setup in its menu to add it."; go.Focus();
+                words.Text = "Installed. It lives next to the clock, in the corner of your screen."; note.Text = !open ? "Phones can't connect yet, because the firewall rule wasn't allowed. Use Check my setup in its menu to add it." : !home ? "Phones on this network can't connect, because Windows treats it as public. Check my setup in its menu can change that." : ""; go.Focus();
             });
         }) { IsBackground = true }; t.Start();
     }
