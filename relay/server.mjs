@@ -145,7 +145,7 @@ function makeWsConn(socket, headBuf, maxFrame, onMessage, onClose) {
   };
 }
 
-export function createRelay({ maxPhones = 8, perPhone = 3, maxFrame = 2 * 1024 * 1024, heartbeatMs = 30000, preAuthFrame = 4096, maxPending = 256, maxPendingPerAddr = 16, onFrame = null } = {}) {
+export function createRelay({ maxPhones = 32, perPhone = 3, maxFrame = 2 * 1024 * 1024, heartbeatMs = 30000, preAuthFrame = 4096, maxPending = 256, maxPendingPerAddr = 16, onFrame = null } = {}) {
   const boxes = new Map(); // mailbox -> { secret, pc, allow: Set<string>, nextConn, phones: Map<connId, { ws, authHash }> }
 
   const getBox = id => {
