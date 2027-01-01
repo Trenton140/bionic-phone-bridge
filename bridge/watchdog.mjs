@@ -176,7 +176,16 @@ export function check({ markerDir, now = Date.now(), ops = winOps } = {}) {
   const f = path.join(markerDir, PENDING);
   let m;
   try { m = readJson(f); } catch { return { restored: false, reason: 'nothing pending' }; }
-  if (m.confirmed) { removeTask(ops, m); return { restored: false, reason: 'confirmed' }; }   // a phone got a whole answer; delete nothing, but stop the task
+  if (m.confirmed && !m.going) { // S31: a phone answered. Keep watching for a while, because the terminal that started
+    if (now - (m.confirmedAt || 0) < 6 * 60 * 60 * 1000) { // the new version may close it; for 6 h, start it again if nothing runs
+      const n = ops.countUnder ? ops.countUnder(m.programDir) : 1;
+      if (n === 0) { m.emptyLooks = (m.emptyLooks || 0) + 1; if (m.emptyLooks >= 2) { try { ops.launch(path.join(m.programDir, m.exeName), ['--startup'], m.dataDir); log(markerDir, 'the new version was not running; started it again'); } catch { /* next minute */ } m.emptyLooks = 0; } }
+      else m.emptyLooks = 0; // only two empty looks in a row act, so a by-hand reinstall is left alone
+      try { writeJsonAtomic(f, m); } catch { /* best effort */ }
+      return { restored: false, reason: 'confirmed, still watching' };
+    }
+    removeTask(ops, m); return { restored: false, reason: 'confirmed' }; // after 6 h the task removes itself
+  }
   if (m.rolledBack) { removeTask(ops, m); return { restored: false, reason: 'already rolled back' }; }
   // Once a rollback has begun (the new bridge is stopped and the copy launched), only finish it: confirm the copy runs
   // before the job counts as done (fix 5). There is no returning to "wait" once the new bridge has been stopped.
@@ -195,8 +204,9 @@ export function check({ markerDir, now = Date.now(), ops = winOps } = {}) {
   try { health = readJson(path.join(m.dataDir, HEALTH)); } catch { /* none written: the new bridge never came up */ }
   const pcHealthyNow = !!health && (now - (health.at || 0) <= HEALTH_STALE_MS) && health.oldRelay === true;
 
-  let why;
-  if (pcHealthyNow) {
+  let why = m.why;
+  if (m.going) { /* a rollback was already decided; only finish it (a late phone answer no longer counts) */ }
+  else if (pcHealthyNow) {
     if (now < m.phoneDeadline) { m.badStreak = 0; m.lastCheckAt = now; try { writeJsonAtomic(f, m); } catch { /* best effort */ } return { restored: false, reason: 'PC healthy, waiting for the phone' }; }
     why = 'no phone got a whole answer in time'; // a hard deadline with a healthy PC, not a streak
   } else {
@@ -208,6 +218,11 @@ export function check({ markerDir, now = Date.now(), ops = winOps } = {}) {
   // Begin the rollback, entirely outside the program folder.
   log(markerDir, 'rolling back: ' + why);
   try {
+    // S30: before anything is stopped, make sure machine.json can be read and there is room to write it, and record
+    // that we are going back (so a late phone answer no longer flips it). If not, stop nothing and retry next minute.
+    const mj0 = path.join(m.dataDir, 'machine.json'), probe = mj0 + '.probe';
+    try { readJson(mj0); fs.writeFileSync(probe, ' '.repeat(65536)); fs.rmSync(probe, { force: true }); m.going = true; m.why = why; m.lastCheckAt = now; writeJsonAtomic(f, m); }
+    catch (e) { m.going = false; log(markerDir, 'going back has to wait, nothing was stopped: ' + (e && e.code)); return { restored: false, reason: 'incomplete', step: 'not ready' }; }
     // Fix 1: stop the new bridge FIRST, so it can't write machine.json from memory after we restore the relay line.
     ops.stopUnder(m.programDir);
     const left = ops.countUnder ? ops.countUnder(m.programDir) : 0;
@@ -219,7 +234,8 @@ export function check({ markerDir, now = Date.now(), ops = winOps } = {}) {
     try { machine = readJson(mj); } catch { log(markerDir, 'rollback deferred: machine.json unreadable'); return { restored: false, reason: 'incomplete', step: 'machine.json' }; }
     if (machine.relay !== m.relay || machine.relayOld || (Array.isArray(machine.relayConfirmed) && machine.relayConfirmed.length)) {
       machine.relay = m.relay; machine.relayOld = ''; machine.relayConfirmed = [];
-      writeJsonAtomic(mj, machine); log(markerDir, 'relay lines restored');
+      try { writeJsonAtomic(mj, machine); } catch { ops.launch(path.join(m.programDir, m.exeName), ['--startup'], m.dataDir); log(markerDir, 'could not write the relay lines; ran the new version again until the next try'); return { restored: false, reason: 'incomplete', step: 'machine.json' }; }
+      log(markerDir, 'relay lines restored');
     }
 
     // Point "start with Windows" at the rollback copy and launch the old version from it (reading the real data).
@@ -237,7 +253,7 @@ export function check({ markerDir, now = Date.now(), ops = winOps } = {}) {
 // yet, wait; only after RELAUNCH_AFTER_MS try starting it once more, so we never launch two copies at once.
 function finishRollback(markerDir, f, m, now, ops) {
   const running = ops.countUnder ? ops.countUnder(m.copyDir) : null;
-  if (running === 0) {
+  if (running === 0 || (running === null && (m.unknown = (m.unknown || 0) + 1) < 10)) { // S28: keep trying while PowerShell can't tell, not "done"
     if (now - (m.stoppedAt || 0) >= RELAUNCH_AFTER_MS) {
       try { ops.launch(path.join(m.copyDir, m.exeName), ['--startup'], m.dataDir); m.stoppedAt = now; try { writeJsonAtomic(f, m); } catch { /* best effort */ } log(markerDir, 'the copy was not running; launched it again'); }
       catch (e) { log(markerDir, 'relaunch error: ' + (e && e.message)); }

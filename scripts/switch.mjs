@@ -64,7 +64,9 @@ for (const rel of bridgeFiles) {
   let repoBytes, haveBytes;
   try { repoBytes = gitShow(baseline, rel); } catch { stop(`cannot read ${rel} at ${baseline}`); }
   try { haveBytes = readText(path.join(PROGRAM, rel)); } catch { differ.push(rel + ' (missing)'); continue; }
-  if (haveBytes !== repoBytes) differ.push(rel);
+  // S32: compare by content, not by line endings — a Windows checkout may store these files with CRLF.
+  const norm = t => t.replace(/\r\n/g, '\n');
+  if (norm(haveBytes) !== norm(repoBytes)) differ.push(rel);
 }
 if (differ.length) stop(`the installed build is not the baseline 4.8 (${baseline}); these differ: ${differ.join(', ')}`);
 say(`Installed version matches the baseline 4.8 (${baseline}).`);
@@ -116,6 +118,16 @@ const supervisorDir = path.join(upgradeRoot, 'supervisor');
 for (const d of [copyDir, supervisorDir]) if (fs.existsSync(d) && fs.readdirSync(d).length) stop(`${d} is not empty; clear the old upgrade folder first`);
 fs.mkdirSync(copyDir, { recursive: true }); fs.mkdirSync(supervisorDir, { recursive: true });
 
+// S30: the rollback keeps a whole copy of the bridge and writes small marker files. If the disk is nearly full the
+// copy or a later write can fail with nothing running, so require a clear 2 GB before arming. If the free space
+// cannot be read, stop rather than guess.
+try {
+  const st = fs.statfsSync(DATA);
+  const freeGb = (st.bavail * st.bsize) / (1024 ** 3);
+  if (freeGb < 2) stop(`only ${freeGb.toFixed(1)} GB free on the disk; clear at least 2 GB before switching`);
+  say(`Free disk space is fine (${freeGb.toFixed(1)} GB).`);
+} catch (e) { stop('could not read the free disk space (' + (e && e.code) + '); nothing changed'); }
+
 // 8. NEW RELAY (S25): try to put the new worker up BEFORE touching the PC, while 4.8 still runs. The audit proved
 // the PC step is safe even if the new relay is not up yet (the 4.8 phone keeps the old relay; the new app moves once
 // the relay is there), so if the deploy can't be done, say which reason and GO ON with the PC step. --relay-base
@@ -156,6 +168,17 @@ fs.writeFileSync(launcher, `@echo off\r\n${info.command}\r\n`);
 const reg = spawnSync('schtasks', ['/create', '/tn', info.taskName, '/tr', `"${launcher}"`, '/sc', 'minute', '/mo', '1', '/f'], { encoding: 'utf8' });
 if (reg.status !== 0) stop('could not register the watchdog task: ' + ((reg.stderr || reg.stdout || '').trim() || reg.status));
 say('Registered the watchdog (it runs every minute and removes itself once the switch is settled).');
+
+// S29: prove the task actually runs before 4.8 is touched. A scanner or a machine policy can register a task yet block
+// it from running; if that is only found after 4.8 is stopped, nothing comes back. Fire it once and wait for the
+// watchdog to note a check in its marker (this happens well inside the PC deadline, so it is not a bad look). If it
+// never runs, undo the arming and stop, with the running bridge untouched.
+spawnSync('schtasks', ['/run', '/tn', info.taskName], { encoding: 'utf8' });
+const markerFile = path.join(supervisorDir, 'pending.json');
+let taskRan = false;
+for (let i = 0; i < 30; i++) { try { if (JSON.parse(readText(markerFile)).lastCheckAt) { taskRan = true; break; } } catch { /* not yet */ } sleep(1000); }
+if (!taskRan) stop('the watchdog task was registered but did not run when triggered (a scanner or policy may block it); nothing was changed on the running bridge');
+say('Confirmed the watchdog task runs.');
 
 // ---- From here the running bridge is replaced. Everything is wrapped so that an error after the stop (a busy
 // machine.json, a failed install) still brings 4.8 back and prints a report, instead of ending silently. ------------

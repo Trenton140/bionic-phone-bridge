@@ -81,7 +81,7 @@ test('S8 + delete-nothing: a phone confirming makes check stand down and remove 
   assert.equal(pending(s.dataDir), false);
   const ops = mockOps(s);
   const r = check({ markerDir: s.supervisorDir, now: Date.now() + PAST, ops });
-  assert.equal(r.reason, 'confirmed');
+  assert.equal(r.reason, 'confirmed, still watching'); // S31: keep watching for 6 h, delete nothing, stop nothing
   assert.deepEqual(ops.calls, []);
   assert.equal(fs.existsSync(s.copyDir), true);
   assert.equal(fs.existsSync(s.supervisorDir), true);
@@ -166,8 +166,8 @@ test('S17 on rollback: an unreadable machine.json defers instead of starting fro
   const ops = mockOps(s);
   const r = runToEnd(s.supervisorDir, Date.now() + 2000, ops);
   assert.equal(r.reason, 'incomplete');
-  assert.equal(r.step, 'machine.json');
-  assert.ok(!ops.calls.some(c => c[0] === 'launch'), 'nothing is launched until the relay can be restored');
+  assert.equal(r.step, 'not ready'); // S30 gate: an unreadable machine.json defers BEFORE anything is stopped
+  assert.ok(!ops.calls.some(c => c[0] === 'stop' || c[0] === 'launch'), 'nothing is stopped or launched until machine.json can be read');
 });
 
 test('fix 5: the rollback is not done until the copy is confirmed running', () => {
@@ -207,12 +207,20 @@ test('pcHealthy writes a fresh health file the supervisor can read', () => {
   assert.ok(Date.now() - h.at < 5000);
 });
 
-test('the scheduled task removes itself once a phone confirms (point 8)', () => {
+test('S31: after a confirm the task keeps watching for 6 h, restarts the new version on two empty looks, then removes itself', () => {
   const s = scene(); arm(s); confirm(s.dataDir);
-  const removed = []; const ops = { ...mockOps(s), removeTask: t => removed.push(t) };
-  const r = check({ markerDir: s.supervisorDir, now: Date.now(), ops });
-  assert.equal(r.reason, 'confirmed');
-  assert.deepEqual(removed, [TASK_NAME], 'the task was deleted when confirmed');
+  const removed = [], launched = [];
+  const ops = { ...mockOps(s, { program: 0 }), removeTask: t => removed.push(t), launch: (...a) => launched.push(a) };
+  const at = t => check({ markerDir: s.supervisorDir, now: t, ops });
+  const t0 = Date.now();
+  assert.equal(at(t0 + 1000).reason, 'confirmed, still watching');
+  assert.deepEqual(launched, [], 'one empty look does not restart anything');
+  assert.equal(at(t0 + 2000).reason, 'confirmed, still watching');
+  assert.equal(launched.length, 1, 'two empty looks in a row restart the new version');
+  assert.equal(launched[0][0], path.join(s.programDir, 'BionicPhoneBridge.exe'));
+  assert.deepEqual(removed, [], 'the task is not removed while still watching');
+  assert.equal(at(t0 + 6 * 60 * 60 * 1000 + 1000).reason, 'confirmed');
+  assert.deepEqual(removed, [TASK_NAME], 'the task removes itself after 6 h');
 });
 
 test('the scheduled task removes itself after a rollback (point 8)', () => {

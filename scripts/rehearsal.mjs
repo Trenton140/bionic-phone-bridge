@@ -71,7 +71,9 @@ function healthy() {
   const relay = startRelay(oldPort, OLD_SERVER);
   assert.ok(waitRelay(oldPort, true), 'the stand-in old relay (4.8) came up');
   buildNew(); seedData(oldPort);
-  const r = runSwitch(oldPort, deadPort, ['--pc-deadline-ms', '5000', '--phone-deadline-ms', '3600000', '--health-tries', '90', '--health-gap-ms', '1000']);
+  // pc-deadline 30 s: comfortably past switch.mjs's own S29 trial run (~3 s after arming), so the trial is never a bad
+  // look; the S24 checks below run well over a minute after arming, so they are still evaluated past the deadline.
+  const r = runSwitch(oldPort, deadPort, ['--pc-deadline-ms', '30000', '--phone-deadline-ms', '3600000', '--health-tries', '90', '--health-gap-ms', '1000']);
   assert.equal(r.status, 0, 'switch.mjs exited cleanly');
   assert.match(r.stdout, /running and healthy/, 'the new version came up healthy on the old relay');
   assert.equal(relayLine(), `http://127.0.0.1:${deadPort}`, 'the relay line was moved to the new address, old relay kept as relayOld');
@@ -86,12 +88,17 @@ function healthy() {
   const relay2 = startRelay(oldPort, OLD_SERVER); assert.ok(waitRelay(oldPort, true), 'the old relay is back');
   sleep(40000); // the bridge reconnects; oldRelay true again
   // A phone got a whole answer on the new relay: confirm, then the task must stand down and remove itself.
+  // After a confirm the task now KEEPS WATCHING for 6 h (S31) instead of removing itself at once, so it can restart the
+  // new version if it ever stops. Fire it a few times: it must stay, stay confirmed, never roll back, and the new
+  // version must still be running. (The 6 h self-removal can't be waited out in CI; the unit tests cover it.)
   confirm(DATA);
-  for (let i = 0; i < 15 && !taskGone(); i++) { fireTask(); sleep(2500); }
-  assert.ok(taskGone(), 'the watchdog removed its own task after the confirm');
+  for (let i = 0; i < 5; i++) { fireTask(); sleep(2500); }
+  assert.equal(marker() && marker().confirmed, true, 'the confirm was recorded');
   assert.notEqual(marker() && marker().rolledBack, true, 'no rollback happened on the healthy path');
+  assert.ok(!taskGone(), 'the task keeps watching after a confirm (it removes itself only after 6 h)');
+  assert.ok(countUnder(PROGRAM) > 0, 'the new version is still running after the confirm');
   relay2.kill();
-  log('PASS: healthy switch confirmed, streak held, task stood down');
+  log('PASS: healthy switch confirmed, streak held, task keeps watching');
 }
 
 function dies() {
@@ -102,7 +109,9 @@ function dies() {
   buildNew(); seedData(oldPort);
   // --install-cmd is the test seam the prompt never uses: here it installs NOTHING, so the new version never comes up.
   const noop = `"${NODE}" -e process.exit(0)`;
-  const r = runSwitch(oldPort, deadPort, ['--install-cmd', noop, '--pc-deadline-ms', '1', '--phone-deadline-ms', '1', '--health-tries', '4', '--health-gap-ms', '500']);
+  // pc-deadline 15 s: past switch.mjs's S29 trial run (so it isn't a bad look), but the firing loop below runs for over
+  // a minute, so the real rollback (three bad looks past the deadline) still happens.
+  const r = runSwitch(oldPort, deadPort, ['--install-cmd', noop, '--pc-deadline-ms', '15000', '--phone-deadline-ms', '1', '--health-tries', '4', '--health-gap-ms', '500']);
   assert.equal(r.status, 0, 'switch.mjs exited cleanly');
   assert.match(r.stdout, /did not come up healthy|watchdog/, 'switch saw the new version fail to come up');
   assert.equal(relayLine(), `http://127.0.0.1:${deadPort}`, 'the relay line was moved to the new address before the rollback');
