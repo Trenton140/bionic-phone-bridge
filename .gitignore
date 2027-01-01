@@ -13,3 +13,4 @@ startup.log*
 *.idsig
 build/
 *.exe
+relay/.wrangler/

@@ -1,5 +1,15 @@
 # What changed
 
+## 4.9.1
+
+Fixes from a second security check. All of it is on your PC. The app is the same as 4.9.0 apart from its number, so updating your phone can wait.
+
+**Fixed**
+- **Large files away from home no longer fill your PC's memory.** The PC read a file much faster than the phone could take it, and kept all of it in memory meanwhile. It now waits for the phone. The relay has less to hold too.
+- Removing a phone closes its open connections at once. They had gone silent before, but stayed open.
+- A request for a folder on another computer is refused before Windows looks for that computer.
+- Bionic is found and opened when the name of its folder has a curly apostrophe.
+
 ## 4.9.0
 
 This release brings together the work on security, steady connections and clearer screens. Please update both your PC and your phone. Versions 4.7 and earlier have security problems that are fixed since 4.8.
