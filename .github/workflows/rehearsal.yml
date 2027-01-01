@@ -46,9 +46,8 @@ jobs:
           & $sm "build-tools;36.1.0" "platforms;android-36"
       - name: build.sh signing check
         shell: bash
-        env:
-          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
-        run: bash scripts/signing-check.sh
+        # JAVA_HOME_17_X64 is a runner env var (not in the ${{ env }} expression context), so read it in the shell.
+        run: JAVA_HOME="$JAVA_HOME_17_X64" bash scripts/signing-check.sh
 
   # Does build.ps1 run under Windows PowerShell 5.1 (the shell Antigravity is likely to use)? If this is green, the
   # rehearsal's earlier pwsh need was only from nesting 5.1 inside a PowerShell 7 step, and the prompt's ./build.ps1 is fine.
