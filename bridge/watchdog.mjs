@@ -169,7 +169,11 @@ export function check({ markerDir, now = Date.now(), ops = winOps } = {}) {
     const mj = path.join(m.dataDir, 'machine.json');
     let machine;
     try { machine = readJson(mj); } catch { log(markerDir, 'rollback deferred: machine.json unreadable'); return { restored: false, reason: 'incomplete', step: 'machine.json' }; }
-    if (machine.relay !== m.relay) { machine.relay = m.relay; writeJsonAtomic(mj, machine); log(markerDir, 'relay line restored'); }
+    // S22: put the relay lines back as a set — the old address, and no half-finished change-over left in the file.
+    if (machine.relay !== m.relay || machine.relayOld || (Array.isArray(machine.relayConfirmed) && machine.relayConfirmed.length)) {
+      machine.relay = m.relay; machine.relayOld = ''; machine.relayConfirmed = [];
+      writeJsonAtomic(mj, machine); log(markerDir, 'relay lines restored');
+    }
 
     // 2) Stop whatever is running out of the program folder, by path, and make sure it is gone.
     ops.stopUnder(m.programDir);

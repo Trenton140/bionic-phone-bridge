@@ -33,7 +33,7 @@ function mockOps(left = 0) {
 }
 const arm = s => armUpgrade({ dataDir: s.dataDir, programDir: s.programDir, copyDir: s.copyDir, supervisorDir: s.supervisorDir, nodeExe: s.nodeExe, pcDeadlineMs: 1000, phoneDeadlineMs: 5000, prevVersion: '4.8' });
 const setHealthy = s => fs.writeFileSync(path.join(s.dataDir, '.upgrade-health.json'), JSON.stringify({ at: Date.now() + PAST, oldRelay: true })); // fresh relative to the PAST check time
-const newRelayInstalled = s => fs.writeFileSync(path.join(s.dataDir, 'machine.json'), JSON.stringify({ relay: 'wss://new.example', relayOld: 'wss://old.example', name: 'PC' }));
+const newRelayInstalled = s => fs.writeFileSync(path.join(s.dataDir, 'machine.json'), JSON.stringify({ relay: 'wss://new.example', relayOld: 'wss://old.example', relayConfirmed: ['p1'], name: 'PC' }));
 
 test('S17: arming is refused when machine.json has no relay or cannot be read', () => {
   const a = scene({ relay: null }); fs.writeFileSync(path.join(a.dataDir, 'machine.json'), JSON.stringify({ name: 'PC' }));
@@ -111,7 +111,8 @@ test('PC healthy but no phone yet: wait until the phone deadline, then roll back
   assert.match(r.reason, /no phone reached/);
   const machine = JSON.parse(fs.readFileSync(path.join(s.dataDir, 'machine.json'), 'utf8'));
   assert.equal(machine.relay, 'wss://old.example', 'the old relay is restored');
-  assert.equal(machine.relayOld, 'wss://old.example', 'other fields untouched');
+  assert.equal(machine.relayOld, '', 'relayOld is cleared (S22)');
+  assert.deepEqual(machine.relayConfirmed, [], 'relayConfirmed is cleared (S22)');
   assert.equal(fs.readFileSync(path.join(s.programDir, 'BionicPhoneBridge.exe'), 'utf8'), 'v4.8-exe', 'the program folder is never restored over');
   assert.equal(ops.calls[1][0], 'autostart');
   assert.ok(ops.calls[1][1].includes(s.copyDir) && /--startup"?$/.test(ops.calls[1][1]));
