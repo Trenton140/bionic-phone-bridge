@@ -83,5 +83,5 @@ The first build makes your own signing key in `app/signing`. Keep it, and never 
 
 - The index, `data/meaning/index.sqlite`, has only numbers and where they belong. The text stays in Bionic's own files.
 - It reads only while no chat is being answered and a laptop is plugged in, with two threads at a low priority, and stops its process after a minute without work.
-- Short, vague messages look a little like everything. So the average similarity to 24 unrelated topics is taken off every score. With that, right chats had at least 0.10 and unrelated ones mostly less than 0.05 in a test with 24 questions. `LEAST` is 0.07.
+- Short, vague messages look a little like everything. So the average similarity to 24 unrelated topics is taken off every score. With that, searches about something in 88 real chats had a best score of 0.137 or more, and unrelated ones mostly less than 0.10. `LEAST` is 0.105.
 - `BIONIC_TEST_MEANING=<folder with the three model files> node --test bridge/meaning.test.mjs` also tests with the real model.
