@@ -16,7 +16,7 @@ const FILES = [
 ];
 const SIZE = FILES.reduce((n, f) => n + f[2], 0);
 /** Less alike than this is usually about something else. Measured with real chats, see docs/DEVELOPMENT.md. */
-export const LEAST = .07, NEAR = .08; // and a chat that is much less alike than the best one isn't worth showing
+export const LEAST = .105, NEAR = .08; // and a chat that is much less alike than the best one isn't worth showing
 const can = process.platform === 'win32' && process.arch === 'x64' && fs.existsSync(path.join(lib, 'onnxruntime_binding.node'));
 
 let getting = null, problem = '', here2 = null, left = null, faults = 0, broken = '';
