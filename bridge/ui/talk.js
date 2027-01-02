@@ -51,7 +51,7 @@ function drawVoice() {
   g.append(row('', "This phone's voice", 'Works everywhere and stays on your phone'));
   if (mine) {
     g.append(head(`On ${thisPc()}`));
-    if (mine.state === 'ready') g.append(...mine.voices.map(n => row('pc:' + n, n, voiceAbout[n] ?? '')));
+    if (mine.state === 'ready') { g.append(...mine.voices.map(n => row('pc:' + n, n, voiceAbout[n] ?? ''))); if (mine.more) g.append(...moreVoices(mine, now, row, head)); }
     else {
       const b = el('button', 'do choice tap'), s = el('span'), busy = mine.state === 'getting';
       s.append(el('b', '', busy ? `Downloading, ${mine.percent}%` : 'Get natural voices'), el('small', '', mine.problem ? { full: 'There is not enough room on your PC.' }[mine.problem] ?? "The download didn't work. Check your PC's internet, then tap to try again." : `English. Free, and nothing goes to Google. ${mine.mb} MB on your PC`)); b.append(s);
@@ -85,8 +85,21 @@ async function getVoices() {
   if (first) setVoice({ voice: 'pc:' + first, picked: true }); // you asked for it, so it reads from now on
   if (sheet.open && sheetDraw === drawVoice) drawVoice();
 }
+/** More voices for the PC. */
+let allVoices = false;
+const ownVoices = async (action, name) => { buzz('tap'); const r = await post('/api/model', { action, name }, setting); if (r.error) { toast(problem(r)); return false; } if (status?.voice) status.voice.local = r.local; if (sheet.open && sheetDraw === drawVoice) drawVoice(); return true; };
+function moreVoices(mine, now, row, head) {
+  const out = [], m = mine.more, trouble = p => p === 'full' ? 'There is not enough room on your PC.' : "That didn't work. Tap to try again.";
+  const press = (name, about, run, busy = false) => { const b = el('button', 'do choice tap'), s = el('span'); s.append(el('b', '', name), el('small', '', about)); b.append(s); b.disabled = busy; b.onclick = run; return b; };
+  const picked = Object.values(m.kinds).some(k => k.includes(now.voice.slice(3)));
+  if (m.state === 'ready' && (allVoices || picked)) for (const [k, t] of [['us', 'More American voices'], ['uk', 'More British voices'], ['fun', 'Characters, for fun']]) out.push(head(t), ...m.kinds[k].map(n => row('pc:' + n, n, '')));
+  else if (m.state === 'ready') out.push(press(`Show ${m.count} more voices`, 'American, British, and a few characters', () => { allVoices = true; buzz('tap'); drawVoice(); }));
+  else out.push(press(m.state === 'getting' ? `Downloading, ${m.percent}%` : `Get ${m.count} more voices`, m.problem ? trouble(m.problem) : `American, British, and a few characters. ${m.mb} MB on your PC`, () => ownVoices('get-voice', 'more'), m.state === 'getting'));
+  if (m.state === 'getting') watchVoices();
+  return out;
+}
 let watching = 0;
-function watchVoices() { clearTimeout(watching); watching = setTimeout(async () => { if (!sheet.open || sheetDraw !== drawVoice) return; await tick(); if (sheet.open && sheetDraw === drawVoice) { drawVoice(); if (pcVoices()?.state === 'ready') buzz('done'); } }, 700); }
+function watchVoices() { clearTimeout(watching); watching = setTimeout(async () => { if (!sheet.open || sheetDraw !== drawVoice) return; await tick(); if (sheet.open && sheetDraw === drawVoice) { drawVoice(); if (pcVoices()?.state === 'ready' && pcVoices().more?.state !== 'getting') buzz('done'); } }, 700); }
 async function dropVoices() {
   hush(); const r = await post('/api/model', { action: 'drop-voice' }, setting); if (r.error) { toast(problem(r)); return; }
   if (status?.voice) status.voice.local = r.local; if (pcVoice(voiceSet().voice)) setVoice({ voice: '', picked: true }); toast('The voices were removed from your PC');

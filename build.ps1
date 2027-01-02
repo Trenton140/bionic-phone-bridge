@@ -14,6 +14,7 @@ if ((Get-AuthenticodeSignature $Node).Status -ne 'Valid') { throw "This node.exe
 if (Test-Path $files) { Remove-Item -LiteralPath $files -Recurse -Force }
 New-Item -ItemType Directory -Force "$files\bridge\ui", "$files\node" | Out-Null
 function Build($name, $sources, $more) { & $csc /nologo /optimize /warnaserror /target:winexe /platform:x64 "/win32icon:$root\tray\icon.ico" "/win32manifest:$root\tray\app.manifest" "/out:$name" $more @($sources | ForEach-Object { "$root\tray\$_" }); if ($LASTEXITCODE) { throw "Building $name failed." } }
+$wpf = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"; & $csc /nologo /platform:x64 /optimize /warnaserror "/out:$files\bridge\Pictures.exe" "/r:$wpf\WPF\PresentationCore.dll" "/r:$wpf\WPF\WindowsBase.dll" "/r:$wpf\System.Xaml.dll" "$root\bridge\Pictures.cs"; if ($LASTEXITCODE) { throw 'Building Pictures failed.' }
 & $csc /nologo /platform:x64 /optimize /warnaserror "/out:$files\bridge\GpuTemps.exe" "$root\bridge\GpuTemps.cs"; if ($LASTEXITCODE) { throw 'Building GpuTemps failed.' }
 Build "$files\BionicPhoneBridge.exe" @('Tray.cs', 'Bridge.cs', 'Windows.cs', 'Forms.cs', 'Network.cs', 'Version.cs') @('/r:Microsoft.CSharp.dll', '/r:System.Web.Extensions.dll', '/r:System.Security.dll', '/r:System.Core.dll')
 Copy-Item "$root\bridge\*.mjs" "$files\bridge" -Exclude *.test.mjs; Copy-Item "$root\bridge\ui\*" "$files\bridge\ui"; Copy-Item "$root\bridge\phonon" "$files\bridge" -Recurse; & $Node "$root\scripts\get-ort.mjs"; if ($LASTEXITCODE) { throw 'Getting ONNX Runtime failed.' }

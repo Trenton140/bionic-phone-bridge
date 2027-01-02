@@ -502,9 +502,10 @@ function drawList() {
   $('tabs').hidden = !!q; for (const b of $('tabs').children) b.setAttribute('aria-checked', String(b.dataset.k === tab));
   const inText = new Map((q && hits?.q === q ? hits.list : []).map(h => [h.id, h.text]));
   const listed = [...newOnes(), ...onPhone(), ...chats], found = listed.filter(c => q ? (c.title + ' ' + c.projectName).toLowerCase().includes(q) || inText.has(c.id) : tab === 'all' || began(c) === tab);
-  if (q && similar?.q === q) for (const h of similar.list) if (!found.some(c => c.id === h.id)) { found.push({ working: false, ask: false, ...(chats.find(c => c.id === h.id) ?? h), like: true }); if (h.text) inText.set(h.id, h.text); }
+  if (q && similar?.q === q) for (const h of similar.list) if (h.picture || !found.some(c => c.id === h.id && !c.picture)) { // a chat can be in both groups: for its words and for a picture
+    found.push({ working: false, ask: false, ...(chats.find(c => c.id === h.id) ?? h), like: !h.picture, picture: h.picture, line: h.text || (h.picture ? 'In this chat' : '') }); }
   const lostOne = c => sendingIn(c.id).some(p => p.state === 'failed'), going = c => sendingIn(c.id).some(underWay);
-  const groups = q ? [['Similar chats', c => c.like], ['', () => true]] : [['Needs you', c => c.ask || c.held || lostOne(c)], ['Working now', c => c.working || going(c)], ['Pinned', c => c.pin], ...(tab === 'phone' ? [['Only on this phone', c => c.project === 'phone']] : [])];
+  const groups = q ? [['Similar chats', c => c.like], ['Pictures', c => c.picture], ['', () => true]] : [['Needs you', c => c.ask || c.held || lostOne(c)], ['Working now', c => c.working || going(c)], ['Pinned', c => c.pin], ...(tab === 'phone' ? [['Only on this phone', c => c.project === 'phone']] : [])];
   const named = c => groups.find(([, is]) => is(c))?.[0] ?? group(c.updated), first = c => { const i = groups.findIndex(([, is]) => is(c)); return i < 0 ? 99 : i; };
   const put = found.filter(c => !c.hidden || q || c.ask || c.working), hiddenOnes = found.length - put.length, out = [];
   if (showHidden) put.push(...found.filter(c => !put.includes(c)));
@@ -524,8 +525,8 @@ function drawList() {
     else if (sendingIn(c.id).length) l2.textContent = 'Waiting for ' + pcName();
     else if (laterIn(c.id).length) l2.textContent = plural(laterIn(c.id).length, 'message') + ' waiting for ' + pcName();
     else if (c.queued) l2.textContent = plural(c.queued, 'message') + ' waiting';
-    else l2.textContent = inText.get(c.id) ?? ((c.from && c.from !== 'Phone' ? `From ${c.from}: ` : c.projectName !== 'No Project' && c.project !== 'phone' ? c.projectName + ': ' : c.project === 'phone' && tab !== 'phone' ? 'Only on this phone: ' : '') + (c.preview || 'No messages yet'));
-    b.append(l1, l2); b.onclick = () => go(c);
+    else l2.textContent = (c.line || inText.get(c.id)) ?? ((c.from && c.from !== 'Phone' ? `From ${c.from}: ` : c.projectName !== 'No Project' && c.project !== 'phone' ? c.projectName + ': ' : c.project === 'phone' && tab !== 'phone' ? 'Only on this phone: ' : '') + (c.preview || 'No messages yet'));
+    b.append(l1, l2); if (c.picture) { const i = el('img', 'found'); i.alt = 'The picture that was found'; i.src = 'data:image/jpeg;base64,' + c.picture; b.append(i); } b.onclick = () => go(c);
     b.addEventListener('contextmenu', e => { e.preventDefault(); if (c.project === 'phone') phoneChatSheet(c); else if (!['moved', 'new'].includes(c.project)) chatSheet(c); });
     out.push(b);
   }
@@ -546,12 +547,12 @@ function aboutSimilar(m) {
   const act = (what, b) => pressing(b, async () => { buzz('tap'); const r = await post('/api/model', { action: what }, setting); if (r.error) toast(problem(r)); else if (similar) { similar = { ...similar, meaning: r.meaning, ...(what === 'drop-meaning' ? { list: [] } : {}) }; listKey = ''; drawList(); watchSimilar(); } });
   const say = t => el('p', 'empty', t), press = (t, what) => { const b = button(t, () => act(what, b), 'link'); return b; };
   if (m.state === 'getting') return [say(`Getting the search by meaning, ${m.percent}%`), press('Stop', 'drop-meaning')];
-  if (m.state === 'none') return [say(m.problem === 'full' ? `The disk of ${pcName()} is full.` : m.problem ? "The download didn't finish." : 'Can also find chats that say it in other words. This happens on your PC.'), press(`${m.problem ? 'Try again' : 'Search by meaning'} (${m.mb} MB)`, 'get-meaning')];
+  if (m.state === 'none') return [say(m.problem === 'full' ? `The disk of ${pcName()} is full.` : m.problem ? "The download didn't finish." : 'Can also find chats that say it in other words, and pictures by what is in them. This happens on your PC.'), press(`${m.problem ? 'Try again' : 'Search by meaning'} (${m.mb} MB)`, 'get-meaning')];
   if (m.state === 'broken') return [say(m.problem === 'library' ? `Search by meaning needs Microsoft's Visual C++ Runtime on ${pcName()}.` : "Search by meaning doesn't work right now."), press('Try again', 'get-meaning'), press('Turn it off', 'drop-meaning')];
-  return [...(m.left ? [say(`Still reading ${plural(m.left, 'chat')}, whenever your PC has nothing else to do`)] : []), press('Turn off search by meaning', 'drop-meaning')];
+  return [...(m.left || m.waiting ? [say(m.left ? `Still reading ${plural(m.left, 'chat')}, whenever your PC has nothing else to do` : 'Your PC reads your chats when it has nothing else to do. Then they can be found here.')] : []), press('Turn off search by meaning', 'drop-meaning')];
 }
 /** While something is going on, the line under the results follows it. */
-function watchSimilar() { clearTimeout(similarTimer); if (similar?.meaning?.state === 'getting' || similar?.meaning?.left) similarTimer = setTimeout(() => { if (similar && !open && !document.hidden) askSimilar(similar.q); }, similar.meaning.state === 'getting' ? 1500 : 10000); }
+function watchSimilar() { clearTimeout(similarTimer); if (similar?.meaning?.state === 'getting' || similar?.meaning?.left || similar?.meaning?.waiting) similarTimer = setTimeout(() => { if (similar && !open && !document.hidden) askSimilar(similar.q); }, similar.meaning.state === 'getting' ? 1500 : 10000); }
 async function askSimilar(q) {
   const now = { q, list: [], meaning: null }; try { const r = await get('/api/search?like=1&q=' + encodeURIComponent(q), { most: 20000 }); if (!Array.isArray(r)) Object.assign(now, { list: r.like ?? [], meaning: r.meaning }); } catch { /* the words still work */ }
   if ($('find').value.trim().toLowerCase() !== q) return;

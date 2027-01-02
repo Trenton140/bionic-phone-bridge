@@ -81,10 +81,12 @@ The first build makes your own signing key in `app/signing`. Keep it, and never 
 
 `bridge/meaning.mjs` downloads the model, decides when to read chats and asks the questions. `meaning-worker.mjs` is a process of its own that runs the model with ONNX Runtime, so a fault there can't stop the bridge. `words.mjs` is the tokenizer. Before you start the bridge from this folder, run `node scripts/get-ort.mjs` once. `build.ps1` does it by itself.
 
-- The index, `data/meaning/index.sqlite`, has only numbers and where they belong. The text stays in Bionic's own files.
+- The index, `data/meaning/index.sqlite`, has only numbers and where they belong, and a small copy of each picture for the results. The text stays in Bionic's own files.
+- `Pictures.cs` opens pictures with what Windows brings, one at a time in a program of its own, turns them the right way up and scales them. The model gets at most 630 pieces: with 2,520, 40 known photos were found no better and it took five times as long (1 and 5 seconds a picture).
+- Pictures have their own group in the results, because text about the same thing usually scores higher.
 - It reads only while no chat is being answered and a laptop is plugged in, with two threads at a low priority, and stops its process after a minute without work.
 - Short, vague messages look a little like everything. So the average similarity to 24 unrelated topics is taken off every score. With that, searches about something in 88 real chats had a best score of 0.137 or more, and unrelated ones mostly less than 0.10. `LEAST` is 0.105.
-- `BIONIC_TEST_MEANING=<folder with the three model files> node --test bridge/meaning.test.mjs` also tests with the real model.
+- `BIONIC_TEST_MEANING=<folder with the five model files> node --test bridge/meaning.test.mjs` also tests with the real model.
 
 ## Smart Turn
 
@@ -99,3 +101,8 @@ Measured with 1,280 recordings of real people from four sources: 751 pauses in t
 | Average wait when done | 0.73 s | 0.87 s | 1.08 s |
 
 Simply waiting 0.1 s longer without a model gives 9%, 60% and 0.83 s. So the model is worth it for pauses in the middle of a thought, not for the rest.
+
+
+## Voices that were tried and left out
+
+Pocket TTS (German, Spanish, Italian, Portuguese, French) as ONNX: with the voices that fit that export, short sentences often lost their first word or came out wrong (14% of the words with the best voice, by speech recognition), and French was slower than real time. The phone's own voice reads those languages better. Newer versions of the model exist without an ONNX export.

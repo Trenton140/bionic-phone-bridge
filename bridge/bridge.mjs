@@ -17,7 +17,7 @@ import { look, modelState, modelList, change, idleCheck, isLoaded, byLabel, cont
 import * as summary from './summary.mjs';
 import { setChat } from './choose.mjs';
 import { transcribe, hasKey, speech, VOICES } from './voice.mjs';
-import { localSpeech, isLocal, localVoice, getVoice, dropVoice, warmVoice } from './local-voice.mjs';
+import { localSpeech, isLocal, localVoice, getVoice, getMore, dropVoice, warmVoice } from './local-voice.mjs';
 import { talk, warm } from './talk.mjs';
 import { liveChat, questions, answer } from './live.mjs';
 import { remote } from './sender.mjs';
@@ -494,7 +494,7 @@ async function similar(q) {
   const list = await alike(q), all = projects(), out = [];
   for (const h of list) { const p = all.find(x => x.id === h.project); if (!p) continue;
     const r = withDb(p.db, db => { const r = db.prepare('SELECT session_id id, session_name name, suggested_session_name suggested, committed_head_entry_id head, updated_timestamp t FROM sessions WHERE session_id = ? AND is_transient = 0 AND committed_head_entry_id IS NOT NULL').get(h.id); return r && { title: nameOf(r) || firstUserText(db, r.head), updated: r.t, preview: preview(db, r.head), ...(labels.of(r.id).by === 'phone' ? { by: 'phone' } : {}) }; });
-    if (r) out.push({ id: h.id, project: p.id, projectName: p.name, ...r, text: clean(h.text) }); }
+    if (r) out.push({ id: h.id, project: p.id, projectName: p.name, ...r, text: clean(h.text), ...(h.picture ? { picture: h.picture } : {}) }); }
   return out;
 }
 const thought = (projectId, sessionId, entry, part) => { const x = oneEntry(projectId, sessionId, entry)?.message?.parts?.[part]; return x?.type === 'reasoning' ? { text: x.text.trim().slice(0, 60000) } : null; };
@@ -1001,7 +1001,7 @@ const handleRequest = async (req, res, viaTunnel) => {
           setSetting(action === 'idle' ? 'idleUnload' : 'geminiVoice', on);
           return send(res, 200, { ok: true });
         }
-        if (action === 'get-voice' || action === 'drop-voice') { action === 'get-voice' ? getVoice() : await dropVoice(); return send(res, 200, { ok: true, local: localVoice() }); }
+        if (action === 'get-voice' || action === 'drop-voice') { const get = action === 'get-voice'; if (name === 'more') { if (get) getMore(); } else if (name != null) return send(res, 400, { error: 'bad' }); else get ? getVoice() : await dropVoice(); return send(res, 200, { ok: true, local: localVoice() }); }
         if (action === 'get-meaning' || action === 'drop-meaning') { action === 'get-meaning' ? getMeaning() : await dropMeaning(); return send(res, 200, { ok: true, meaning: meaning() }); }
         if (model != null && !Object.hasOwn(MODELS, model)) return send(res, 400, { error: 'bad' });
         if (action !== 'load' && action !== 'unload') return send(res, 400, { error: 'bad' });

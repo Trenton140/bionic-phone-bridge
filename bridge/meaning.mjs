@@ -1,4 +1,4 @@
-// Finds chats by what they are about, not only by the words in them: EmbeddingGemma 2 by Google (Apache 2.0), on this computer's processor.
+// Finds chats by what they are about or by what is in their pictures, not only by the words in them: EmbeddingGemma 2 by Google (Apache 2.0), on this computer's processor.
 // Nothing is downloaded until someone asks for it. The work happens in meaning-worker.mjs, a process of its own, while nothing else is going on.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,6 +12,8 @@ const FROM = 'https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolv
 const FILES = [
   ['model_q4.onnx', FROM + 'onnx/model_q4.onnx', 490742, 'f9eeba97acddf139b8ee2ddf04bc30dceafa88de93fadf74d7644e0d61a477a9'],
   ['model_q4.onnx_data', FROM + 'onnx/model_q4.onnx_data', 174028800, 'c3975f2d1ab7a1878ae31a7d7a9b7804a827aff3800b60dfceafce21cac3df49'],
+  ['vision_encoder_q4.onnx', FROM + 'onnx/vision_encoder_q4.onnx', 159400, '7ea284226d4938f0ad921ab091f1d80a9ca699aa802984ef5cd5eec4f4761d96'],
+  ['vision_encoder_q4.onnx_data', FROM + 'onnx/vision_encoder_q4.onnx_data', 108957696, '0a9d6c927334f152a33dd90874f65d6ea5228999abe6a450d3f7813677fa704c'],
   ['tokenizer.json', FROM + 'tokenizer.json', 32170510, '4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4'],
 ];
 const SIZE = FILES.reduce((n, f) => n + f[2], 0);
@@ -21,8 +23,8 @@ const can = process.platform === 'win32' && process.arch === 'x64' && fs.existsS
 
 let getting = null, problem = '', here2 = null, left = null, faults = 0, broken = '';
 const whole = () => here2 ??= FILES.every(([name, , size]) => { try { return fs.statSync(path.join(dir, name)).size === size; } catch { return false; } });
-/** none, getting, ready, or broken with why. null: not on this computer. left: how many chats it still has to read. */
-export const meaning = () => !can ? null : { state: getting ? 'getting' : !whole() ? 'none' : broken ? 'broken' : 'ready', mb: Math.round(SIZE / 1e6), ...(getting ? { percent: Math.floor(getting.got / SIZE * 100) } : problem || broken ? { problem: problem || broken } : {}), ...(left ? { left } : {}) };
+/** none, getting, ready, or broken with why. null: not on this computer. left: how many chats it still has to read. waiting: it hasn't looked for new ones yet. */
+export const meaning = () => !can ? null : { state: getting ? 'getting' : !whole() ? 'none' : broken ? 'broken' : 'ready', mb: Math.round(SIZE / 1e6), ...(getting ? { percent: Math.floor(getting.got / SIZE * 100) } : problem || broken ? { problem: problem || broken } : {}), ...(left ? { left } : left === null ? { waiting: true } : {}) };
 export function getMeaning() {
   if (!can || getting) return; broken = ''; faults = 0; if (whole()) return;
   const mine = getting = { got: 0, stop: new AbortController() }; problem = '';
@@ -42,7 +44,7 @@ export async function dropMeaning() {
 let worker = null, up = null, count = 0; const asks = new Map();
 function wake() {
   if (up) return up;
-  const w = worker = fork(path.join(here, 'meaning-worker.mjs'), [dir, lib], { serialization: 'advanced', windowsHide: true, execArgv: ['--no-warnings'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'] }); let why = '', ready = false;
+  const w = worker = fork(path.join(here, 'meaning-worker.mjs'), [dir, lib, path.join(here, 'Pictures.exe')], { serialization: 'advanced', windowsHide: true, execArgv: ['--no-warnings'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'] }); let why = '', ready = false;
   try { os.setPriority(w.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* then at the usual pace */ }
   return up = new Promise((ok, no) => {
     w.on('message', m => { if (worker !== w) return;
@@ -68,10 +70,10 @@ export function keepUp(list, drop, quiet, plugged = async () => true) {
   if (now === last && !left && Date.now() < retry) return; if (left && worker) return; // nothing new, or still busy with it
   plugged().then(y => { power = y; if (!y) { soon = Date.now() + 5 * 60000; throw new Error('battery'); } return wake(); }).then(w => { last = now; held = false; retry = Date.now() + 30 * 60000; send(w, { do: 'hold', on: held }); send(w, { do: 'sync', sets, drop }); }, () => {});
 }
-/** The chats that are most about this, best first: [{ id, project, score, text }]. Never takes long, and never fails: then there are none. */
+/** The chats that are most about this, best first, and after them those with a picture of it: [{ id, project, score, text, picture }]. Never takes long, and never fails: then there are none. */
 export async function alike(q, most = 8, patience = 6000) {
   if (!usable()) return [];
   let timer; const late = new Promise(ok => { timer = setTimeout(() => ok([]), patience); });
-  const found = wake().then(w => new Promise(ok => { const id = ++count; asks.set(id, ok); send(w, { do: 'find', id, q, least: LEAST, most }); }), () => []).then(l => l.filter(x => x.score > l[0].score - NEAR));
+  const found = wake().then(w => new Promise(ok => { const id = ++count; asks.set(id, ok); send(w, { do: 'find', id, q, least: LEAST, most }); }), () => []).then(l => [l.filter(x => !x.picture), l.filter(x => x.picture)].flatMap(k => k.filter(x => x.score > k[0].score - NEAR)));
   try { return await Promise.race([found, late]); } finally { clearTimeout(timer); }
 }
