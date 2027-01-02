@@ -36,7 +36,7 @@ public class MainActivity extends Activity {
     static volatile boolean showing; // the app is on screen
     private Scan scan;
     private static final int PICK = 1, SPEECH = 2, NOTIFY = 3, MICROPHONE = 4, CAMERA = 5, SCANNER = 6, LISTEN = 7, SHOOT = 8, CONVERSE = 9;
-    static final String VERSION = "4.9.2";
+    static final String VERSION = "4.10.0";
     private Uri shot; // where the camera app puts a new photo
     private final java.util.Set<String> stopped = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
     private static final java.util.concurrent.atomic.AtomicInteger downloads = new java.util.concurrent.atomic.AtomicInteger();
@@ -256,6 +256,12 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void talkEnded() { runOnUiThread(() -> TalkService.stop(MainActivity.this)); }
         /** What the conversation is doing, for the notification. */
         @JavascriptInterface public void talkStatus(String text, boolean isMuted, boolean canMute) { runOnUiThread(() -> TalkService.status(text, isMuted, canMute)); }
+        /** Whether this phone can hear from your voice if you're done, and your switch for it. */
+        @JavascriptInterface public String turnInfo() { return Ears.can(MainActivity.this) ? Turn.info(MainActivity.this) : "{\"state\":\"no\"}"; }
+        @JavascriptInterface public void getTurn() { Turn.get(MainActivity.this, this::turnTold); }
+        @JavascriptInterface public void dropTurn() { Turn.drop(MainActivity.this, this::turnTold); }
+        private void turnTold() { runOnUiThread(() -> { tell("turn", "null"); voice.turnChanged(); }); }
+        @JavascriptInterface public void smartTurn(boolean on) { runOnUiThread(() -> voice.smartTurn(on)); }
         /** Only in a test build: a recording instead of the microphone. */
         @JavascriptInterface public void hearFile(String path) { if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) runOnUiThread(() -> { try { voice.converse(false, null); voice.converse(true, new java.io.FileInputStream(path)); } catch (java.io.IOException e) { tell("toast", org.json.JSONObject.quote(e.toString())); } }); }
         @JavascriptInterface public void timer(int seconds, String label) { runOnUiThread(() -> { try {

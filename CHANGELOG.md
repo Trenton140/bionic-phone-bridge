@@ -1,5 +1,14 @@
 # What changed
 
+## 4.10.0
+
+- **Search by meaning.** The search box can also find chats that say something in other words, in any language: "car trouble" finds the chat about squeaking brakes. It finds **pictures** by what is in them too: the ones you sent and the ones the model looked at. To turn it on, search for something and tap **Search by meaning** under the results. Your PC then downloads EmbeddingGemma 2 (316 MB) and reads your chats when it has nothing else to do. Everything stays on your PC, and the phone app doesn't grow
+- **34 more voices on your PC**, American, British and a few characters, for who already has the natural voices. Tap the sound button, then **Get 34 more voices** (9 MB)
+- **It waits while you think.** With Smart Turn v3, your phone hears from your voice whether you're done or only pausing, and then waits up to two and a half seconds. One tap gets it: the sound button in a conversation, then **Wait while I'm thinking** (about 16 MB). It works on your phone, and the app itself stays small
+- After a pause, the speech recognition could forget the first part of your sentence. Every part is kept now
+- With a fan or a car around you, it notices your pauses too
+- When the speech recognition stops in the middle of a sentence, it is started again and your sentence stays whole
+
 ## 4.9.2
 
 Small fixes after a third check, this time mostly of the app's screens and the PC program. The phone app has one change of its own, so update both.

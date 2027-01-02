@@ -4,6 +4,12 @@
 
 In a chat, tap the button with the sound waves. Then just talk. The microphone stays open, so you can also talk while it is speaking: it stops and listens. Tap the picture in the middle to interrupt or to pause. **Mute** turns your microphone off, so you can talk to someone else while the answer goes on. After two minutes without a word, it pauses by itself.
 
+### Wait while I'm thinking
+
+Without it, the phone goes by the length of your silence and your last word: 0.7 seconds, or 1.5 after a word like "and". With it, the phone also hears from how you say something whether you're done. If you sound like you're in the middle of something, it waits up to two and a half seconds. If you're done, the answer usually starts a tenth of a second later than without it, and sometimes, when it guesses wrong, more than a second.
+
+To get it, tap the sound button in a conversation, then **Wait while I'm thinking**. It is about 16 MB, and the same menu turns it off or removes it. It needs Android 13. A small model on your phone does this, [Smart Turn v3](https://huggingface.co/pipecat-ai/smart-turn-v3), made for 23 languages. The sound doesn't leave your phone for it. It can be wrong: then just go on talking.
+
 On Android 12 and older, the phone listens sentence by sentence instead. There it beeps each time, and you interrupt with a tap.
 
 ## Keep talking when you put the app away

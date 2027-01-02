@@ -51,7 +51,7 @@ function drawVoice() {
   g.append(row('', "This phone's voice", 'Works everywhere and stays on your phone'));
   if (mine) {
     g.append(head(`On ${thisPc()}`));
-    if (mine.state === 'ready') g.append(...mine.voices.map(n => row('pc:' + n, n, voiceAbout[n] ?? '')));
+    if (mine.state === 'ready') { g.append(...mine.voices.map(n => row('pc:' + n, n, voiceAbout[n] ?? ''))); if (mine.more) g.append(...moreVoices(mine, now, row, head)); }
     else {
       const b = el('button', 'do choice tap'), s = el('span'), busy = mine.state === 'getting';
       s.append(el('b', '', busy ? `Downloading, ${mine.percent}%` : 'Get natural voices'), el('small', '', mine.problem ? { full: 'There is not enough room on your PC.' }[mine.problem] ?? "The download didn't work. Check your PC's internet, then tap to try again." : `English. Free, and nothing goes to Google. ${mine.mb} MB on your PC`)); b.append(s);
@@ -61,8 +61,20 @@ function drawVoice() {
   g.append(head('Gemini'), ...[['Aoede', 'Light and easy'], ['Kore', 'Clear and warm'], ['Puck', 'Lively'], ['Charon', 'Calm and low']].map(([v, about]) => row(v, v, about, can)));
   const read = el('button', 'do tap' + (now.read ? ' on' : '')); read.setAttribute('role', 'switch'); read.setAttribute('aria-checked', String(now.read));
   read.append(el('span', '', 'Read new answers aloud by itself'), el('i', 'switch')); read.onclick = () => { setVoice({ read: !now.read }); buzz('tap'); drawVoice(); };
-  fillSheet('Voice', g, el('div', 'split'), read, el('p', 'about', (mine?.state === 'ready' ? "The voices on your PC speak English. This phone's voice reads other languages. " : '') + (can ? 'With a Gemini voice, the text that is read aloud goes to Google.' : 'The Gemini voices need your own Gemini key, on your PC or on this phone.')),
+  // Smart Turn: an app from before it, and phones it can't work on, don't have the switch
+  let smart = null; try { smart = JSON.parse(phone?.turnInfo?.() ?? 'null'); } catch { /* without it */ }
+  const patient = smart && smart.state !== 'no' ? el('button', 'do tap' + (smart.state === 'ready' && now.turn !== false ? ' on' : '')) : null;
+  if (patient && smart.state !== 'ready') { // one tap gets it, another one stops that
+    const busy = smart.state === 'getting', broken = smart.state === 'broken';
+    patient.append(el('span', '', busy ? `Getting it, ${smart.percent}%. Tap to stop` : broken ? 'Get it again' : `Wait while I'm thinking: get it (${smart.mb} MB)`), icon(busy ? 'x' : 'down'));
+    patient.onclick = () => { buzz('tap'); if (busy) phone.dropTurn(); else { if (broken) phone.dropTurn(); setVoice({ turn: true }); phone.getTurn(); } };
+  } else if (patient) {
+    patient.setAttribute('role', 'switch'); patient.setAttribute('aria-checked', String(now.turn !== false));
+    patient.append(el('span', '', "Wait while I'm thinking"), el('i', 'switch')); patient.onclick = () => { setVoice({ turn: now.turn === false }); phone.smartTurn(now.turn === false); buzz('tap'); drawVoice(); };
+  }
+  fillSheet('Voice', g, el('div', 'split'), read, ...(patient ? [patient, el('p', 'about', smart.problem === 'full' ? 'There is no room for it on this phone.' : smart.problem ? "The download didn't finish. Check your connection and try again." : smart.state === 'broken' ? "It didn't work on this phone, so only the length of a silence counts." : "In a conversation, your phone then hears from your voice if you're done or only pausing, and cuts you off less. The sound stays on your phone.")] : []), el('p', 'about', (mine?.state === 'ready' ? "The voices on your PC speak English. This phone's voice reads other languages. " : '') + (can ? 'With a Gemini voice, the text that is read aloud goes to Google.' : 'The Gemini voices need your own Gemini key, on your PC or on this phone.')),
     ...(mine?.state === 'ready' ? [action('x', `Remove the voices from ${thisPc()}`, dropVoices)] : []),
+    ...(smart?.state === 'ready' ? [action('x', "Remove 'Wait while I'm thinking' from this phone", () => phone.dropTurn())] : []),
     ...(phone?.askKey ? [action('shield', phone.hasKey() ? "Change or remove this phone's Gemini key" : 'Add a Gemini key on this phone', () => phone.askKey())] : []));
 }
 const voiceAbout = { Everly: 'Soft and relaxed', Harper: 'Modern and friendly', Marlowe: 'Bubbly and warm', Easton: 'Crisp and lively', Trevor: 'Resonant, with energy', Miles: 'Deep and decisive', Maeve: 'British, bright and quick', Hugh: 'British, soft and close' };
@@ -73,8 +85,21 @@ async function getVoices() {
   if (first) setVoice({ voice: 'pc:' + first, picked: true }); // you asked for it, so it reads from now on
   if (sheet.open && sheetDraw === drawVoice) drawVoice();
 }
+/** More voices for the PC. */
+let allVoices = false;
+const ownVoices = async (action, name) => { buzz('tap'); const r = await post('/api/model', { action, name }, setting); if (r.error) { toast(problem(r)); return false; } if (status?.voice) status.voice.local = r.local; if (sheet.open && sheetDraw === drawVoice) drawVoice(); return true; };
+function moreVoices(mine, now, row, head) {
+  const out = [], m = mine.more, trouble = p => p === 'full' ? 'There is not enough room on your PC.' : "That didn't work. Tap to try again.";
+  const press = (name, about, run, busy = false) => { const b = el('button', 'do choice tap'), s = el('span'); s.append(el('b', '', name), el('small', '', about)); b.append(s); b.disabled = busy; b.onclick = run; return b; };
+  const picked = Object.values(m.kinds).some(k => k.includes(now.voice.slice(3)));
+  if (m.state === 'ready' && (allVoices || picked)) for (const [k, t] of [['us', 'More American voices'], ['uk', 'More British voices'], ['fun', 'Characters, for fun']]) out.push(head(t), ...m.kinds[k].map(n => row('pc:' + n, n, '')));
+  else if (m.state === 'ready') out.push(press(`Show ${m.count} more voices`, 'American, British, and a few characters', () => { allVoices = true; buzz('tap'); drawVoice(); }));
+  else out.push(press(m.state === 'getting' ? `Downloading, ${m.percent}%` : `Get ${m.count} more voices`, m.problem ? trouble(m.problem) : `American, British, and a few characters. ${m.mb} MB on your PC`, () => ownVoices('get-voice', 'more'), m.state === 'getting'));
+  if (m.state === 'getting') watchVoices();
+  return out;
+}
 let watching = 0;
-function watchVoices() { clearTimeout(watching); watching = setTimeout(async () => { if (!sheet.open || sheetDraw !== drawVoice) return; await tick(); if (sheet.open && sheetDraw === drawVoice) { drawVoice(); if (pcVoices()?.state === 'ready') buzz('done'); } }, 700); }
+function watchVoices() { clearTimeout(watching); watching = setTimeout(async () => { if (!sheet.open || sheetDraw !== drawVoice) return; await tick(); if (sheet.open && sheetDraw === drawVoice) { drawVoice(); if (pcVoices()?.state === 'ready' && pcVoices().more?.state !== 'getting') buzz('done'); } }, 700); }
 async function dropVoices() {
   hush(); const r = await post('/api/model', { action: 'drop-voice' }, setting); if (r.error) { toast(problem(r)); return; }
   if (status?.voice) status.voice.local = r.local; if (pcVoice(voiceSet().voice)) setVoice({ voice: '', picked: true }); toast('The voices were removed from your PC');
@@ -122,6 +147,7 @@ function hear() {
 function earsOpen(t) {
   const wait = () => { clearTimeout(t.idle); t.idle = setTimeout(() => { if (talking === t && t.state === 'listening') takeBreak(t); }, 120000); }; // nobody is there anymore
   if (t.micOff) return wait();
+  phone.smartTurn?.(voiceSet().turn !== false);
   if (!t.single && phone.converse(true)) return wait();
   t.single = true; if (t.state === 'listening') phone.listen();
 }
@@ -264,6 +290,7 @@ function fromPhone2(kind, data) {
   if (kind === 'bgMute') { if (t) muteTalk(); return true; } // the notification's button: exactly as if the one on screen had been tapped
   if (kind === 'bgEnd') { if (t) hangUp(t); else phone.talkEnded?.(); return true; }
   if (kind === 'gemini') { const a = asking2.get(data.id); if (a) data.add ? a.add(data.add) : data.error ? a.fail(data.error) : a.end(); return true; }
+  if (kind === 'turn') { if (sheet.open && sheetDraw === drawVoice) drawVoice(); return true; }
   if (kind === 'key') { if (sheet.open && sheetDraw === drawVoice) drawVoice(); drawSend(); return true; }
   if (kind === 'loud') { if (t && !t.micOff) { $('orb').style.setProperty('--loud', data); glow.you = Number(data); } return true; }
   if (kind === 'voice') { glow.it = Number(data); if (glow.it) { glow.heard = performance.now(); glow.zeros = 0; } else glow.zeros++; glow.told = performance.now(); return true; }

@@ -10,10 +10,17 @@ rm -rf build && mkdir -p build/gen build/classes build/dex build/assets && cp ..
 # the page's files share their names, so a name that is used twice would break the app
 (cd ../bridge/ui && cat text.js net.js speed.js more.js talk.js extras.js app.js) > build/all.js && { ! command -v node >/dev/null || node --check build/all.js || exit 1; }
 #
+# The Java half of ONNX Runtime (MIT), which runs Smart Turn. A fixed version, checked before it is used and kept in app/lib. The large files are downloaded on the phone: TurnFiles.java.
+get() { local f="lib/$1"; mkdir -p lib; [ -f "$f" ] && echo "$3  $f" | sha256sum -c --status && return; echo "Getting $1"; curl -fsSL --retry 3 -o "$f.part" "$2"; echo "$3  $f.part" | sha256sum -c --status || { rm -f "$f.part"; echo "$1 is not the file it should be" >&2; exit 4; }; mv "$f.part" "$f"; }
+get onnxruntime.aar https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.23.0/onnxruntime-android-1.23.0.aar 2b7e4ed3c3028a1b2afac8dc324442c70b8983fc1a7cb6adda4133030d53f20a
+cp NOTICES.txt build/assets/
 "$BT/aapt2.exe" compile --dir res -o build/res.zip
 "$BT/aapt2.exe" link ${DEBUG:+--debug-mode} -I "$JAR" -A build/assets --manifest AndroidManifest.xml --java build/gen -o build/base.apk build/res.zip
-"$J/javac.exe" -Xlint:all,-deprecation,-serial -Werror --release 17 -classpath "$JAR" -d build/classes build/gen/app/bionicphone/R.java src/app/bionicphone/*.java
-"$BT/d8.bat" --release --min-api 29 --lib "$JAR" --output build/dex $(find build/classes -name '*.class')
+mkdir -p build/native && (cd build/native && "$J/jar.exe" xf ../../lib/onnxruntime.aar classes.jar); ORT=build/native/classes.jar
+# What needs no phone is tested here first.
+mkdir -p build/test && "$J/javac.exe" -d build/test src/app/bionicphone/Mel.java src/app/bionicphone/Pause.java test/*.java && "$J/java.exe" -cp build/test app.bionicphone.PauseTest
+"$J/javac.exe" -Xlint:all,-deprecation,-serial,-classfile -Werror --release 17 -classpath "$JAR;$ORT" -d build/classes build/gen/app/bionicphone/R.java src/app/bionicphone/*.java
+"$BT/d8.bat" --release --min-api 29 --lib "$JAR" --output build/dex $(find build/classes -name '*.class') "$ORT"
 if [ "${COMPILE_ONLY:-}" = "1" ]; then
   echo "COMPILE_ONLY=1: build/dex/classes.dex compiled successfully."
   exit 0
