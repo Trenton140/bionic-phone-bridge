@@ -76,3 +76,12 @@ bash app/build.sh
 ```
 
 The first build makes your own signing key in `app/signing`. Keep it, and never commit it. An app signed with your key can't be installed over the one from Releases. `DEBUG=1 bash app/build.sh` makes a version whose screens can be inspected with Chrome.
+
+## Search by meaning
+
+`bridge/meaning.mjs` downloads the model, decides when to read chats and asks the questions. `meaning-worker.mjs` is a process of its own that runs the model with ONNX Runtime, so a fault there can't stop the bridge. `words.mjs` is the tokenizer. Before you start the bridge from this folder, run `node scripts/get-ort.mjs` once. `build.ps1` does it by itself.
+
+- The index, `data/meaning/index.sqlite`, has only numbers and where they belong. The text stays in Bionic's own files.
+- It reads only while no chat is being answered and a laptop is plugged in, with two threads at a low priority, and stops its process after a minute without work.
+- Short, vague messages look a little like everything. So the average similarity to 24 unrelated topics is taken off every score. With that, right chats had at least 0.10 and unrelated ones mostly less than 0.05 in a test with 24 questions. `LEAST` is 0.07.
+- `BIONIC_TEST_MEANING=<folder with the three model files> node --test bridge/meaning.test.mjs` also tests with the real model.

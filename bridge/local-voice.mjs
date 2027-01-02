@@ -2,9 +2,9 @@
 // Nothing is downloaded until someone asks for it. Every file has a fixed version and is checked before it is used.
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { dataDir } from './paths.mjs';
+import { getFiles } from './get-files.mjs';
 
 const dir = path.join(dataDir, 'voice');
 const MODEL = 'https://huggingface.co/gradium/phonon-31m-en/resolve/a924866d9e6e2ad91fc3c797d3ef28587f021026/';
@@ -37,21 +37,7 @@ export function getVoice() {
   if (getting || whole()) return;
   const mine = getting = { got: 0, stop: new AbortController() }; problem = '';
   (async () => {
-    fs.mkdirSync(dir, { recursive: true });
-    for (const [name, url, size, hash] of FILES) {
-      if (mine.stop.signal.aborted) return;
-      const to = path.join(dir, name), part = to + '.part';
-      if (fs.existsSync(to) && fs.statSync(to).size === size) { mine.got += size; continue; }
-      const quiet = new AbortController(); let timer; const heard = () => { clearTimeout(timer); timer = setTimeout(() => quiet.abort(), 45000); }; heard();
-      const sum = crypto.createHash('sha256'), f = fs.openSync(part, 'w'); let n = 0;
-      try {
-        const r = await fetch(url, { signal: AbortSignal.any([mine.stop.signal, quiet.signal]) });
-        if (!r.ok) throw new Error(`${name}: ${r.status}`);
-        for await (const b of r.body) { heard(); n += b.length; if (n > size) break; sum.update(b); fs.writeSync(f, b); mine.got += b.length; }
-      } finally { clearTimeout(timer); fs.closeSync(f); }
-      if (n !== size || sum.digest('hex') !== hash) { fs.rmSync(part, { force: true }); throw new Error(`${name} is not the file it should be`); }
-      fs.renameSync(part, to);
-    }
+    await getFiles(dir, FILES, mine); if (mine.stop.signal.aborted) return;
     console.log(`${new Date().toLocaleTimeString()}  The voices for this PC are ready`);
   })().catch(e => { if (mine.stop.signal.aborted) return; problem = e.code === 'ENOSPC' ? 'full' : 'failed'; console.error('The voices could not be downloaded:', e.cause?.code ?? e.message); })
     .finally(() => { if (getting === mine) getting = null; here = null; });

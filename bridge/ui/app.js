@@ -493,17 +493,18 @@ $('tabs').append(...Object.entries(TABS).map(([k, name]) => { const b = button('
 const newOnes = () => sendings.filter(p => p.chat.project === 'new').map(p => ({ ...p.chat, projectName: 'No Project', updated: p.at, preview: p.text })); // sent, but not in Bionic yet
 const emptyWords = { all: 'No chats yet. Start one with the button below.', pc: "No chats from your PC here. Chats that you start in Bionic are listed on this tab.", phone: 'No phone chats yet. Chats that you start in this app are listed on this tab.' };
 const listBones = el('div', 'bones rowBones'); listBones.setAttribute('role', 'status'); listBones.append(el('span', 'hush', 'Loading your chats'), ...[64, 88, 52, 80, 70, 90].map(w => { const i = el('i'); i.style.width = w + '%'; return i; }));
-let listKey = '', hits = null, searchTimer;
+let listKey = '', hits = null, searchTimer, similar = null, similarTimer; // similar: { q, list, meaning }, chats that are about the same thing
 function drawList() {
   const q = $('find').value.trim().toLowerCase();
-  const key = JSON.stringify([q, tab, hits, onPhone().map(c => [c.id, c.updated, c.preview, c.waits, c.held]), later.length, sendings.map(p => [p.key, p.state, p.waiting]), chats.map(c => [c.id, c.updated, c.title, c.working, c.ask, c.preview, c.from, c.by, c.pin, c.hidden, c.queued, c.held]), howMany, showHidden, online, net.misses > 1, chatsTag === '', isAway()]) + Math.floor(Date.now() / 60000);
+  const key = JSON.stringify([q, tab, hits, similar, onPhone().map(c => [c.id, c.updated, c.preview, c.waits, c.held]), later.length, sendings.map(p => [p.key, p.state, p.waiting]), chats.map(c => [c.id, c.updated, c.title, c.working, c.ask, c.preview, c.from, c.by, c.pin, c.hidden, c.queued, c.held]), howMany, showHidden, online, net.misses > 1, chatsTag === '', isAway()]) + Math.floor(Date.now() / 60000);
   if (key === listKey) return;
   listKey = key;
   $('tabs').hidden = !!q; for (const b of $('tabs').children) b.setAttribute('aria-checked', String(b.dataset.k === tab));
   const inText = new Map((q && hits?.q === q ? hits.list : []).map(h => [h.id, h.text]));
   const listed = [...newOnes(), ...onPhone(), ...chats], found = listed.filter(c => q ? (c.title + ' ' + c.projectName).toLowerCase().includes(q) || inText.has(c.id) : tab === 'all' || began(c) === tab);
+  if (q && similar?.q === q) for (const h of similar.list) if (!found.some(c => c.id === h.id)) { found.push({ working: false, ask: false, ...(chats.find(c => c.id === h.id) ?? h), like: true }); if (h.text) inText.set(h.id, h.text); }
   const lostOne = c => sendingIn(c.id).some(p => p.state === 'failed'), going = c => sendingIn(c.id).some(underWay);
-  const groups = q ? [['', () => true]] : [['Needs you', c => c.ask || c.held || lostOne(c)], ['Working now', c => c.working || going(c)], ['Pinned', c => c.pin], ...(tab === 'phone' ? [['Only on this phone', c => c.project === 'phone']] : [])];
+  const groups = q ? [['Similar chats', c => c.like], ['', () => true]] : [['Needs you', c => c.ask || c.held || lostOne(c)], ['Working now', c => c.working || going(c)], ['Pinned', c => c.pin], ...(tab === 'phone' ? [['Only on this phone', c => c.project === 'phone']] : [])];
   const named = c => groups.find(([, is]) => is(c))?.[0] ?? group(c.updated), first = c => { const i = groups.findIndex(([, is]) => is(c)); return i < 0 ? 99 : i; };
   const put = found.filter(c => !c.hidden || q || c.ask || c.working), hiddenOnes = found.length - put.length, out = [];
   if (showHidden) put.push(...found.filter(c => !put.includes(c)));
@@ -529,20 +530,39 @@ function drawList() {
     out.push(b);
   }
   if (!out.length) {
-    if (q) out.push(el('p', 'empty', hits?.q === q ? hits.lost ? `Couldn't search the messages, because ${pcName()} can't be reached.` : 'Nothing matches your search.' : 'Searching'));
+    if (q) out.push(el('p', 'empty', hits?.q === q && similar?.q === q ? hits.lost ? `Couldn't search the messages, because ${pcName()} can't be reached.` : 'Nothing matches your search.' : 'Searching'));
     else if (phone?.offline?.() || online && chatsTag) out.push(el('p', 'empty', emptyWords[tab]));
     else if (!online && (net.misses > 1 || status)) { const d = el('div', 'empty'); d.append(el('p', '', `Your chats show here when ${pcName()} can be reached.`), button('Try again', () => { net.misses = 0; listKey = ''; drawList(); tick(true); }, 'btn')); out.push(d); }
     else out.push(listBones);
   }
+  if (q && similar?.q === q) out.push(...aboutSimilar(similar.meaning));
   if (!q && (hiddenOnes || showHidden)) out.push(button(showHidden ? 'Leave out hidden chats' : `Show ${plural(hiddenOnes, 'hidden chat')}`, () => { showHidden = !showHidden; listKey = ''; drawList(); }, 'link'));
   if (!q && chats.length >= howMany) { const b = button('Show older chats', () => pressing(b, async () => { const was = howMany; howMany = Math.min(300, howMany + 60); chatsTag = ''; try { await fetchChats(false); } catch { howMany = was; toast("Couldn't load older chats"); } listKey = ''; drawList(); }), 'link'); out.push(b); }
   const at = $('listScroll').scrollTop; $('rows').replaceChildren(...out); if ($('listScroll').scrollTop !== at) $('listScroll').scrollTop = at;
 }
+/** Under the results: turning the search by meaning on, how far it is, or turning it off. Nothing on an older PC. */
+function aboutSimilar(m) {
+  if (!m) return [];
+  const act = (what, b) => pressing(b, async () => { buzz('tap'); const r = await post('/api/model', { action: what }, setting); if (r.error) toast(problem(r)); else if (similar) { similar = { ...similar, meaning: r.meaning, ...(what === 'drop-meaning' ? { list: [] } : {}) }; listKey = ''; drawList(); watchSimilar(); } });
+  const say = t => el('p', 'empty', t), press = (t, what) => { const b = button(t, () => act(what, b), 'link'); return b; };
+  if (m.state === 'getting') return [say(`Getting the search by meaning, ${m.percent}%`), press('Stop', 'drop-meaning')];
+  if (m.state === 'none') return [say(m.problem === 'full' ? `The disk of ${pcName()} is full.` : m.problem ? "The download didn't finish." : 'Can also find chats that say it in other words. This happens on your PC.'), press(`${m.problem ? 'Try again' : 'Search by meaning'} (${m.mb} MB)`, 'get-meaning')];
+  if (m.state === 'broken') return [say(m.problem === 'library' ? `Search by meaning needs Microsoft's Visual C++ Runtime on ${pcName()}.` : "Search by meaning doesn't work right now."), press('Try again', 'get-meaning'), press('Turn it off', 'drop-meaning')];
+  return [...(m.left ? [say(`Still reading ${plural(m.left, 'chat')}, whenever your PC has nothing else to do`)] : []), press('Turn off search by meaning', 'drop-meaning')];
+}
+/** While something is going on, the line under the results follows it. */
+function watchSimilar() { clearTimeout(similarTimer); if (similar?.meaning?.state === 'getting' || similar?.meaning?.left) similarTimer = setTimeout(() => { if (similar && !open && !document.hidden) askSimilar(similar.q); }, similar.meaning.state === 'getting' ? 1500 : 10000); }
+async function askSimilar(q) {
+  const now = { q, list: [], meaning: null }; try { const r = await get('/api/search?like=1&q=' + encodeURIComponent(q), { most: 20000 }); if (!Array.isArray(r)) Object.assign(now, { list: r.like ?? [], meaning: r.meaning }); } catch { /* the words still work */ }
+  if ($('find').value.trim().toLowerCase() !== q) return;
+  similar = now; if (!open) drawList(); watchSimilar();
+}
 $('find').oninput = () => {
-  drawList(); clearTimeout(searchTimer);
+  drawList(); clearTimeout(searchTimer); clearTimeout(similarTimer);
   const q = $('find').value.trim().toLowerCase();
   if (q.length > 1) searchTimer = setTimeout(async () => { let now; try { now = { q, list: await get('/api/search?q=' + encodeURIComponent(q), { most: 45000 }) }; } catch { now = { q, list: [], lost: true }; } if ($('find').value.trim().toLowerCase() !== q) return; /* an older search that came in late */ hits = now; if (!open) drawList(); }, 300);
   else hits = q ? { q, list: [] } : null;
+  if (q.length > 2) similarTimer = setTimeout(() => askSimilar(q), 500); else similar = q ? { q, list: [], meaning: null } : null;
 };
 
 // ---- one chat ----

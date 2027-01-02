@@ -33,6 +33,7 @@ import { mailboxV2Of, mailboxOf } from './e2ee.mjs';
 import * as watchdog from './watchdog.mjs';
 import { relayMove, whole } from './relaymove.mjs';
 import * as carry from './carryon.mjs';
+import { meaning, getMeaning, dropMeaning, keepUp, alike } from './meaning.mjs';
 import { VERSION, here, dataDir, lmHome, readJson, writeJson } from './paths.mjs';
 import { identity } from './cert.mjs';
 import { qr, asText as qrText } from './qr.mjs';
@@ -479,6 +480,23 @@ function search(words) {
   });
   return found;
 }
+// Finds chats that are about something, also when they say it in other words.
+const allChats = () => projects().map(p => ({ project: p.id, db: p.db, chats: withDb(p.db, db => db.prepare(`SELECT session_id id, session_name name, suggested_session_name suggested, committed_head_entry_id head, updated_timestamp t FROM sessions
+  WHERE is_transient = 0 AND committed_head_entry_id IS NOT NULL`).all().map(r => ({ id: r.id, head: r.head, updated: r.t, title: nameOf(r), working: isWorking(db, r.head, r.t) }))) }));
+const nameOf = r => labels.of(r.id).name || r.name || moved.titleOf(r.id) || (/^<moved-chat/.test(r.suggested ?? '') ? '' : r.suggested) || '';
+setInterval(() => { try { keepUp(allChats, [moved.BLOCK, FILES], liveSpeed().state === 'idle', plugged); } catch { /* Bionic is writing, or was just updated: the next time */ } }, 4000).unref();
+/** Reading chats can wait until a laptop is plugged in. Only asked when there is something to read, so that the graphics card can sleep. */
+async function plugged() {
+  if (Date.now() - batteryAt > 30000) { pollGpu(); for (let i = 0; i < 24 && Date.now() - batteryAt > 30000; i++) await new Promise(ok => setTimeout(ok, 250)); }
+  return !(battery && !battery.plugged);
+}
+async function similar(q) {
+  const list = await alike(q), all = projects(), out = [];
+  for (const h of list) { const p = all.find(x => x.id === h.project); if (!p) continue;
+    const r = withDb(p.db, db => { const r = db.prepare('SELECT session_id id, session_name name, suggested_session_name suggested, committed_head_entry_id head, updated_timestamp t FROM sessions WHERE session_id = ? AND is_transient = 0 AND committed_head_entry_id IS NOT NULL').get(h.id); return r && { title: nameOf(r) || firstUserText(db, r.head), updated: r.t, preview: preview(db, r.head), ...(labels.of(r.id).by === 'phone' ? { by: 'phone' } : {}) }; });
+    if (r) out.push({ id: h.id, project: p.id, projectName: p.name, ...r, text: clean(h.text) }); }
+  return out;
+}
 const thought = (projectId, sessionId, entry, part) => { const x = oneEntry(projectId, sessionId, entry)?.message?.parts?.[part]; return x?.type === 'reasoning' ? { text: x.text.trim().slice(0, 60000) } : null; };
 // One tool step in full, only fetched when it is opened.
 function step(projectId, sessionId, callId) {
@@ -531,7 +549,7 @@ function fanFromFile() {
     return { cpu: +m[2], gpu: +m[3] };
   } catch { return null; } // no helper on this computer
 }
-let gpu = null, temps = null, cpuFan = null, battery = null; // battery stays null on a computer without one
+let gpu = null, temps = null, cpuFan = null, battery = null, batteryAt = 0; // battery stays null on a computer without one
 let polling = 0;
 function pollGpu() {
   if (polling) return;
@@ -540,7 +558,7 @@ function pollGpu() {
   execFile(path.join(here, 'GpuTemps.exe'), [], { windowsHide: true, timeout: 5000 }, (err, out) => {
     polling--;
     const [hot, memory, percent, plugged, charging, ...fans] = err ? [] : out.trim().split('\n').pop().split(',').map(Number);
-    battery = percent >= 0 && percent <= 100 ? { percent, plugged: !!plugged, charging: !!charging } : null;
+    batteryAt = Date.now(); battery = percent >= 0 && percent <= 100 ? { percent, plugged: !!plugged, charging: !!charging } : null;
     const real = v => v > 0 && v < 150 ? Math.round(v) : null; // a card without that sensor gives 0 or 255
     let fan = fanSpeed(fans);
     const own = fan ? null : fanFromFile();
@@ -984,6 +1002,7 @@ const handleRequest = async (req, res, viaTunnel) => {
           return send(res, 200, { ok: true });
         }
         if (action === 'get-voice' || action === 'drop-voice') { action === 'get-voice' ? getVoice() : await dropVoice(); return send(res, 200, { ok: true, local: localVoice() }); }
+        if (action === 'get-meaning' || action === 'drop-meaning') { action === 'get-meaning' ? getMeaning() : await dropMeaning(); return send(res, 200, { ok: true, meaning: meaning() }); }
         if (model != null && !Object.hasOwn(MODELS, model)) return send(res, 400, { error: 'bad' });
         if (action !== 'load' && action !== 'unload') return send(res, 400, { error: 'bad' });
         // Loading a different model unloads the one in use, so that needs the same care as unloading.
@@ -1135,6 +1154,7 @@ const handleRequest = async (req, res, viaTunnel) => {
     }
     if (url.pathname === '/api/search') {
       const q = (url.searchParams.get('q') ?? '').trim();
+      if (url.searchParams.get('like')) return send(res, 200, { like: q.length < 3 || q.length > 100 ? [] : await similar(q), meaning: meaning() });
       return q.length < 2 || q.length > 100 ? send(res, 200, []) : send(res, 200, search(q));
     }
     if (['/api/file', '/api/file-info', '/api/files', '/api/files-zip', '/api/folder'].includes(url.pathname)) {

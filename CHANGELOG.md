@@ -1,5 +1,9 @@
 # What changed
 
+## Not released yet
+
+- **Search by meaning.** The search box can also find chats that say something in other words, in any language: "car trouble" finds the chat about squeaking brakes. To turn it on, search for something and tap **Search by meaning** under the results. Your PC then downloads EmbeddingGemma 2 (207 MB) and reads your chats when it has nothing else to do. Everything stays on your PC, and the phone app doesn't grow
+
 ## 4.9.2
 
 Small fixes after a third check, this time mostly of the app's screens and the PC program. The phone app has one change of its own, so update both.

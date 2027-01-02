@@ -14,3 +14,5 @@ startup.log*
 build/
 *.exe
 relay/.wrangler/
+bridge/ort/
+app/lib/
