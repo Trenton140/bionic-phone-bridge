@@ -256,6 +256,9 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void talkEnded() { runOnUiThread(() -> TalkService.stop(MainActivity.this)); }
         /** What the conversation is doing, for the notification. */
         @JavascriptInterface public void talkStatus(String text, boolean isMuted, boolean canMute) { runOnUiThread(() -> TalkService.status(text, isMuted, canMute)); }
+        /** Whether this phone can hear from your voice if you're done, and your switch for it. */
+        @JavascriptInterface public boolean canTurn() { return Ears.can(MainActivity.this) && Turn.can(); }
+        @JavascriptInterface public void smartTurn(boolean on) { runOnUiThread(() -> voice.smartTurn(on)); }
         /** Only in a test build: a recording instead of the microphone. */
         @JavascriptInterface public void hearFile(String path) { if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) runOnUiThread(() -> { try { voice.converse(false, null); voice.converse(true, new java.io.FileInputStream(path)); } catch (java.io.IOException e) { tell("toast", org.json.JSONObject.quote(e.toString())); } }); }
         @JavascriptInterface public void timer(int seconds, String label) { runOnUiThread(() -> { try {

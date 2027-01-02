@@ -76,3 +76,7 @@ bash app/build.sh
 ```
 
 The first build makes your own signing key in `app/signing`. Keep it, and never commit it. An app signed with your key can't be installed over the one from Releases. `DEBUG=1 bash app/build.sh` makes a version whose screens can be inspected with Chrome.
+
+## Smart Turn
+
+`app/build.sh` gets the model and ONNX Runtime once, checks their SHA-256 and keeps them in `app/lib`. `Turn.java` runs the model, `Mel.java` prepares the sound, `Pause.java` has the rules for how long to wait, and `app/test/PauseTest.java` tests the last two at every build. `app/test/MelDump.java` writes what `Mel.java` makes, to compare it with `WhisperFeatureExtractor(chunk_length=8)`: they should differ by less than 0.0001.

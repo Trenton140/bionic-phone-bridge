@@ -61,7 +61,13 @@ function drawVoice() {
   g.append(head('Gemini'), ...[['Aoede', 'Light and easy'], ['Kore', 'Clear and warm'], ['Puck', 'Lively'], ['Charon', 'Calm and low']].map(([v, about]) => row(v, v, about, can)));
   const read = el('button', 'do tap' + (now.read ? ' on' : '')); read.setAttribute('role', 'switch'); read.setAttribute('aria-checked', String(now.read));
   read.append(el('span', '', 'Read new answers aloud by itself'), el('i', 'switch')); read.onclick = () => { setVoice({ read: !now.read }); buzz('tap'); drawVoice(); };
-  fillSheet('Voice', g, el('div', 'split'), read, el('p', 'about', (mine?.state === 'ready' ? "The voices on your PC speak English. This phone's voice reads other languages. " : '') + (can ? 'With a Gemini voice, the text that is read aloud goes to Google.' : 'The Gemini voices need your own Gemini key, on your PC or on this phone.')),
+  // Smart Turn: an app from before it, and phones it can't work on, don't have the switch
+  const patient = phone?.canTurn?.() ? el('button', 'do tap' + (now.turn !== false ? ' on' : '')) : null;
+  if (patient) {
+    patient.setAttribute('role', 'switch'); patient.setAttribute('aria-checked', String(now.turn !== false));
+    patient.append(el('span', '', "Wait while I'm thinking"), el('i', 'switch')); patient.onclick = () => { setVoice({ turn: now.turn === false }); phone.smartTurn(now.turn === false); buzz('tap'); drawVoice(); };
+  }
+  fillSheet('Voice', g, el('div', 'split'), read, ...(patient ? [patient, el('p', 'about', "In a conversation, your phone hears from your voice if you're done or only pausing. The sound stays on your phone.")] : []), el('p', 'about', (mine?.state === 'ready' ? "The voices on your PC speak English. This phone's voice reads other languages. " : '') + (can ? 'With a Gemini voice, the text that is read aloud goes to Google.' : 'The Gemini voices need your own Gemini key, on your PC or on this phone.')),
     ...(mine?.state === 'ready' ? [action('x', `Remove the voices from ${thisPc()}`, dropVoices)] : []),
     ...(phone?.askKey ? [action('shield', phone.hasKey() ? "Change or remove this phone's Gemini key" : 'Add a Gemini key on this phone', () => phone.askKey())] : []));
 }
@@ -122,6 +128,7 @@ function hear() {
 function earsOpen(t) {
   const wait = () => { clearTimeout(t.idle); t.idle = setTimeout(() => { if (talking === t && t.state === 'listening') takeBreak(t); }, 120000); }; // nobody is there anymore
   if (t.micOff) return wait();
+  phone.smartTurn?.(voiceSet().turn !== false);
   if (!t.single && phone.converse(true)) return wait();
   t.single = true; if (t.state === 'listening') phone.listen();
 }

@@ -1,5 +1,12 @@
 # What changed
 
+## Not released yet
+
+- **It waits while you think.** In a conversation, your phone now hears from your voice whether you're done or only pausing, with Smart Turn v3. Done: the answer starts sooner. Thinking: it waits up to three seconds. This happens on your phone. The switch is called **Wait while I'm thinking**, under the sound button. The app grows from 0.2 to 15 MB because of it
+- After a pause, the speech recognition could forget the first part of your sentence. Every part is kept now
+- With a fan or a car around you, it notices your pauses too
+- When the speech recognition stops in the middle of a sentence, it is started again and your sentence stays whole
+
 ## 4.9.2
 
 Small fixes after a third check, this time mostly of the app's screens and the PC program. The phone app has one change of its own, so update both.
