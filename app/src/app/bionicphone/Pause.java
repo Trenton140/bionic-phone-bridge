@@ -5,7 +5,7 @@ final class Pause {
     static final int ASK = 10;             // 0.2 seconds of silence: then Smart Turn listens to how you said it
     static final int CLOSE = 30;           // 0.6 seconds: what was said so far is put into words, whether you go on or not
     static final double DONE = .7, OPEN = .35;
-    static final int SOON = 20, LONG = 150; // 0.4 and 3 seconds
+    static final int SOON = 40, LONG = 125; // 0.8 and 2.5 seconds. Not sooner: with 0.4, people were cut off at the breath between two sentences far more often than without Smart Turn (docs/DEVELOPMENT.md)
     private Pause() { }
 
     /** Judged by the words alone: 0.7 seconds, 0.9 without any words yet, or 1.5 when the sentence isn't finished. */
@@ -16,10 +16,9 @@ final class Pause {
      */
     static int patience(String t, double how, boolean held) {
         int plain = words(t);
-        if (Double.isNaN(how)) return plain;
-        if (how >= DONE) return ends(t) ? SOON : Math.min(plain, 45); // it sounded done, but the last word says otherwise: a little longer
-        if (how < OPEN && !held) return LONG;
-        return plain;
+        if (Double.isNaN(how) || held) return plain;
+        if (how < OPEN) return LONG;
+        return how < DONE || ends(t) ? Math.max(SOON, plain) : 45; // it sounded done, but the last word says otherwise: a little longer
     }
     /** You're still in the middle of something, or Smart Turn is still thinking about it, so the recognition may not decide that you're done. */
     static boolean open(double how, int quiet, boolean held) { return !held && (Double.isNaN(how) ? quiet <= ASK + 15 : how < OPEN); }

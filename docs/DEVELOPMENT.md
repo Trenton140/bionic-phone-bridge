@@ -79,4 +79,14 @@ The first build makes your own signing key in `app/signing`. Keep it, and never 
 
 ## Smart Turn
 
-`app/build.sh` gets the model and ONNX Runtime once, checks their SHA-256 and keeps them in `app/lib`. `Turn.java` runs the model, `Mel.java` prepares the sound, `Pause.java` has the rules for how long to wait, and `app/test/PauseTest.java` tests the last two at every build. `app/test/MelDump.java` writes what `Mel.java` makes, to compare it with `WhisperFeatureExtractor(chunk_length=8)`: they should differ by less than 0.0001.
+`TurnFiles.java` gets the model and ONNX Runtime on the phone, after one tap. `app/build.sh` only needs the Java half. `TurnModel.java` is loaded by a class loader of its own, because Android looks for libraries only inside the app. `Turn.java` decides when it runs, `Mel.java` prepares the sound, `Pause.java` has the rules for how long to wait, and `app/test/PauseTest.java` tests the last two at every build. `app/test/MelDump.java` writes what `Mel.java` makes, to compare it with `WhisperFeatureExtractor(chunk_length=8)`: they should differ by less than 0.0001.
+
+Measured with 1,280 recordings of real people from four sources: 751 pauses in the middle of speech, and 712 moments where someone was done or had a finished sentence.
+
+| | Without | With, 0.4 and 3 s | With, 0.8 and 2.5 s |
+|---|---|---|---|
+| Cut off at any pause of 0.4 s or more | 15% | 36% | 7% |
+| Cut off in the middle of a thought, pause of 1.5 s | 60% | 12% | 12% |
+| Average wait when done | 0.73 s | 0.87 s | 1.08 s |
+
+Simply waiting 0.1 s longer without a model gives 9%, 60% and 0.83 s. So the model is worth it for pauses in the middle of a thought, not for the rest.

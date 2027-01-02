@@ -10,11 +10,13 @@ final class PauseTest {
         is(Pause.patience("", none, false), 45, "no words"); is(Pause.patience("what time is it", none, false), 34, "a whole sentence"); is(Pause.patience("i want to go to the", none, false), 75, "an open end"); is(Pause.patience("apples, pears,", none, false), 75, "a comma");
         is(Pause.patience("do you understand", none, false), 34, "a word that only ends in 'and'");
         // sounds done
-        is(Pause.patience("what time is it", .95, false), 20, "done"); is(Pause.patience("what time is it", .7, false), 20, "just done"); is(Pause.patience("", 1, false), 20, "done, words still coming"); is(Pause.patience("i want to go to the", .99, false), 45, "sounds done, but the words aren't");
+        is(Pause.patience("what time is it", .95, false), 40, "done"); is(Pause.patience("what time is it", .7, false), 40, "just done"); is(Pause.patience("", 1, false), 45, "done, words still coming"); is(Pause.patience("i want to go to the", .99, false), 45, "sounds done, but the words aren't");
         // sounds open
-        is(Pause.patience("i want to book a flight", .02, false), 150, "thinking"); is(Pause.patience("i want to book a flight", .349, false), 150, "just thinking"); is(Pause.patience("", 0, false), 150, "a long uh");
+        is(Pause.patience("i want to book a flight", .02, false), 125, "thinking"); is(Pause.patience("i want to book a flight", .349, false), 125, "just thinking"); is(Pause.patience("", 0, false), 125, "a long uh");
         // not sure: as before
-        is(Pause.patience("i want to book a flight", .5, false), 34, "unsure"); is(Pause.patience("and", .5, false), 75, "unsure, open end"); is(Pause.patience("hello", .35, false), 34, "edge");
+        is(Pause.patience("i want to book a flight", .5, false), 40, "unsure"); is(Pause.patience("and", .5, false), 75, "unsure, open end"); is(Pause.patience("hello", .35, false), 40, "edge");
+        // never sooner than without it
+        for (double how : new double[]{0, .2, .35, .5, .7, .9, 1}) for (String w : new String[]{"", "yes", "what time is it"}) is(Pause.patience(w, how, false) >= Pause.words(w), true, "sooner " + how + " " + w);
         // an answer that is on hold never waits longer than before
         for (double how : new double[]{none, 0, .1, .34, .35, .5, .69, .7, 1}) for (String t : new String[]{"", "uh huh", "stop", "and the"}) is(Pause.patience(t, how, true) <= Pause.words(t), true, "held " + how + " " + t);
         // the recognition may not decide while you pause

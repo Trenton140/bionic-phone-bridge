@@ -257,7 +257,10 @@ public class MainActivity extends Activity {
         /** What the conversation is doing, for the notification. */
         @JavascriptInterface public void talkStatus(String text, boolean isMuted, boolean canMute) { runOnUiThread(() -> TalkService.status(text, isMuted, canMute)); }
         /** Whether this phone can hear from your voice if you're done, and your switch for it. */
-        @JavascriptInterface public boolean canTurn() { return Ears.can(MainActivity.this) && Turn.can(); }
+        @JavascriptInterface public String turnInfo() { return Ears.can(MainActivity.this) ? Turn.info(MainActivity.this) : "{\"state\":\"no\"}"; }
+        @JavascriptInterface public void getTurn() { Turn.get(MainActivity.this, this::turnTold); }
+        @JavascriptInterface public void dropTurn() { Turn.drop(MainActivity.this, this::turnTold); }
+        private void turnTold() { runOnUiThread(() -> { tell("turn", "null"); voice.turnChanged(); }); }
         @JavascriptInterface public void smartTurn(boolean on) { runOnUiThread(() -> voice.smartTurn(on)); }
         /** Only in a test build: a recording instead of the microphone. */
         @JavascriptInterface public void hearFile(String path) { if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) runOnUiThread(() -> { try { voice.converse(false, null); voice.converse(true, new java.io.FileInputStream(path)); } catch (java.io.IOException e) { tell("toast", org.json.JSONObject.quote(e.toString())); } }); }
