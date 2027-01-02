@@ -158,6 +158,7 @@ final class VoiceBox {
         UI.postDelayed(() -> show(t), 40);
     }
     private Ears listens;
+    void smartTurn(boolean on) { Turn.want(on); if (on && listens != null && listens.open()) Turn.warm(a); }
     /** Muting: close the open microphone, but hand over whatever was already heard. */
     void stopConverse(boolean keep) { if (listens != null) { listens.stop(keep); listens = null; } }
     boolean converse(boolean on, InputStream instead) {

@@ -85,3 +85,7 @@ The first build makes your own signing key in `app/signing`. Keep it, and never 
 - It reads only while no chat is being answered and a laptop is plugged in, with two threads at a low priority, and stops its process after a minute without work.
 - Short, vague messages look a little like everything. So the average similarity to 24 unrelated topics is taken off every score. With that, right chats had at least 0.10 and unrelated ones mostly less than 0.05 in a test with 24 questions. `LEAST` is 0.07.
 - `BIONIC_TEST_MEANING=<folder with the three model files> node --test bridge/meaning.test.mjs` also tests with the real model.
+
+## Smart Turn
+
+`app/build.sh` gets the model and ONNX Runtime once, checks their SHA-256 and keeps them in `app/lib`. `Turn.java` runs the model, `Mel.java` prepares the sound, `Pause.java` has the rules for how long to wait, and `app/test/PauseTest.java` tests the last two at every build. `app/test/MelDump.java` writes what `Mel.java` makes, to compare it with `WhisperFeatureExtractor(chunk_length=8)`: they should differ by less than 0.0001.

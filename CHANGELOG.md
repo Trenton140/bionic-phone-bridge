@@ -3,6 +3,10 @@
 ## Not released yet
 
 - **Search by meaning.** The search box can also find chats that say something in other words, in any language: "car trouble" finds the chat about squeaking brakes. To turn it on, search for something and tap **Search by meaning** under the results. Your PC then downloads EmbeddingGemma 2 (207 MB) and reads your chats when it has nothing else to do. Everything stays on your PC, and the phone app doesn't grow
+- **It waits while you think.** In a conversation, your phone now hears from your voice whether you're done or only pausing, with Smart Turn v3. Done: the answer starts sooner. Thinking: it waits up to three seconds. This happens on your phone. The switch is called **Wait while I'm thinking**, under the sound button. The app grows from 0.2 to 15 MB because of it
+- After a pause, the speech recognition could forget the first part of your sentence. Every part is kept now
+- With a fan or a car around you, it notices your pauses too
+- When the speech recognition stops in the middle of a sentence, it is started again and your sentence stays whole
 
 ## 4.9.2
 
