@@ -16,3 +16,4 @@ build/
 relay/.wrangler/
 bridge/ort/
 app/lib/
+bridge/ort/
