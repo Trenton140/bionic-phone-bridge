@@ -1,7 +1,7 @@
 // Checks everything the app depends on, and says in plain words what to do about it. Used by the tray program, the app, and "node check.mjs".
 import fs from 'node:fs';
 import path from 'node:path';
-import { VERSION, dataDir, lmHome, lms } from './paths.mjs';
+import { VERSION, dataDir, lmHome, lms, readJson } from './paths.mjs';
 import { findBionic, bionicNow, bionicVersion, shell, TESTED } from './bionic.mjs';
 import { connect } from './sender.mjs';
 import { MODELS, findModels, look, modelState } from './model.mjs';
@@ -85,11 +85,13 @@ export async function checkSetup({ port = 8788, addresses = [], phones = 0, bion
   const worst = out.some(x => x.state === 'bad') ? 'bad' : out.some(x => x.state === 'warn') ? 'warn' : 'ok';
   return { worst, version: VERSION, bionic: version, node: process.version, list: out };
 }
+/** How many phones are paired, for when the check runs by itself. It counts as the bridge does, and only reads. */
+export const pairedPhones = () => { const l = readJson(path.join(dataDir, 'phones.json'), []); return Array.isArray(l) ? l.filter(p => typeof p?.hash === 'string').length : 0; };
 /** The same as plain text, for a bug report. It has no names, addresses or chats in it. */
 export const asReport = r => [`Bionic Phone Bridge ${r.version}, Bionic ${r.bionic ?? 'not found'}, Node ${r.node}`, ...r.list.map(x => `[${x.state}] ${x.title}: ${(x.safe ?? x.text).replace(/\d{1,3}(\.\d{1,3}){3}/g, '(address)')}`)].join('\n');
 
 if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
   const os = await import('node:os');
-  console.log(asReport(await checkSetup({ addresses: Object.values(os.networkInterfaces()).flat().filter(a => a.family === 'IPv4' && !a.internal).map(a => a.address) })));
+  console.log(asReport(await checkSetup({ phones: pairedPhones(), addresses: Object.values(os.networkInterfaces()).flat().filter(a => a.family === 'IPv4' && !a.internal).map(a => a.address) })));
   process.exit(0);
 }
